@@ -362,6 +362,7 @@ class MainActivity : ComponentActivity() {
         var localeTag by remember { mutableStateOf(AppLocale.current(context)) }
         var logLevel by remember { mutableStateOf(ArmbatLog.level()) }
         var widescreen by remember { mutableStateOf(GuestScreen.widescreen(context)) }
+        var standalone by remember { mutableStateOf(LaunchMode.standalone(context)) }
         var resolution by remember { mutableStateOf(GuestScreen.resolution(context, null)) }
         var screenRate by remember { mutableStateOf(GuestScreen.refreshRate(context, null)) }
         // Data import: the two files a game needs besides its own archive, which
@@ -485,21 +486,7 @@ class MainActivity : ComponentActivity() {
          * answer through its own checks.
          */
         fun missingPermissions(apkPath: String): Array<String> =
-            guest.requestablePermissions(apkPath)
-                .filter { name ->
-                    runCatching {
-                        this@MainActivity.packageManager.getPermissionInfo(name, 0)
-                            .protectionLevel and
-                            android.content.pm.PermissionInfo.PROTECTION_DANGEROUS != 0
-                    }.getOrDefault(false)
-                }
-                .filter {
-                    androidx.core.content.ContextCompat.checkSelfPermission(
-                        this@MainActivity,
-                        it,
-                    ) != android.content.pm.PackageManager.PERMISSION_GRANTED
-                }
-                .toTypedArray()
+            GuestPermissions.missing(this@MainActivity, guest, apkPath)
 
         fun startGuest(app: ApkInfo) {
             // Preparing an archive rewrites the extracted dex and rebinds its
@@ -509,6 +496,13 @@ class MainActivity : ComponentActivity() {
             // here for the same start (a recomposition restarts the effect), and
             // a tap during a start is the same story.
             if (running != null) {
+                return
+            }
+            // Standalone: the archive gets an activity and a task of its own
+            // (see GuestActivity). The library stays behind in its own task, so
+            // no shell of it is on screen under the guest.
+            if (LaunchMode.standalone(this@MainActivity)) {
+                GuestActivity.start(this@MainActivity, app.path, app.label, app.iconPath)
                 return
             }
             launchError = ""
@@ -908,6 +902,7 @@ class MainActivity : ComponentActivity() {
                             localeTag = localeTag,
                             logLevel = logLevel,
                             widescreen = widescreen,
+                            standalone = standalone,
                             resolution = resolution,
                             refreshRate = screenRate,
                             channel = channel,
@@ -924,6 +919,10 @@ class MainActivity : ComponentActivity() {
                             onWidescreen = { on ->
                                 widescreen = on
                                 GuestScreen.setWidescreen(this@MainActivity, on)
+                            },
+                            onStandalone = { on ->
+                                standalone = on
+                                LaunchMode.setStandalone(this@MainActivity, on)
                             },
                             onResolution = { picked ->
                                 resolution = picked

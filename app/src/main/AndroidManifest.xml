@@ -140,14 +140,59 @@
         </activity>
 
         <!--
+            The standalone host: the same session as the embedded one, in an
+            activity of its own. A task with its own affinity keeps the library
+            out of the guest's window and lets the platform keep the game in
+            recents, which is what "own window" means for the player.
+
+            singleTask: one process holds one guest world (see
+            GuestLauncher.endWorld), so a second start comes back to this
+            activity instead of stacking another guest on top of the first.
+            The configuration changes match the launcher's: the guest's canvas
+            follows the window, and the activity is never recreated for a
+            rotation.
+
+            A process of its own: a guest world cannot be unmapped, so leaving
+            it ends the process that hosted it. In this activity that is the
+            guest's process only; a crash or a finished game takes the task
+            away and the library, which lives in the launcher's process, is
+            still there underneath.
+        -->
+        <activity
+            android:name=".GuestActivity"
+            android:exported="false"
+            android:launchMode="singleTask"
+            android:taskAffinity="${applicationId}.guest"
+            android:process=":guest"
+            android:configChanges="orientation|screenSize|keyboardHidden"
+            android:theme="@style/Theme.Armbat.Guest" />
+
+        <!--
             Holds the process in the foreground while a guest runs. The guest
             itself never sees this: it keeps its own threads and its own window,
             and the service only carries the process importance that a running
             application is entitled to.
+
+            One per host process, because importance belongs to a process: the
+            embedded world lives in the launcher's process, the standalone one
+            in the guest's (see GuestActivity). The notification and the
+            multicast lock belong to a world, so the guest's copy dies with it;
+            the launcher's copy is tied to the host by a binding as well (see
+            GuestLauncher.connectService).
         -->
         <service
             android:name=".GuestService"
             android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="application execution runtime" />
+        </service>
+
+        <service
+            android:name=".GuestServiceGuest"
+            android:exported="false"
+            android:process=":guest"
             android:foregroundServiceType="specialUse">
             <property
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"

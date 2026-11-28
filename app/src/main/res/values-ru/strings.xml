@@ -72,6 +72,12 @@
     <string name="widescreen_on">Вкл. — на весь экран</string>
     <string name="widescreen_off">Выкл. — экран, под который сделано приложение</string>
 
+    <string name="own_window">Своё окно</string>
+    <string name="own_window_on">Вкл. — приложение в своей задаче; закрытие возвращает в библиотеку</string>
+    <string name="own_window_off">Выкл. — приложения открываются внутри лаунчера</string>
+    <string name="error_app_running">Приложение уже запущено. Сначала закройте его.</string>
+    <string name="tap_to_close">Нажмите, чтобы закрыть</string>
+
     <string name="screen_size">Размер экрана</string>
     <string name="refresh_rate">Частота обновления</string>
     <string name="resolution_auto">Авто — экран приложения</string>

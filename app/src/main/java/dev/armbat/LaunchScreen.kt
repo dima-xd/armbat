@@ -60,6 +60,23 @@ enum class LaunchStage {
  */
 @Composable
 fun LaunchScreen(app: ApkInfo?, stage: LaunchStage, modifier: Modifier = Modifier) {
+    LaunchScreen(app?.label, app?.iconPath, stage, modifier)
+}
+
+/**
+ * The boot screen of an archive the caller only has two facts about.
+ *
+ * The standalone host receives the archive path and the ends of its tile, not
+ * the library entry itself: reading the library means scanning every archive on
+ * disk, and the process running the guest must not do that.
+ */
+@Composable
+fun LaunchScreen(
+    label: String?,
+    iconPath: String?,
+    stage: LaunchStage,
+    modifier: Modifier = Modifier,
+) {
     Box(
         modifier = modifier.fillMaxSize().background(HoloBlack),
         contentAlignment = Alignment.Center,
@@ -68,8 +85,8 @@ fun LaunchScreen(app: ApkInfo?, stage: LaunchStage, modifier: Modifier = Modifie
             modifier = Modifier.widthIn(max = 320.dp).padding(horizontal = 24.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            if (app != null) {
-                AppIcon(app, Modifier.size(72.dp))
+            if (label != null) {
+                AppIcon(iconPath, label, Modifier.size(72.dp))
             } else {
                 Box(Modifier.size(72.dp), contentAlignment = Alignment.Center) {
                     Text(
@@ -82,7 +99,7 @@ fun LaunchScreen(app: ApkInfo?, stage: LaunchStage, modifier: Modifier = Modifie
             }
             Spacer(Modifier.height(18.dp))
             Text(
-                app?.label ?: "Armbat",
+                label ?: "Armbat",
                 color = HoloText,
                 fontSize = 18.sp,
                 fontWeight = FontWeight.Medium,

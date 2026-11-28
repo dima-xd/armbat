@@ -46,6 +46,15 @@ class Library(private val context: Context) {
      */
     fun read(): List<ApkInfo> = scan().distinctBy { it.packageName }
 
+    /**
+     * The metadata of one archive, without looking at the rest of the folder.
+     *
+     * The host that runs an archive in a process of its own holds the path, not
+     * the library: scanning every archive on disk just to name one window would
+     * cost seconds on a full folder.
+     */
+    fun describe(path: String): ApkInfo? = inspect(path)
+
     fun delete(app: ApkInfo) {
         File(app.path).delete()
         app.iconPath?.let { File(it).delete() }

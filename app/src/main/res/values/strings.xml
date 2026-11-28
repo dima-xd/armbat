@@ -72,6 +72,12 @@
     <string name="widescreen_on">On — fills the whole screen</string>
     <string name="widescreen_off">Off — keeps the screen the app was made for</string>
 
+    <string name="own_window">Own window</string>
+    <string name="own_window_on">On — the app runs in its own task; closing it returns to the library</string>
+    <string name="own_window_off">Off — apps open inside the launcher</string>
+    <string name="error_app_running">An app is already running. Close it first.</string>
+    <string name="tap_to_close">Tap to close</string>
+
     <string name="screen_size">Screen size</string>
     <string name="refresh_rate">Refresh rate</string>
     <string name="resolution_auto">Auto — the app\'s own screen</string>

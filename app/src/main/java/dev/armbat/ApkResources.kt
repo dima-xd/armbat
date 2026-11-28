@@ -5,10 +5,13 @@ import android.content.res.AssetManager
 import android.content.res.Configuration
 import android.content.res.Resources
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.util.DisplayMetrics
 import java.io.File
 import java.io.FileOutputStream
+import java.util.zip.ZipEntry
+import java.util.zip.ZipFile
 
 /**
  * Resources of an APK that is not installed.
@@ -120,22 +123,14 @@ object ApkResources {
      * back to a letter.
      */
     fun icon(context: Context, apkPath: String, iconRes: Int, key: String): File? {
-        if (iconRes == 0) return null
         val cacheDir = File(context.filesDir, "icons")
         val cached = File(cacheDir, key)
         if (cached.isFile && cached.length() > 0) return cached
 
-        val drawable = runCatching {
-            of(context, apkPath)?.getDrawable(iconRes, null)
-        }.getOrNull() ?: return null
+        val bitmap = rendered(context, apkPath, iconRes) ?: archived(apkPath) ?: return null
 
         return runCatching {
             cacheDir.mkdirs()
-            val bitmap = Bitmap.createBitmap(ICON_PIXELS, ICON_PIXELS, Bitmap.Config.ARGB_8888)
-            val canvas = Canvas(bitmap)
-            drawable.setBounds(0, 0, ICON_PIXELS, ICON_PIXELS)
-            drawable.draw(canvas)
-
             val staging = File(cacheDir, "$key.tmp")
             FileOutputStream(staging).use { out ->
                 bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)
@@ -148,4 +143,58 @@ object ApkResources {
             cached
         }.getOrNull()
     }
+
+    /** The icon as the archive's own resource table draws it. */
+    private fun rendered(context: Context, apkPath: String, iconRes: Int): Bitmap? {
+        if (iconRes == 0) return null
+        return runCatching {
+            val drawable = of(context, apkPath)?.getDrawable(iconRes, null) ?: return null
+            val bitmap = Bitmap.createBitmap(ICON_PIXELS, ICON_PIXELS, Bitmap.Config.ARGB_8888)
+            drawable.setBounds(0, 0, ICON_PIXELS, ICON_PIXELS)
+            drawable.draw(Canvas(bitmap))
+            bitmap
+        }.getOrNull()
+    }
+
+    /**
+     * The launcher bitmap taken straight out of the archive.
+     *
+     * Some archives carry an icon the resource table does not hand out to an
+     * uninstalled package -- an adaptive icon whose layers resolve to nothing,
+     * or a table that answers the id with a drawable that paints no pixels.
+     * The mipmap files themselves are still in the zip, so the densest one is
+     * what the launcher would have shown. A transparent or odd result is
+     * preferable to a letter: the tile then looks like the application.
+     */
+    private fun archived(apkPath: String): Bitmap? = runCatching {
+        ZipFile(apkPath).use { zip ->
+            val best = zip.entries().asSequence()
+                .filter { ICON_ENTRY.matches(it.name) }
+                .maxWithOrNull(compareBy<ZipEntry> { densityOf(it.name) }.thenBy { it.size })
+                ?: return@use null
+            val source = zip.getInputStream(best).use { BitmapFactory.decodeStream(it) }
+                ?: return@use null
+            if (source.width <= ICON_PIXELS && source.height <= ICON_PIXELS) {
+                return@use source
+            }
+            Bitmap.createScaledBitmap(source, ICON_PIXELS, ICON_PIXELS, true)
+                .also { source.recycle() }
+        }
+    }.getOrNull()
+
+    /** How dense the mipmap folder an entry lives in is. */
+    private fun densityOf(name: String): Int = when {
+        name.contains("xxxhdpi") -> 640
+        name.contains("xxhdpi") -> 480
+        name.contains("xhdpi") -> 320
+        name.contains("hdpi") -> 240
+        name.contains("mdpi") -> 160
+        else -> 120
+    }
+
+    private val ICON_ENTRY = Regex(
+        "res/mipmap-(ldpi|mdpi|hdpi|xhdpi|xxhdpi|xxxhdpi)[^/]*/" +
+            ".*(ic_launcher|icon|launcher).*\\.(png|webp)$",
+        RegexOption.IGNORE_CASE,
+    )
 }

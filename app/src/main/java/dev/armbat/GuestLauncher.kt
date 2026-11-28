@@ -3,6 +3,7 @@ package dev.armbat
 import android.app.Activity
 import android.app.Application
 import android.app.Instrumentation
+import android.app.Service
 import android.content.BroadcastReceiver
 import android.content.ComponentName
 import android.content.Context
@@ -923,6 +924,18 @@ class GuestLauncher(private val host: Activity) {
      */
     private var worldLoaded = false
 
+    /**
+     * The service this launcher started, and the binding that ties the service
+     * to it.
+     *
+     * There is one foreground service per host process (see the manifest), and
+     * only the launcher that started it may stop it: the launcher in the other
+     * task has no session and must not take the running game's notification
+     * away.
+     */
+    private var serviceClass: Class<out Service>? = null
+    private var serviceConnection: ServiceConnection? = null
+
 
     /**
      * Activity requests the archive made, in the order it made them.
@@ -1174,8 +1187,19 @@ class GuestLauncher(private val host: Activity) {
     private fun start(prepared: Prepared) {
         // From here on the process carries an application: it has to keep the
         // importance a running one has, or being covered by another window is
-        // enough for the platform to end it.
-        GuestService.start(host)
+        // enough for the platform to end it. The notification closes this
+        // activity, whichever one hosts the guest (see GuestActivity). The
+        // service lives in the host's own process: importance is per process,
+        // and the world is in this one.
+        val service = if (host is GuestActivity) {
+            GuestServiceGuest::class.java
+        } else {
+            GuestService::class.java
+        }
+        if (GuestService.start(host, host.javaClass, service)) {
+            serviceClass = service
+            connectService(service)
+        }
         stage(LaunchStage.SURFACE)
         val targetSdk = prepared.targetSdk
         // An application that declares an orientation gets the window it asked
@@ -1255,8 +1279,9 @@ class GuestLauncher(private val host: Activity) {
             protectionTimer = holdFlags(prepared, guard.holds)
         }
         // From here the process belongs to this guest world; a second launch
-        // cannot build another one (see worldLoaded).
+        // cannot build another one (see worldLoaded and worldOwner).
         worldLoaded = true
+        worldOwner = this
         // The archive's native methods have to be bound before its Java part
         // calls any of them, which starts with onCreate.
         GuestNatives.registerNatives(prepared.loader)
@@ -1903,6 +1928,18 @@ class GuestLauncher(private val host: Activity) {
      * The callback reports null on success.
      */
     fun launch(apkPath: String, onResult: (String?) -> Unit) {
+        // One world per process: the JIT, the guest heap and the archive's
+        // libraries are mapped once, and a second prepare would rebind native
+        // methods the running world already uses. Two hosts can exist in one
+        // process -- the library and a standalone guest activity (see
+        // GuestActivity) -- so the claim is process-wide, not per activity.
+        val owner = worldOwner
+        if (owner != null && owner !== this) {
+            ArmbatLog.w(TAG, "launch refused: a guest world is already running")
+            onResult(host.getString(R.string.error_app_running))
+            return
+        }
+        worldOwner = this
         stage(LaunchStage.PREPARE)
         Thread({
             var prepared: Prepared? = null
@@ -1921,6 +1958,8 @@ class GuestLauncher(private val host: Activity) {
                     return@runOnUiThread
                 }
                 if (ready == null) {
+                    // Nothing was built, so the claim goes away with the failure.
+                    releaseWorld()
                     onResult(failure)
                     return@runOnUiThread
                 }
@@ -2154,8 +2193,65 @@ class GuestLauncher(private val host: Activity) {
             panel.preferredRefreshRate = 0f
             host.window.attributes = panel
         }
-        GuestService.stop(host)
+        val service = serviceClass
+        if (service != null) {
+            serviceClass = null
+            val connection = serviceConnection
+            serviceConnection = null
+            if (connection != null) {
+                runCatching { host.unbindService(connection) }
+                    .onFailure { ArmbatLog.w(TAG, "guest service not unbound: ${it.message}") }
+            }
+            GuestService.stop(host, service)
+        }
+        // A session that never built a world leaves the process usable.
+        releaseWorld()
         endWorld()
+    }
+
+    /**
+     * Gives up the process-wide claim when nothing was built.
+     *
+     * A world that got as far as mapping the archive's libraries cannot be
+     * handed back -- the native container has one world per process -- so the
+     * claim stays until the process ends (see endWorld).
+     */
+    private fun releaseWorld() {
+        if (!worldLoaded && worldOwner === this) {
+            worldOwner = null
+        }
+    }
+
+    /**
+     * Binds this launcher to the guest service so the service ends with it.
+     *
+     * In the embedded mode the service runs in this same process -- the world
+     * is here -- but a plain started service outlives the process that dies
+     * without an orderly stop, which is exactly what a guest world does when it
+     * exits. A binding disappears when its client does, and the service stops
+     * itself on the last unbind (see [GuestService.onUnbind]), so a notification
+     * cannot outlive the world it describes.
+     */
+    private fun connectService(service: Class<out Service>) {
+        if (serviceConnection != null) {
+            return
+        }
+        val connection = object : ServiceConnection {
+            override fun onServiceConnected(name: ComponentName?, binder: IBinder?) = Unit
+            override fun onServiceDisconnected(name: ComponentName?) = Unit
+        }
+        val bound = runCatching {
+            host.bindService(
+                Intent(host, service),
+                connection,
+                Context.BIND_AUTO_CREATE,
+            )
+        }.getOrDefault(false)
+        if (!bound) {
+            ArmbatLog.w(TAG, "guest service not bound")
+            return
+        }
+        serviceConnection = connection
     }
 
     /**
@@ -2169,6 +2265,10 @@ class GuestLauncher(private val host: Activity) {
      * loader that cannot load a single library, which is exactly what happened
      * after the task was swiped away and the same archive was opened again. The
      * next launch therefore starts from a fresh process.
+     *
+     * In the standalone mode this is the guest's own process (see
+     * GuestActivity): the launcher's process and the library in it are not
+     * touched, and the guest's task simply goes away.
      */
     private fun endWorld() {
         if (!worldLoaded) {
@@ -2720,6 +2820,12 @@ class GuestLauncher(private val host: Activity) {
 
     private companion object {
         const val TAG = "Armbat"
+        // The launcher that owns this process's guest world, null until one is
+        // built. The world belongs to the process (see endWorld), so a second
+        // host -- the library and a standalone guest activity -- must not build
+        // another one on top of it.
+        @Volatile
+        private var worldOwner: GuestLauncher? = null
         const val NATIVE_ACTIVITY = "android.app.NativeActivity"
         const val TELEPHONY_MANAGER = "android.telephony.TelephonyManager"
         const val STUB_LIBRARY = "libguestsdk.so"

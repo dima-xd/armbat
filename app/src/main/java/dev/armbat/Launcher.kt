@@ -198,7 +198,17 @@ fun SearchBar(
 
 @Composable
 internal fun AppIcon(app: ApkInfo, modifier: Modifier = Modifier) {
-    val icon = rememberApkIcon(app)
+    AppIcon(app.iconPath, app.label, modifier)
+}
+
+/**
+ * The same icon for a caller that only knows where the bitmap is, such as the
+ * activity that runs an archive in a process of its own: it never reads the
+ * library, so it has no [ApkInfo] to hand over.
+ */
+@Composable
+internal fun AppIcon(iconPath: String?, label: String, modifier: Modifier = Modifier) {
+    val icon = rememberApkIcon(iconPath)
     Box(modifier, contentAlignment = Alignment.Center) {
         if (icon != null) {
             Image(
@@ -209,7 +219,7 @@ internal fun AppIcon(app: ApkInfo, modifier: Modifier = Modifier) {
             )
         } else {
             Text(
-                app.label.take(1).uppercase(Locale.getDefault()),
+                label.take(1).uppercase(Locale.getDefault()),
                 color = HoloText,
                 fontSize = 22.sp,
                 fontWeight = FontWeight.Bold,
@@ -219,10 +229,13 @@ internal fun AppIcon(app: ApkInfo, modifier: Modifier = Modifier) {
 }
 
 @Composable
-fun rememberApkIcon(app: ApkInfo): ImageBitmap? {
-    val bitmap by produceState<ImageBitmap?>(null, app.iconPath) {
+fun rememberApkIcon(app: ApkInfo): ImageBitmap? = rememberApkIcon(app.iconPath)
+
+@Composable
+fun rememberApkIcon(iconPath: String?): ImageBitmap? {
+    val bitmap by produceState<ImageBitmap?>(null, iconPath) {
         value = withContext(Dispatchers.IO) {
-            app.iconPath
+            iconPath
                 ?.let { path -> runCatching { BitmapFactory.decodeFile(path) }.getOrNull() }
                 ?.asImageBitmap()
         }
@@ -728,6 +741,7 @@ fun SettingsScreen(
     localeTag: String,
     logLevel: Int,
     widescreen: Boolean,
+    standalone: Boolean,
     resolution: GuestScreen.Resolution,
     refreshRate: Int,
     channel: String,
@@ -736,6 +750,7 @@ fun SettingsScreen(
     onLocale: (String) -> Unit,
     onLogLevel: (Int) -> Unit,
     onWidescreen: (Boolean) -> Unit,
+    onStandalone: (Boolean) -> Unit,
     onResolution: (GuestScreen.Resolution) -> Unit,
     onRefreshRate: (Int) -> Unit,
     onChannel: (String) -> Unit,
@@ -765,6 +780,18 @@ fun SettingsScreen(
                     title = stringResource(R.string.log_level),
                     summary = stringResource(logLevelLabel(logLevel)),
                     onClick = { logLevelOpen = true },
+                )
+                HoloDivider()
+                // The container decides where the archive's window lives
+                // before the guest world exists, so this belongs with the other
+                // container-wide choices and not with an entry.
+                ToggleRow(
+                    title = stringResource(R.string.own_window),
+                    summary = stringResource(
+                        if (standalone) R.string.own_window_on else R.string.own_window_off,
+                    ),
+                    checked = standalone,
+                    onToggle = { onStandalone(!standalone) },
                 )
                 HoloDivider()
                 ToggleRow(

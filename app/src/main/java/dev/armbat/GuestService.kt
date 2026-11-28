@@ -9,6 +9,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.net.wifi.WifiManager
+import android.os.Binder
 import android.os.Build
 import android.os.IBinder
 
@@ -27,8 +28,21 @@ import android.os.IBinder
  * Nothing here talks to the guest: the service exists only to give the process
  * the importance a running application has.
  */
-class GuestService : Service() {
-    override fun onBind(intent: Intent?): IBinder? = null
+open class GuestService : Service() {
+    override fun onBind(intent: Intent?): IBinder = Binder()
+
+    /**
+     * The host that bound to this service is gone.
+     *
+     * A guest world ends with its process, and in the embedded mode that is a
+     * different process from this one: without the binding the notification and
+     * the multicast lock would outlive the game they describe. The service is
+     * started as well as bound, so it has to end itself here.
+     */
+    override fun onUnbind(intent: Intent?): Boolean {
+        stopSelf()
+        return false
+    }
 
     override fun onCreate() {
         super.onCreate()
@@ -50,7 +64,7 @@ class GuestService : Service() {
             .setContentText(getString(R.string.guest_notification_text))
             .setOngoing(true)
             .setShowWhen(false)
-            .addAction(closeAction())
+            .addAction(closeAction(intent?.getStringExtra(EXTRA_HOST)))
             .build()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
             startForeground(ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
@@ -79,13 +93,20 @@ class GuestService : Service() {
      *
      * A guest has no window of its own that the platform could put a button on,
      * and its process cannot outlive the guest world inside it, so the request
-     * is handed to the launcher's activity: the task comes forward, the session
-     * is torn down there, and the shell is reopened in a fresh process (see
-     * [MainActivity.closeGuest]). The action carries no icon: current system UI
-     * does not draw one and the label is all a player sees.
+     * is handed to the activity that hosts the guest -- the launcher in the
+     * embedded mode, the standalone guest activity otherwise. The task comes
+     * forward, the session is torn down there, and the shell is reopened in a
+     * fresh process (see [MainActivity.closeGuest]). The action carries no
+     * icon: current system UI does not draw one and the label is all a player
+     * sees.
      */
-    private fun closeAction(): Notification.Action {
-        val intent = Intent(this, MainActivity::class.java)
+    private fun closeAction(host: String?): Notification.Action {
+        // The host is named by the process that started the service: this
+        // process, so the class is always there. A name that no longer resolves
+        // falls back to the launcher, which closes whatever session is left.
+        val target = host?.let { runCatching { Class.forName(it) }.getOrNull() }
+            ?: MainActivity::class.java
+        val intent = Intent(this, target)
             .setAction(MainActivity.ACTION_CLOSE)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         val pending = PendingIntent.getActivity(
@@ -117,20 +138,34 @@ class GuestService : Service() {
         private const val CHANNEL = "guest"
         private const val ID = 1
         private const val CLOSE_REQUEST = 1
+        private const val EXTRA_HOST = "host"
 
-        fun start(context: Context) {
-            val intent = Intent(context, GuestService::class.java)
-            try {
+        fun start(context: Context, host: Class<*>, service: Class<out Service>): Boolean {
+            val intent = Intent(context, service)
+                .putExtra(EXTRA_HOST, host.name)
+            return try {
                 context.startForegroundService(intent)
+                true
             } catch (error: IllegalStateException) {
                 // Starting a foreground service from the background is refused;
                 // the guest runs anyway, it just loses the protection.
                 ArmbatLog.w("Armbat", "guest service not started: ${error.message}")
+                false
             }
         }
 
-        fun stop(context: Context) {
-            context.stopService(Intent(context, GuestService::class.java))
+        fun stop(context: Context, service: Class<out Service>) {
+            context.stopService(Intent(context, service))
         }
     }
 }
+
+/**
+ * The same foreground service in the guest's own process.
+ *
+ * Process importance is not shared, and the standalone world lives in `:guest`
+ * (see the manifest): the world needs its own copy there. It ends together with
+ * the process that holds the world, which is exactly the lifetime the
+ * notification describes.
+ */
+class GuestServiceGuest : GuestService()

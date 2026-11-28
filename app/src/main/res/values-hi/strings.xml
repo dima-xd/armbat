@@ -69,6 +69,12 @@
     <string name="widescreen_on">चालू — पूरी स्क्रीन भरता है</string>
     <string name="widescreen_off">बंद — ऐप की मूल स्क्रीन रहती है</string>
 
+    <string name="own_window">अपनी विंडो</string>
+    <string name="own_window_on">चालू — ऐप अपने टास्क में चलता है; बंद करने पर लाइब्रेरी वापस आती है</string>
+    <string name="own_window_off">बंद — ऐप लॉन्चर के अंदर खुलते हैं</string>
+    <string name="error_app_running">एक ऐप पहले से चल रहा है। पहले उसे बंद करें।</string>
+    <string name="tap_to_close">बंद करने के लिए टैप करें</string>
+
     <string name="screen_size">स्क्रीन का आकार</string>
     <string name="refresh_rate">रिफ़्रेश दर</string>
     <string name="resolution_auto">स्वतः — ऐप की अपनी स्क्रीन</string>
