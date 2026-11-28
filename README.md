@@ -8,7 +8,7 @@ English · [中文](README.zh.md) · [Website](https://armbat.arcueid.space) · 
 
 # Armbat
 
-Armbat runs 32-bit ARMv7 Android games on phones that no longer support them.
+Armbat runs 32-bit ARM Android games on phones that no longer support them.
 Import an APK, tap it, play. No root, no repackaging, no second Android inside.
 
 Plenty of phones sold in the last few years have dropped the 32-bit ABI
@@ -29,7 +29,8 @@ The app can also switch between the two channels in its settings.
 
 ## What it does
 
-- Runs unmodified `armeabi-v7a` archives. 64-bit packages are not translated.
+- Runs unmodified 32-bit ARM archives, `armeabi-v7a` and the older `armeabi`
+  (ARMv6). 64-bit packages are not translated.
 - A game keeps its own resolution, and rotation works.
 - Touch reaches the guest as the platform delivered it: pointer ids, action index,
   pressure and timing are preserved, so multitouch in a game behaves as it does on
@@ -68,7 +69,8 @@ A log from a game that fails is just as useful as one from a game that works.
   the host driver.
 - "All files access" granted to the app: the library, a game's data and its
   expansion files live under shared storage.
-- Only 32-bit ARMv7 (`armeabi-v7a`) archives are supported. For now.
+- 32-bit ARM archives are supported: `armeabi-v7a` and the older `armeabi`
+  (ARMv6).
 
 ## Install
 
@@ -189,8 +191,8 @@ format, the shipped defaults and the limits are described in
 
 ## Known limitations
 
-- Only `armeabi-v7a` archives run. `arm64-v8a` games do not need Armbat and are
-  not translated.
+- 32-bit ARM archives run: `armeabi-v7a` and `armeabi` (ARMv6). `arm64-v8a`
+  games do not need Armbat and are not translated.
 - There are no Google services. A game that needs a Play account, a license check
   or an online login will not get far; offline archives are the ones that work.
 - Some launchers and engines still fail. Each one is investigated from a log

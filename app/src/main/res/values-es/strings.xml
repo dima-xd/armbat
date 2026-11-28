@@ -30,10 +30,10 @@
 
     <string name="size">TAMAÑO</string>
     <string name="version">VERSIÓN</string>
+    <string name="file">ARCHIVO</string>
+    <string name="added">AÑADIDO</string>
     <string name="libraries">BIBLIOTECAS</string>
     <string name="none">NINGUNA</string>
-    <string name="arm32_none_arm64">NINGUNA (SOLO ARM64)</string>
-    <string name="arm32_none_java">NINGUNA (SOLO JAVA)</string>
 
     <string name="error_read_apk">No se pudo leer el APK</string>
     <string name="error_already_added">Ya está en la lista</string>

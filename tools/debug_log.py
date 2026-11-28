@@ -294,7 +294,7 @@ def ExtractApk(apk: Path) -> list[Path]:
     extracted = []
     with zipfile.ZipFile(apk) as archive:
         names = [n for n in archive.namelist() if n.endswith(".so") and n.startswith("lib/")]
-        # armeabi-v7a is the only ABI the container runs.
+        # The platform prefers armeabi-v7a and falls back to the older armeabi.
         preferred = [n for n in names if n.startswith("lib/armeabi-v7a/")]
         for name in preferred or names:
             destination = target / Path(name).name

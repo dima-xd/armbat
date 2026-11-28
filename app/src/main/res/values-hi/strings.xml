@@ -30,10 +30,10 @@
 
     <string name="size">आकार</string>
     <string name="version">संस्करण</string>
+    <string name="file">फ़ाइल</string>
+    <string name="added">जोड़ा गया</string>
     <string name="libraries">लाइब्रेरी</string>
     <string name="none">कोई नहीं</string>
-    <string name="arm32_none_arm64">कोई नहीं (केवल ARM64)</string>
-    <string name="arm32_none_java">कोई नहीं (केवल JAVA)</string>
 
     <string name="error_read_apk">APK पढ़ा नहीं जा सका</string>
     <string name="error_already_added">पहले से जोड़ा गया</string>

@@ -32,10 +32,10 @@
 
     <string name="size">大小</string>
     <string name="version">版本</string>
+    <string name="file">文件</string>
+    <string name="added">添加</string>
     <string name="libraries">库</string>
     <string name="none">无</string>
-    <string name="arm32_none_arm64">无（仅 ARM64）</string>
-    <string name="arm32_none_java">无（仅 JAVA）</string>
 
     <string name="error_read_apk">无法读取 APK</string>
     <string name="error_already_added">已添加</string>

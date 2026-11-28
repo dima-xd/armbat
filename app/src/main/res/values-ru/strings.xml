@@ -30,10 +30,10 @@
 
     <string name="size">РАЗМЕР</string>
     <string name="version">ВЕРСИЯ</string>
+    <string name="file">ФАЙЛ</string>
+    <string name="added">ДОБАВЛЕН</string>
     <string name="libraries">БИБЛИОТЕКИ</string>
     <string name="none">НЕТ</string>
-    <string name="arm32_none_arm64">НЕТ (В APK ТОЛЬКО ARM64)</string>
-    <string name="arm32_none_java">НЕТ (ТОЛЬКО JAVA)</string>
 
     <string name="error_read_apk">Не удалось прочитать APK</string>
     <string name="error_already_added">Уже добавлено</string>

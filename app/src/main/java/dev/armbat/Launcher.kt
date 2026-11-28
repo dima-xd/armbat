@@ -70,6 +70,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
 import java.util.Locale
 
 internal val HoloBlack = Color(0xFF000000)
@@ -621,15 +624,34 @@ fun DetailsScreen(
             ) {
                 InfoLine(stringResource(R.string.size), sizeLabel(app.sizeBytes))
                 InfoLine(stringResource(R.string.version), app.version.ifBlank { "" })
-                InfoLine("ARMv7", arm32Label(app))
-                InfoLine("ARM64", arm64Label(app))
+                InfoLine(stringResource(R.string.file), File(app.path).name)
+                InfoLine(stringResource(R.string.added), addedLabel(app.modifiedMs))
+                InfoLine("SDK", "${app.minSdk} / ${app.targetSdk}")
+                InfoLine("ARMv7", app.armV7.size.toString())
+                InfoLine("ARMv6", app.armV6.size.toString())
+                InfoLine("ARM64", app.arm64.size.toString())
                 SectionLabel(stringResource(R.string.libraries))
-                val libraries = app.arm32 + app.arm64
+                // The ABI is printed per library because an archive can carry
+                // both 32-bit directories; the platform runs only one of them.
+                val libraries = buildList {
+                    app.armV7.forEach { add(it to "v7a") }
+                    app.armV6.forEach { add(it to "v6") }
+                    app.arm64.forEach { add(it to "arm64") }
+                }
                 if (libraries.isEmpty()) {
                     Text(stringResource(R.string.none), color = HoloDim, fontSize = 13.sp)
                 } else {
-                    for (name in libraries) {
-                        Text(name, color = HoloText, fontSize = 12.sp, lineHeight = 18.sp)
+                    for ((name, abi) in libraries) {
+                        Row(Modifier.fillMaxWidth().padding(vertical = 2.dp)) {
+                            Text(
+                                name,
+                                color = HoloText,
+                                fontSize = 12.sp,
+                                lineHeight = 18.sp,
+                                modifier = Modifier.weight(1f),
+                            )
+                            Text(abi, color = HoloDim, fontSize = 11.sp)
+                        }
                     }
                 }
             }
@@ -1805,16 +1827,8 @@ fun AppsScreen(
 }
 
 @Composable
-private fun arm32Label(app: ApkInfo): String = when {
-    app.arm32.isNotEmpty() -> app.arm32.size.toString()
-    app.arm64.isNotEmpty() -> stringResource(R.string.arm32_none_arm64)
-    else -> stringResource(R.string.arm32_none_java)
-}
-
-@Composable
-private fun arm64Label(app: ApkInfo): String = when {
-    app.arm64.isNotEmpty() -> app.arm64.size.toString()
-    else -> stringResource(R.string.none)
+private fun addedLabel(milliseconds: Long): String = remember(milliseconds) {
+    SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.getDefault()).format(Date(milliseconds))
 }
 
 @Composable

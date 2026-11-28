@@ -78,5 +78,5 @@ body:
       options:
         - label: I looked through the existing issues for the same problem.
           required: false
-        - label: The APK is a 32-bit ARMv7 build (armeabi-v7a) and does not need Google services.
+        - label: The APK is a 32-bit ARM build (armeabi-v7a or armeabi) and does not need Google services.
           required: false

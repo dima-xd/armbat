@@ -32,10 +32,10 @@
 
     <string name="size">SIZE</string>
     <string name="version">VERSION</string>
+    <string name="file">FILE</string>
+    <string name="added">ADDED</string>
     <string name="libraries">LIBRARIES</string>
     <string name="none">NONE</string>
-    <string name="arm32_none_arm64">NONE (ARM64 ONLY)</string>
-    <string name="arm32_none_java">NONE (JAVA ONLY)</string>
 
     <string name="error_read_apk">Could not read APK</string>
     <string name="error_already_added">Already added</string>
