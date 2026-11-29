@@ -126,4 +126,13 @@
     <string name="data_empty_zip">В %1$s нечего распаковывать</string>
     <string name="data_failed">Не удалось скопировать %1$s</string>
     <string name="data_no_space">Недостаточно места для %1$s</string>
+
+    <!-- Меню по долгому нажатию на иконку. -->
+    <string name="menu_delete">Удалить с устройства</string>
+    <string name="menu_info">Информация</string>
+    <string name="menu_shortcut">Создать иконку на рабочем столе</string>
+    <string name="delete_confirm_title">Удалить с устройства?</string>
+    <string name="delete_confirm_detail">%1$s будет удалён из библиотеки. Данные и сохранения останутся на устройстве.</string>
+    <string name="shortcut_title">Иконка на рабочем столе</string>
+    <string name="shortcut_unsupported">Системный лаунчер не поддерживает закрепление иконок.</string>
 </resources>

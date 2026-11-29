@@ -123,4 +123,13 @@
     <string name="data_empty_zip">%1$s में खोलने के लिए कुछ नहीं है</string>
     <string name="data_failed">%1$s कॉपी नहीं हो सका</string>
     <string name="data_no_space">%1$s के लिए जगह नहीं है</string>
+
+    <!-- आइकन दबाकर रखने पर खुलने वाला मेन्यू। -->
+    <string name="menu_delete">डिवाइस से हटाएँ</string>
+    <string name="menu_info">जानकारी</string>
+    <string name="menu_shortcut">होम स्क्रीन पर जोड़ें</string>
+    <string name="delete_confirm_title">डिवाइस से हटाएँ?</string>
+    <string name="delete_confirm_detail">%1$s को लाइब्रेरी से हटा दिया जाएगा। इसका डेटा और सेव डिवाइस पर रहेंगे।</string>
+    <string name="shortcut_title">होम स्क्रीन शॉर्टकट</string>
+    <string name="shortcut_unsupported">सिस्टम लॉन्चर पिन किए गए शॉर्टकट का समर्थन नहीं करता।</string>
 </resources>

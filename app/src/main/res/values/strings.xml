@@ -126,4 +126,13 @@
     <string name="data_empty_zip">Nothing to unpack in %1$s</string>
     <string name="data_failed">Could not copy %1$s</string>
     <string name="data_no_space">Not enough space for %1$s</string>
+
+    <!-- The menu a held icon opens. -->
+    <string name="menu_delete">Delete from device</string>
+    <string name="menu_info">Info</string>
+    <string name="menu_shortcut">Add to home screen</string>
+    <string name="delete_confirm_title">Delete from device?</string>
+    <string name="delete_confirm_detail">%1$s is removed from the library. Its data and saves stay on the device.</string>
+    <string name="shortcut_title">Home screen shortcut</string>
+    <string name="shortcut_unsupported">The system launcher does not support pinned shortcuts.</string>
 </resources>

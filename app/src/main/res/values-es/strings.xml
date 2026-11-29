@@ -124,4 +124,13 @@
     <string name="data_empty_zip">No hay nada que descomprimir en %1$s</string>
     <string name="data_failed">No se pudo copiar %1$s</string>
     <string name="data_no_space">No hay espacio para %1$s</string>
+
+    <!-- El menú de una pulsación larga sobre un icono. -->
+    <string name="menu_delete">Eliminar del dispositivo</string>
+    <string name="menu_info">Información</string>
+    <string name="menu_shortcut">Añadir a la pantalla de inicio</string>
+    <string name="delete_confirm_title">¿Eliminar del dispositivo?</string>
+    <string name="delete_confirm_detail">%1$s se quitará de la biblioteca. Sus datos y partidas guardadas permanecen en el dispositivo.</string>
+    <string name="shortcut_title">Acceso directo en la pantalla de inicio</string>
+    <string name="shortcut_unsupported">El lanzador del sistema no admite accesos directos fijados.</string>
 </resources>

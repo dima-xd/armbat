@@ -33,6 +33,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.platform.LocalContext
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
@@ -58,8 +59,11 @@ class MainActivity : ComponentActivity() {
     private sealed interface Screen {
         data object Home : Screen
         data class Details(val app: ApkInfo) : Screen
+        data class PackageSettings(val app: ApkInfo) : Screen
         data object Settings : Screen
-        data class SilenceEdit(val app: ApkInfo) : Screen
+        // The editor belongs to whatever opened it: the info screen before this
+        // menu existed, the package's own settings now.
+        data class SilenceEdit(val app: ApkInfo, val back: Screen = Details(app)) : Screen
         data object About : Screen
         data object Apps : Screen
     }
@@ -79,6 +83,13 @@ class MainActivity : ComponentActivity() {
 
     /** An archive handed over by another application, consumed by [Shell]. */
     private var pendingImport by mutableStateOf<Uri?>(null)
+
+    /**
+     * An archive the shell has been asked to start from outside itself: the dev
+     * hook over adb, or a shortcut pinned on the phone's home screen. Consumed
+     * once the library it names is loaded.
+     */
+    private var launchRequest by mutableStateOf<String?>(null)
 
     /** Where the boot screen is while [GuestLauncher] prepares an archive. */
     private var launchStage by mutableStateOf(LaunchStage.PREPARE)
@@ -133,10 +144,11 @@ class MainActivity : ComponentActivity() {
         // was started for is dropped with the request.
         intent?.let { request ->
             if (request.action == ACTION_CLOSE) {
-                request.removeExtra("launch")
+                request.removeExtra(EXTRA_LAUNCH)
                 request.action = null
             }
         }
+        launchRequest = intent?.getStringExtra(EXTRA_LAUNCH)
         // Only on a fresh start: after a recreation the view intent is still
         // attached, and importing the same archive twice is exactly what the
         // library refuses.
@@ -152,6 +164,14 @@ class MainActivity : ComponentActivity() {
         if (intent.action == ACTION_CLOSE) {
             closeGuest()
             return
+        }
+        // A shortcut on the phone's home screen starts this activity again while
+        // it already exists; the archive it names is handed to the shell the same
+        // way a start from adb is. The extra is taken off the intent after each
+        // request, so a recreation does not start the same archive twice.
+        intent.getStringExtra(EXTRA_LAUNCH)?.let { target ->
+            intent.removeExtra(EXTRA_LAUNCH)
+            launchRequest = target
         }
         pendingImport = viewArchive(intent)
     }
@@ -310,7 +330,7 @@ class MainActivity : ComponentActivity() {
      * the same archive again the moment it is composed.
      */
     private fun showLibrary() {
-        intent?.removeExtra("launch")
+        intent?.removeExtra(EXTRA_LAUNCH)
         setContent { Shell() }
     }
 
@@ -332,7 +352,7 @@ class MainActivity : ComponentActivity() {
      * the library is what the next start shows.
      */
     private fun closeGuest() {
-        intent?.removeExtra("launch")
+        intent?.removeExtra(EXTRA_LAUNCH)
         if (!guest.isRunning()) {
             // The notification outlived its guest only if the session was already
             // gone; there is nothing to close.
@@ -357,6 +377,12 @@ class MainActivity : ComponentActivity() {
         var busy by remember { mutableStateOf(false) }
         var running by remember { mutableStateOf<String?>(null) }
         var notice by remember { mutableStateOf<Notice?>(null) }
+        // The long-press menu: the tile it belongs to and where that tile sits
+        // in the window, so the panel opens next to the icon.
+        var menuApp by remember { mutableStateOf<ApkInfo?>(null) }
+        var menuAnchor by remember { mutableStateOf(Rect.Zero) }
+        // The archive a confirmation is being asked about; null is no question.
+        var deleteApp by remember { mutableStateOf<ApkInfo?>(null) }
         var launchError by remember { mutableStateOf("") }
         var waitingForPermission by remember { mutableStateOf<ApkInfo?>(null) }
         var localeTag by remember { mutableStateOf(AppLocale.current(context)) }
@@ -547,6 +573,25 @@ class MainActivity : ComponentActivity() {
             }
         }
 
+        /**
+         * Asks the system launcher for a shortcut on the phone's own home
+         * screen. The launcher owns that screen, so the container cannot draw
+         * the icon itself: the platform shows its own confirmation instead.
+         */
+        fun pinShortcut(app: ApkInfo) {
+            scope.launch {
+                val pinned = withContext(Dispatchers.IO) {
+                    Shortcuts.pin(this@MainActivity, app)
+                }
+                if (!pinned) {
+                    notice = Notice(
+                        title = context.getString(R.string.shortcut_title),
+                        text = context.getString(R.string.shortcut_unsupported),
+                    )
+                }
+            }
+        }
+
         permission = rememberLauncherForActivityResult(
             ActivityResultContracts.RequestMultiplePermissions(),
         ) { granted ->
@@ -572,11 +617,20 @@ class MainActivity : ComponentActivity() {
                 return@LaunchedEffect
             }
             refresh()
-            // Dev hook: `am start -e launch <package>` starts an application
-            // without a tap, which is how the launcher is checked over adb.
-            val target = intent?.getStringExtra("launch") ?: return@LaunchedEffect
-            val app = apps.firstOrNull { it.packageName == target } ?: return@LaunchedEffect
-            run(app)
+        }
+
+        // Dev hook and pinned shortcut: `am start -e launch <package>` and a home
+        // screen icon both name an archive instead of a tap. The request waits
+        // for the library scan and is dropped once it was answered, so a
+        // recomposition never starts the same archive twice.
+        LaunchedEffect(storageReady, launchRequest, apps) {
+            if (!storageReady || apps.isEmpty()) {
+                return@LaunchedEffect
+            }
+            val target = launchRequest ?: return@LaunchedEffect
+            launchRequest = null
+            intent?.removeExtra(EXTRA_LAUNCH)
+            apps.firstOrNull { it.packageName == target }?.let { run(it) }
         }
 
         // The launcher is the only place the container is shown, so a start of
@@ -856,10 +910,11 @@ class MainActivity : ComponentActivity() {
 
         BackHandler(enabled = screen != Screen.Home) {
             screen = when (val current = screen) {
-                is Screen.SilenceEdit -> Screen.Details(current.app)
+                is Screen.SilenceEdit -> current.back
                 else -> Screen.Home
             }
         }
+        BackHandler(enabled = menuApp != null) { menuApp = null }
         BackHandler(enabled = notice != null) { notice = null }
         // A running copy is the newest thing on screen, so the back key stops it
         // before it dismisses anything underneath.
@@ -882,7 +937,10 @@ class MainActivity : ComponentActivity() {
                             busy = busy,
                             message = launchError,
                             onLaunch = { run(it) },
-                            onDetails = { screen = Screen.Details(it) },
+                            onMenu = { app, anchor ->
+                                menuAnchor = anchor
+                                menuApp = app
+                            },
                             onAddApk = { picker.launch(arrayOf("*/*")) },
                             onAddData = { dataPicker.launch(arrayOf("*/*")) },
                             onSettings = { screen = Screen.Settings },
@@ -894,15 +952,16 @@ class MainActivity : ComponentActivity() {
                             launching = running == current.app.path,
                             launchError = launchError,
                             onLaunch = { run(current.app) },
-                            onSilence = { screen = Screen.SilenceEdit(current.app) },
-                            onDelete = {
-                                scope.launch {
-                                    busy = true
-                                    withContext(Dispatchers.IO) { library.delete(current.app) }
-                                    busy = false
-                                    screen = Screen.Home
-                                    refresh()
-                                }
+                            onDelete = { deleteApp = current.app },
+                        )
+
+                        is Screen.PackageSettings -> PackageSettingsScreen(
+                            app = current.app,
+                            onSilence = {
+                                screen = Screen.SilenceEdit(
+                                    current.app,
+                                    back = Screen.PackageSettings(current.app),
+                                )
                             },
                         )
 
@@ -959,7 +1018,7 @@ class MainActivity : ComponentActivity() {
                         is Screen.SilenceEdit -> SilenceEditorScreen(
                             packageName = current.app.packageName,
                             title = current.app.label,
-                            onDone = { screen = Screen.Details(current.app) },
+                            onDone = { screen = current.back },
                         )
 
                         Screen.About -> AboutScreen(
@@ -971,7 +1030,47 @@ class MainActivity : ComponentActivity() {
                             apps = apps,
                             running = running,
                             onLaunch = { run(it) },
-                            onDetails = { screen = Screen.Details(it) },
+                            onMenu = { app, anchor ->
+                                menuAnchor = anchor
+                                menuApp = app
+                            },
+                        )
+                    }
+
+                    // The menu a held tile opens. Each entry closes it first, so
+                    // the panel never floats over the screen it switched to.
+                    menuApp?.let { app ->
+                        AppContextMenu(
+                            app = app,
+                            anchor = menuAnchor,
+                            onInfo = { screen = Screen.Details(app) },
+                            onSettings = { screen = Screen.PackageSettings(app) },
+                            onShortcut = { pinShortcut(app) },
+                            onDelete = { deleteApp = app },
+                            onDismiss = { menuApp = null },
+                        )
+                    }
+
+                    // Deleting removes the archive, not the game's data: a save
+                    // is the one thing the container cannot get back.
+                    deleteApp?.let { app ->
+                        ConfirmDialog(
+                            title = context.getString(R.string.delete_confirm_title),
+                            text = context.getString(R.string.delete_confirm_detail, app.label),
+                            confirm = context.getString(R.string.delete),
+                            onConfirm = {
+                                deleteApp = null
+                                scope.launch {
+                                    busy = true
+                                    withContext(Dispatchers.IO) { library.delete(app) }
+                                    busy = false
+                                    // Every screen that names the archive is
+                                    // about a file that no longer exists.
+                                    screen = Screen.Home
+                                    refresh()
+                                }
+                            },
+                            onDismiss = { deleteApp = null },
                         )
                     }
 
@@ -1046,6 +1145,12 @@ class MainActivity : ComponentActivity() {
     companion object {
         /** What the notification's close button asks this activity to do. */
         const val ACTION_CLOSE = "dev.armbat.CLOSE"
+
+        /**
+         * The package an outside start asks the shell to run: the dev hook's
+         * extra and the intent a pinned home-screen shortcut carries.
+         */
+        const val EXTRA_LAUNCH = "launch"
 
         /**
          * How much room an expansion file or an archive needs on top of its own
