@@ -180,4 +180,14 @@ internal object GuestNatives {
      * how the container keeps both inside the guest.
      */
     external fun setActivityParent(activity: Activity, parent: Activity): Boolean
+
+    /**
+     * Presents this process as the archive's own. The kernel answers
+     * `/proc/self/cmdline` from the argv strings the process was started with,
+     * and guest code reads that file to decide which of its own processes it
+     * runs in: an archive whose provider is declared in another process refuses
+     * its own callers otherwise. The name is the one the archive's manifest
+     * declares, never the container's package.
+     */
+    external fun setProcessName(name: String): Boolean
 }

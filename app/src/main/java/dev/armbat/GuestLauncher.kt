@@ -6,6 +6,7 @@ import android.app.Instrumentation
 import android.app.Service
 import android.content.BroadcastReceiver
 import android.content.ComponentName
+import android.content.ContentResolver
 import android.content.Context
 import android.content.ContextWrapper
 import android.content.Intent
@@ -141,6 +142,7 @@ class GuestLauncher(private val host: Activity) {
         private val guestLoader: ClassLoader,
         private val guestApkPath: String,
         private val guestArchive: android.content.pm.ApplicationInfo?,
+        private val guestProviders: Array<android.content.pm.ProviderInfo>?,
         private val guestLibraryDir: String?,
         private val guestDisplay: Display,
         private val guestPackage: String,
@@ -177,6 +179,31 @@ class GuestLauncher(private val host: Activity) {
         }
 
         override fun getPackageManager(): android.content.pm.PackageManager = guestPackageManager
+
+        /**
+         * The providers the archive declares in its own manifest, hosted in
+         * this process (see GuestContentProviders).
+         *
+         * The platform never installs a guest archive, so its providers are not
+         * in the system's registry and a resolver call for one of its own
+         * authorities ends in `IllegalArgumentException: Unknown URL`. Piano
+         * Tiles 2 queries its provider from the main thread while the engine
+         * starts, and the exception ends the activity before the first frame.
+         */
+        private val guestContentProviders: GuestContentProviders by lazy {
+            GuestContentProviders(this, guestLoader, guestPackage, guestProviders)
+        }
+
+        /**
+         * A resolver that answers the archive's own authorities from those
+         * hosted providers and everything else from the system, as the guest
+         * would get on a device with the package installed.
+         */
+        private val guestContentResolver: ContentResolver by lazy {
+            GuestContentResolver(this, baseContext.contentResolver, guestContentProviders)
+        }
+
+        override fun getContentResolver(): ContentResolver = guestContentResolver
 
         /**
          * A package the device does not have answers the way the platform
@@ -1012,6 +1039,8 @@ class GuestLauncher(private val host: Activity) {
         val loader: ClassLoader,
         val resources: Resources,
         val archiveInfo: android.content.pm.ApplicationInfo?,
+        val providers: Array<android.content.pm.ProviderInfo>?,
+        val processName: String?,
         val targetSdk: Int,
         val apkPath: String,
         val screenOrientation: Int,
@@ -1084,18 +1113,31 @@ class GuestLauncher(private val host: Activity) {
         val screen = ApkResources.Screen(virtualWidth, virtualHeight, densityDpi)
         stage(LaunchStage.RESOURCES)
         val resources = ApkResources.of(host, apkPath, screen) ?: host.resources
-        val archiveInfo = runCatching {
+        val archivePackageInfo = runCatching {
             host.packageManager.getPackageArchiveInfo(
                 apkPath,
-                PackageManager.GET_META_DATA,
-            )?.applicationInfo
+                PackageManager.GET_META_DATA or PackageManager.GET_PROVIDERS,
+            )
         }.getOrNull()
+        val archiveInfo = archivePackageInfo?.applicationInfo
+        // A component declared in a process of its own -- a provider, usually
+        // the service side of the archive's own IPC -- is hosted here, in the
+        // container's single process. That process therefore has to answer as
+        // the one the manifest declared the component in; the platform already
+        // expanded the name to `<package>:<name>`.
+        val mainProcess = archiveInfo?.processName ?: archivePackage
+        val guestProcess = archivePackageInfo?.providers
+            ?.asSequence()
+            ?.mapNotNull { it.processName }
+            ?.firstOrNull { it != mainProcess }
         return Prepared(
             name = name,
             activityActivity = activity,
             loader = loader,
             resources = resources,
             archiveInfo = archiveInfo,
+            providers = archivePackageInfo?.providers,
+            processName = guestProcess,
             targetSdk = targetSdk,
             apkPath = apkPath,
             screenOrientation = activity.screenOrientation,
@@ -1185,6 +1227,21 @@ class GuestLauncher(private val host: Activity) {
      * platform would have started it on (see loadArchive below).
      */
     private fun start(prepared: Prepared) {
+        // Guest code reads /proc/self/cmdline to learn which of its own
+        // processes it runs in. A component the archive declares in another
+        // process is hosted here, in the container's single one, so that file
+        // has to answer with the name the manifest declared: without it a
+        // provider that serves only the archive's other process refuses the
+        // archive's own main code. Embedded mode shares the launcher's process,
+        // whose name is the library's, so only the standalone host renames.
+        val guestProcess = prepared.processName
+        if (guestProcess != null && host is GuestActivity) {
+            if (GuestNatives.setProcessName(guestProcess)) {
+                ArmbatLog.i(TAG, "guest process: $guestProcess")
+            } else {
+                ArmbatLog.w(TAG, "guest process: $guestProcess was not applied")
+            }
+        }
         // From here on the process carries an application: it has to keep the
         // importance a running one has, or being covered by another window is
         // enough for the platform to end it. The notification closes this
@@ -1239,6 +1296,7 @@ class GuestLauncher(private val host: Activity) {
             prepared.loader,
             prepared.apkPath,
             prepared.archiveInfo,
+            prepared.providers,
             GUEST_LIBRARY_DIR,
             screen.display.display,
             prepared.packageName,

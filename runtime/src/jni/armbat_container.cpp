@@ -8,6 +8,9 @@
 
 #include <atomic>
 #include <chrono>
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
 #include <exception>
 #include <memory>
 #include <mutex>
@@ -727,6 +730,79 @@ bool WriteTrustedField(JNIEnv* env, jobject target, const char* name, const char
     return written;
 }
 
+// Reads the range the kernel reports as this process's argv strings. Fields 48
+// and 49 of /proc/self/stat are arg_start and arg_end; both follow the comm in
+// parentheses and are counted from field 3, the state.
+bool ReadArgumentRange(uintptr_t* start, uintptr_t* end) {
+    std::FILE* stat = std::fopen("/proc/self/stat", "re");
+    if (stat == nullptr) {
+        return false;
+    }
+    char line[1024];
+    const char* text = std::fgets(line, sizeof(line), stat);
+    std::fclose(stat);
+    if (text == nullptr) {
+        return false;
+    }
+    // The comm may itself contain spaces and parentheses, so only the last ')'
+    // separates it from the numeric fields.
+    const char* cursor = std::strrchr(text, ')');
+    if (cursor == nullptr) {
+        return false;
+    }
+    ++cursor;
+    uintptr_t found[2] = {};
+    int field = 3;
+    while (field <= 49 && *cursor != '\0' && *cursor != '\n') {
+        while (*cursor == ' ') {
+            ++cursor;
+        }
+        const char* token = cursor;
+        while (*cursor != '\0' && *cursor != ' ' && *cursor != '\n') {
+            ++cursor;
+        }
+        if (field == 48 || field == 49) {
+            uintptr_t value = 0;
+            for (const char* digit = token; digit < cursor; ++digit) {
+                if (*digit < '0' || *digit > '9') {
+                    return false;
+                }
+                value = value * 10 + static_cast<uintptr_t>(*digit - '0');
+            }
+            found[field - 48] = value;
+        }
+        ++field;
+    }
+    if (found[0] == 0 || found[1] <= found[0]) {
+        return false;
+    }
+    *start = found[0];
+    *end = found[1];
+    return true;
+}
+
+// Writes the name over the argv strings and pads the rest with zeroes, which is
+// how Android itself renames a process: /proc/self/cmdline answers with that
+// range up to the first zero. Guest code that reads the file to learn which of
+// its processes it runs in then sees the name the archive's manifest declares,
+// although the container hosts every component in one process.
+bool WriteProcessName(const char* name) {
+    uintptr_t start = 0;
+    uintptr_t end = 0;
+    if (!ReadArgumentRange(&start, &end)) {
+        return false;
+    }
+    const size_t room = static_cast<size_t>(end - start);
+    const size_t length = std::strlen(name);
+    if (length == 0 || length >= room) {
+        return false;
+    }
+    char* argv = reinterpret_cast<char*>(start);
+    std::memset(argv, 0, room);
+    std::memcpy(argv, name, length);
+    return true;
+}
+
 }  // namespace
 
 // Writes Activity.mUiThread.
@@ -753,3 +829,21 @@ Java_dev_armbat_GuestNatives_setActivityParent(JNIEnv* env, jclass /*self*/, job
                ? JNI_TRUE
                : JNI_FALSE;
 }
+
+// Gives this process the name the archive declared for the component the
+// container hosts. Answers false when the kernel's argv area is missing or too
+// small for the name, and the process keeps the container's own name.
+extern "C" JNIEXPORT jboolean JNICALL
+Java_dev_armbat_GuestNatives_setProcessName(JNIEnv* env, jclass /*self*/, jstring name) {
+    if (name == nullptr) {
+        return JNI_FALSE;
+    }
+    const char* text = env->GetStringUTFChars(name, nullptr);
+    if (text == nullptr) {
+        return JNI_FALSE;
+    }
+    const bool written = WriteProcessName(text);
+    env->ReleaseStringUTFChars(name, text);
+    return written ? JNI_TRUE : JNI_FALSE;
+}
+
