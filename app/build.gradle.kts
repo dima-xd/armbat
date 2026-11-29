@@ -1,3 +1,16 @@
+import org.gradle.api.DefaultTask
+import org.gradle.api.file.ConfigurableFileCollection
+import org.gradle.api.file.DirectoryProperty
+import org.gradle.api.file.RegularFileProperty
+import org.gradle.api.tasks.InputFile
+import org.gradle.api.tasks.InputFiles
+import org.gradle.api.tasks.OutputDirectory
+import org.gradle.api.tasks.PathSensitive
+import org.gradle.api.tasks.PathSensitivity
+import org.gradle.api.tasks.TaskAction
+import org.gradle.process.ExecOperations
+import javax.inject.Inject
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.plugin.compose")
@@ -38,6 +51,15 @@ android {
                     // the number so there is no second copy to drift.
                     "-DARMBAT_VERSION_NAME=$versionName",
                     "-DARMBAT_VERSION_CODE=$versionCode",
+                    // A warning in the container's own sources is an error only
+                    // when asked for: -ParmbatWerror=true is the CI gate, a local
+                    // build stays readable.
+                    "-DARMBAT_WERROR=" +
+                        if ((project.findProperty("armbatWerror") as String?) == "true") {
+                            "ON"
+                        } else {
+                            "OFF"
+                        },
                 )
             }
         }
@@ -147,50 +169,83 @@ dependencies {
 // platform/src is compiled against android.jar and dexed separately: the guest
 // class loader must define android.app.NativeActivity itself, and the class has
 // to carry the platform name, so it cannot ship in the application's own dex.
-val platformClasses = layout.buildDirectory.dir("platform-classes")
+val platformClassesDir = layout.buildDirectory.dir("platform-classes")
 
 val compileGuestPlatform = tasks.register<JavaCompile>("compileGuestPlatform") {
     source = rootProject.fileTree("platform/src") { include("**/*.java") }
     classpath = files(androidComponents.sdkComponents.bootClasspath)
-    destinationDirectory.set(platformClasses)
+    destinationDirectory.set(platformClassesDir)
     options.release.set(17)
 }
 
-val dexGuestPlatform = tasks.register<JavaExec>("dexGuestPlatform") {
+val dexGuestPlatform = tasks.register<DexGuestPlatformTask>("dexGuestPlatform") {
     dependsOn(compileGuestPlatform)
 
-    val outputDir = layout.buildDirectory.dir("platform")
-    val d8Jar = androidComponents.sdkComponents.sdkDirectory.map { sdk ->
-        sdk.file("build-tools/${android.buildToolsVersion}/lib/d8.jar")
-    }
-
-    classpath = files(d8Jar)
-    mainClass.set("com.android.tools.r8.D8")
-    inputs.dir(platformClasses)
-    outputs.file(outputDir.map { it.file("guestplatform.dex") })
-
-    doFirst {
-        val out = outputDir.get().asFile
-        out.deleteRecursively()
-        out.mkdirs()
-        val androidJar = androidComponents.sdkComponents.bootClasspath.get()
-            .map { it.asFile }
-            .first { it.name == "android.jar" }
-        args = listOf(
-            "--release", "--min-api", "31",
-            "--lib", androidJar.absolutePath,
-            "--output", out.absolutePath,
-        ) + fileTree(platformClasses.get()).files.map { it.absolutePath }
-    }
-
-    doLast {
-        val dex = outputDir.get().file("classes.dex").asFile
-        check(dex.renameTo(outputDir.get().file("guestplatform.dex").asFile)) {
-            "d8 did not produce classes.dex"
-        }
-    }
+    // Resolved while the project is still available: the configuration cache
+    // replays the action without one.
+    val sdk = androidComponents.sdkComponents
+    val buildTools = android.buildToolsVersion
+    platformClasses.from(platformClassesDir)
+    bootClasspath.from(sdk.bootClasspath)
+    d8Jar.set(sdk.sdkDirectory.map { it.file("build-tools/$buildTools/lib/d8.jar") })
+    outputDirectory.set(layout.buildDirectory.dir("platform"))
 }
 
 tasks.named("preBuild").configure {
     dependsOn(dexGuestPlatform)
+}
+
+/**
+ * Dexes the guest's platform classes with the SDK's d8.
+ *
+ * A task class rather than a JavaExec with a doFirst: an action that reads
+ * `androidComponents` or a file tree at execution time cannot be replayed from
+ * the configuration cache, and the dexer is the one task here that needs the
+ * SDK's own tool.
+ */
+abstract class DexGuestPlatformTask : DefaultTask() {
+
+    @get:InputFiles
+    @get:PathSensitive(PathSensitivity.RELATIVE)
+    abstract val platformClasses: ConfigurableFileCollection
+
+    @get:InputFiles
+    @get:PathSensitive(PathSensitivity.RELATIVE)
+    abstract val bootClasspath: ConfigurableFileCollection
+
+    @get:InputFile
+    abstract val d8Jar: RegularFileProperty
+
+    @get:OutputDirectory
+    abstract val outputDirectory: DirectoryProperty
+
+    @get:Inject
+    abstract val exec: ExecOperations
+
+    @TaskAction
+    fun dex() {
+        val out = outputDirectory.get().asFile
+        out.deleteRecursively()
+        out.mkdirs()
+        // d8 needs one file from the boot classpath: the platform's android.jar.
+        val androidJar = bootClasspath.files.first { it.name == "android.jar" }
+        exec.javaexec {
+            classpath(d8Jar)
+            mainClass.set("com.android.tools.r8.D8")
+            args(
+                "--release", "--min-api", "31",
+                "--lib", androidJar.absolutePath,
+                "--output", out.absolutePath,
+            )
+            // `files` of a collection built from a directory is the directory
+            // itself; asFileTree is what expands it into the .class entries.
+            args(platformClasses.asFileTree.files.map { it.absolutePath })
+        }
+        // The guest class loader opens the asset by this name, and d8 only ever
+        // writes classes.dex.
+        val dex = out.resolve("classes.dex")
+        check(dex.renameTo(out.resolve("guestplatform.dex"))) {
+            "d8 did not produce classes.dex"
+        }
+    }
 }

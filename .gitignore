@@ -2,6 +2,8 @@ build/
 .cxx/
 .gradle/
 local.properties
+# A developer who points CCACHE_DIR at the tree keeps it out of git.
+.ccache/
 # Signing keys never belong in the repository: CI injects them via secrets.
 *.jks
 *.keystore

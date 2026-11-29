@@ -86,6 +86,35 @@ jobs:
             "ndk;29.0.13113456" \
             "cmake;3.31.6"
 
+      - name: Compiler cache
+        # Dynarmic is the long part of a native build, and it changes rarely.
+        # ccache makes a rebuild, a branch switch and this workflow pay for it
+        # once; the runner image ships it, the install is a guard for one that
+        # does not.
+        run: |
+          command -v ccache > /dev/null || {
+            sudo apt-get update -qq
+            sudo apt-get install -y ccache
+          }
+          ccache --version | head -n 1
+          {
+            echo "CCACHE_DIR=$HOME/.cache/ccache"
+            echo "CCACHE_BASEDIR=$GITHUB_WORKSPACE"
+            echo "CCACHE_MAXSIZE=2G"
+            echo "CCACHE_COMPRESS=true"
+          } >> "$GITHUB_ENV"
+
+      - name: Cache compiler objects
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ccache
+          # The key follows the sources; the restore prefix makes the cache from
+          # the previous commit a starting point, which is what makes an edit
+          # cheap: only the changed translation units miss.
+          key: ccache-${{ runner.os }}-${{ hashFiles('CMakeLists.txt', 'runtime/**', 'tests/**', 'app/build.gradle.kts') }}
+          restore-keys: |
+            ccache-${{ runner.os }}-
+
       - name: Gradle cache
         uses: actions/cache@v4
         with:
