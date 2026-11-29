@@ -51,6 +51,56 @@ class GuestDataTest {
     }
 
     @Test
+    fun dropsTheFolderAnArchiveWasPackedIn() {
+        assertEquals(
+            "android/obb/com.example/main.1.com.example.obb",
+            GuestData.shared("Minecraft/Android/obb/com.example/main.1.com.example.obb"),
+        )
+        assertEquals(
+            "android/data/com.example/files/save.dat",
+            GuestData.shared("com.example/Android/data/com.example/files/save.dat"),
+        )
+    }
+
+    @Test
+    fun spellsTheSharedPrefixTheWayTheContainerCreatesIt() {
+        assertEquals(
+            "android/obb/com.example/main.1.com.example.obb",
+            GuestData.shared("Android/obb/com.example/main.1.com.example.obb"),
+        )
+        assertEquals(
+            "android/obb/com.example/main.1.com.example.obb",
+            GuestData.shared("armbat/android/obb/com.example/main.1.com.example.obb"),
+        )
+    }
+
+    @Test
+    fun placesAnExpansionFileThatCameWithoutItsPrefix() {
+        assertEquals(
+            "android/obb/com.example/main.1.com.example.obb",
+            GuestData.shared("repack/main.1.com.example.obb"),
+        )
+        assertEquals(
+            "android/obb/com.example/patch.2.com.example.obb",
+            GuestData.shared("patch.2.com.example.obb"),
+        )
+        assertEquals(
+            "android/obb/com.example/main.1.com.example.obb",
+            GuestData.shared("Android/obb/main.1.com.example.obb"),
+        )
+    }
+
+    @Test
+    fun leavesUnrelatedEntriesWhereTheyAre() {
+        assertEquals("game/save.dat", GuestData.shared("game/save.dat"))
+        assertEquals("Minecraft/files/config", GuestData.shared("Minecraft/files/config"))
+        assertEquals("main.1.com.example.obb.bak", GuestData.shared("main.1.com.example.obb.bak"))
+        assertEquals("Android/media/com.example/x.mp3", GuestData.shared(
+            "Android/media/com.example/x.mp3",
+        ))
+    }
+
+    @Test
     fun refusesPathsThatLeaveTheRoot() {
         assertNull(GuestData.safePath("../escape.txt"))
         assertNull(GuestData.safePath("a/../../escape.txt"))
@@ -94,6 +144,38 @@ class GuestDataTest {
             assertEquals(3, File(root, "game/save.dat").readBytes().size)
             assertEquals("hello", File(root, "readme.txt").readText())
             assertFalse(File(root.parentFile, "escape.txt").exists())
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun unpacksAWrappedArchiveIntoTheSharedTree() {
+        val root = Files.createTempDirectory("guestdata").toFile()
+        try {
+            val archive = ByteArrayOutputStream()
+            ZipOutputStream(archive).use { zip ->
+                zip.putNextEntry(ZipEntry("Minecraft/Android/obb/com.example/main.1.com.example.obb"))
+                zip.write(byteArrayOf(7, 7, 7, 7))
+                zip.closeEntry()
+                zip.putNextEntry(ZipEntry("Minecraft/Android/data/com.example/files/save.dat"))
+                zip.write(byteArrayOf(1, 2))
+                zip.closeEntry()
+            }
+
+            val result = GuestData.extract(
+                ByteArrayInputStream(archive.toByteArray()),
+                root,
+                expected = archive.size().toLong(),
+                place = GuestData::shared,
+            )
+
+            assertEquals(2, result.files)
+            assertEquals(4, File(root, "android/obb/com.example/main.1.com.example.obb")
+                .readBytes().size)
+            assertEquals(2, File(root, "android/data/com.example/files/save.dat")
+                .readBytes().size)
+            assertFalse(File(root, "Minecraft").exists())
         } finally {
             root.deleteRecursively()
         }

@@ -94,6 +94,46 @@ object GuestData {
         return parts.joinToString("/")
     }
 
+    /**
+     * Where an entry of a shared-storage archive belongs inside the container's
+     * tree, or [relative] itself when it names nothing the tree stands for.
+     *
+     * An archive is packed one level above the dump it holds: the files sit in
+     * `Minecraft/Android/obb/<package>/...`, not at the root of the zip. The
+     * guest only asks for `Android/obb/<package>` and `Android/data/<package>`,
+     * so the wrapping folder is dropped and the prefix is spelled the way
+     * [GuestStorage] creates it: the device's filesystem is case sensitive, and
+     * `Android` is a different directory than `android`.
+     *
+     * An archive that carries the expansion files alone, with no `Android/obb`
+     * around them, still names its owner -- `main.<n>.<package>.obb` is the only
+     * name a game reads -- so they land in the package's obb folder.
+     */
+    fun shared(relative: String): String {
+        val parts = relative.split('/')
+        for (index in 0 until parts.size - 1) {
+            if (!parts[index].equals("android", ignoreCase = true)) {
+                continue
+            }
+            val kind = parts[index + 1].lowercase()
+            if (kind != "obb" && kind != "data") {
+                continue
+            }
+            val rest = parts.drop(index + 2)
+            // A dump of the obb folder itself has no package directory around
+            // the file; the file name still names its owner.
+            if (kind == "obb" && rest.size == 1) {
+                val file = expansion(rest[0])
+                if (file != null) {
+                    return "android/obb/${file.packageName}/${rest[0]}"
+                }
+            }
+            return (listOf("android", kind) + rest).joinToString("/")
+        }
+        val expansion = expansion(parts.last()) ?: return relative
+        return "android/obb/${expansion.packageName}/${parts.last()}"
+    }
+
     /** The name the picker's provider reports for a document. */
     fun displayName(context: Context, uri: Uri): String? {
         if (uri.scheme == "file") {
@@ -183,13 +223,17 @@ object GuestData {
      * Entries are written through a `.part` name and renamed, so a cancelled or
      * failed extraction leaves whole files rather than a truncated one a game
      * would try to read. [expected] is the size of the picked file, used only to
-     * report progress.
+     * report progress. [place] maps a safe entry name to the name it is written
+     * under; the shared tree uses [shared] because an archive is packed one
+     * folder above the paths a guest asks for, and a placement the user chose
+     * explicitly keeps the names as they are.
      */
     fun extract(
         input: InputStream,
         root: File,
         expected: Long,
         cancelled: () -> Boolean = { false },
+        place: (String) -> String = { it },
         progress: (Int) -> Unit = {},
     ): Extract {
         val source = Counting(input)
@@ -205,7 +249,7 @@ object GuestData {
                     return Extract(files, written, skipped)
                 }
                 val entry = entries.nextEntry ?: break
-                val relative = safePath(entry.name)
+                val relative = safePath(entry.name)?.let(place)
                 if (entry.isDirectory || relative == null || isJunk(relative)) {
                     skipped++
                     continue

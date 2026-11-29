@@ -705,8 +705,9 @@ class MainActivity : ComponentActivity() {
          *
          * A game reads its cache through paths the container maps, so the four
          * destinations are the four layouts that occur in the wild. The first
-         * one keeps the archive's own `Android/obb` and `Android/data` prefixes
-         * intact, which is how a cache is usually shipped.
+         * one is the shared tree: the archive usually wraps its dump in a folder
+         * of its own, so [GuestData.shared] finds the `Android/obb` or
+         * `Android/data` part wherever it sits and drops everything above it.
          */
         suspend fun unpack(uri: Uri, name: String) {
             val app = zipApp
@@ -734,6 +735,12 @@ class MainActivity : ComponentActivity() {
             directory.mkdirs()
             dataName = name
             dataPercent = 0
+            // The shared tree is the archive's own Android/obb and Android/data
+            // layout, one folder deep or not; the other placements are a folder
+            // the user picked, and an archive that names a path of its own there
+            // is kept exactly as it is.
+            val place: (String) -> String =
+                if (zipTarget == GuestData.Target.ROOT) GuestData::shared else { name -> name }
             val result = withContext(Dispatchers.IO) {
                 runCatching {
                     val input = context.contentResolver.openInputStream(uri)
@@ -744,6 +751,7 @@ class MainActivity : ComponentActivity() {
                             directory,
                             expected,
                             cancelled = { !isActive },
+                            place = place,
                         ) { percent -> dataPercent = percent }
                     }
                 }.getOrNull()
