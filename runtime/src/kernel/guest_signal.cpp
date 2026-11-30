@@ -240,18 +240,14 @@ bool SendGuestSignal(std::uint32_t tid, int signal) {
     // stop-the-world address. The signal belongs to whoever runs on that
     // context, not to the lender parked in the container's stub.
     tid = BorrowingThreadForLender(tid);
-    A32Machine* target = FindLiveGuestThread(tid);
-    if (target == nullptr) {
+    if (FindLiveGuestThread(tid) == nullptr) {
         return false;
     }
-    target->RequestSignal(static_cast<std::uint32_t>(signal));
+    RequestSignalForThread(tid, static_cast<int>(signal));
     // A thread blocked in a syscall has no instruction stream to interrupt: the
     // host signal makes that syscall fail with EINTR, and the guest's retry runs
     // through an SVC, which is the safe point where its handler is delivered.
-    if (::syscall(__NR_tgkill, ::getpid(), static_cast<int>(tid), kWakeupSignal) != 0) {
-        return false;
-    }
-    return true;
+    return ::syscall(__NR_tgkill, ::getpid(), static_cast<int>(tid), kWakeupSignal) == 0;
 }
 
 void DeliverGuestSignals(A32Machine& machine) {

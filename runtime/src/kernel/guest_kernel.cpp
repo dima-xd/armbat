@@ -66,6 +66,10 @@ constexpr std::uint32_t kMaxPath = 4096;
 // signal. Short enough that a collector notices inside a frame, long enough to
 // cost a parked thread nothing.
 constexpr long kFutexSliceNanoseconds = 50 * 1000 * 1000;
+// How often a sleeping thread re-checks for a deliverable signal. A sleep is
+// the one blocking call whose only wakeup is the container's own host signal,
+// so it re-wakes itself instead of trusting that signal to arrive.
+constexpr long kSleepSliceNanoseconds = 20 * 1000 * 1000;
 constexpr std::uint32_t kOLargeFile = 0x8000;  // 32-bit-only flag
 constexpr std::uint32_t kAtEmptyPath = 0x1000;
 
@@ -2334,16 +2338,55 @@ std::int32_t GuestKernel::Dispatch(std::uint32_t number, const std::uint32_t* ar
         }
         GuestTimespec guest{};
         std::memcpy(&guest, arena_.Ptr(request), sizeof(guest));
-        timespec host{guest.seconds, guest.nanoseconds};
-        if (::nanosleep(&host, &host) != 0) {
-            if (errno == EINTR && arena_.IsMapped(remaining, sizeof(GuestTimespec))) {
-                const GuestTimespec left{static_cast<std::int32_t>(host.tv_sec),
-                                         static_cast<std::int32_t>(host.tv_nsec)};
-                std::memcpy(arena_.Ptr(remaining), &left, sizeof(left));
-            }
-            return -errno;
+        if (guest.seconds < 0 || guest.nanoseconds < 0 ||
+            guest.nanoseconds >= 1000000000) {
+            return -EINVAL;
         }
-        return 0;
+        // A thread asleep here has to be reachable by the guest: a collector
+        // stops the world by signalling every thread and waiting for each to
+        // acknowledge, and a sleep whose only wakeup is the container's host
+        // signal never acknowledges -- the thread sleeps on, the collector waits
+        // forever, and every other thread waits behind it. Sleep in slices and
+        // answer a pending signal between them, exactly like the futex wait; the
+        // deadline keeps the caller's total sleep unchanged.
+        A32Machine& sleeper = CallingMachine(machine_);
+        timespec deadline{};
+        ::clock_gettime(CLOCK_MONOTONIC, &deadline);
+        deadline.tv_sec += guest.seconds;
+        deadline.tv_nsec += guest.nanoseconds;
+        while (deadline.tv_nsec >= 1000000000L) {
+            deadline.tv_sec += 1;
+            deadline.tv_nsec -= 1000000000L;
+        }
+        bool slept = false;
+        for (;;) {
+            timespec now{};
+            ::clock_gettime(CLOCK_MONOTONIC, &now);
+            std::int64_t left =
+                static_cast<std::int64_t>(deadline.tv_sec - now.tv_sec) * 1000000000LL +
+                (deadline.tv_nsec - now.tv_nsec);
+            if (left <= 0) {
+                return 0;
+            }
+            const std::int64_t requested_ns = left;
+            left = std::min(left, static_cast<std::int64_t>(kSleepSliceNanoseconds));
+            const timespec slice{static_cast<time_t>(left / 1000000000LL),
+                                 static_cast<long>(left % 1000000000LL)};
+            ::nanosleep(&slice, nullptr);
+            if (slept && sleeper.HasPendingSignal()) {
+                // nanosleep is never restarted by SA_RESTART: the handler runs
+                // at the safe point that follows this SVC and the caller sees
+                // EINTR with the time it had left.
+                if (remaining != 0 && arena_.IsMapped(remaining, sizeof(GuestTimespec))) {
+                    const GuestTimespec left_over{
+                        static_cast<std::int32_t>(requested_ns / 1000000000LL),
+                        static_cast<std::int32_t>(requested_ns % 1000000000LL)};
+                    std::memcpy(arena_.Ptr(remaining), &left_over, sizeof(left_over));
+                }
+                return -EINTR;
+            }
+            slept = true;
+        }
     }
 
     // futex: the guest's own lock words live in the arena, so the host kernel can
@@ -3661,7 +3704,7 @@ std::int32_t GuestKernel::Dispatch(std::uint32_t number, const std::uint32_t* ar
         return memory_.Advise(args[0], args[1], static_cast<int>(args[2]));
 
     case kSysClockNanosleep: {
-        const int clock = static_cast<int>(args[0]);
+        const clockid_t clock = static_cast<clockid_t>(args[0]);
         const int flags = static_cast<int>(args[1]);
         const std::uint32_t request = args[2];
         const std::uint32_t remain = args[3];
@@ -3670,18 +3713,63 @@ std::int32_t GuestKernel::Dispatch(std::uint32_t number, const std::uint32_t* ar
         }
         GuestTimespec guest{};
         std::memcpy(&guest, arena_.Ptr(request), sizeof(guest));
-        const struct timespec host = ToHostTimespec(guest);
-        struct timespec left{};
-        const int result = ::clock_nanosleep(static_cast<clockid_t>(clock), flags, &host, &left);
-        if (result != 0) {
+        if (guest.seconds < 0 || guest.nanoseconds < 0 ||
+            guest.nanoseconds >= 1000000000) {
+            return -EINVAL;
+        }
+        // Same slicing as nanosleep, for the same reason: a sleeping thread has
+        // to be able to answer a signal. A relative request becomes an absolute
+        // deadline in the caller's clock once, so every slice is the same call.
+        A32Machine& sleeper = CallingMachine(machine_);
+        timespec deadline{};
+        if (::clock_gettime(clock, &deadline) != 0) {
+            return -errno;
+        }
+        if ((flags & TIMER_ABSTIME) != 0) {
+            deadline.tv_sec = guest.seconds;
+            deadline.tv_nsec = guest.nanoseconds;
+        } else {
+            deadline.tv_sec += guest.seconds;
+            deadline.tv_nsec += guest.nanoseconds;
+        }
+        while (deadline.tv_nsec >= 1000000000L) {
+            deadline.tv_sec += 1;
+            deadline.tv_nsec -= 1000000000L;
+        }
+        bool slept = false;
+        for (;;) {
+            timespec now{};
+            ::clock_gettime(clock, &now);
+            std::int64_t left =
+                static_cast<std::int64_t>(deadline.tv_sec - now.tv_sec) * 1000000000LL +
+                (deadline.tv_nsec - now.tv_nsec);
+            if (left <= 0) {
+                return 0;
+            }
+            const std::int64_t requested_ns = left;
+            left = std::min(left, static_cast<std::int64_t>(kSleepSliceNanoseconds));
+            timespec slice{};
+            slice.tv_sec = now.tv_sec + static_cast<time_t>(left / 1000000000LL);
+            slice.tv_nsec = now.tv_nsec + static_cast<long>(left % 1000000000LL);
+            if (slice.tv_nsec >= 1000000000L) {
+                slice.tv_sec += 1;
+                slice.tv_nsec -= 1000000000L;
+            }
             // clock_nanosleep answers with the error itself, not -1/errno.
-            return -result;
+            const int result = ::clock_nanosleep(clock, TIMER_ABSTIME, &slice, nullptr);
+            if (result != 0 && result != EINTR) {
+                return -result;
+            }
+            if (slept && sleeper.HasPendingSignal()) {
+                if (remain != 0 && arena_.IsMapped(remain, sizeof(GuestTimespec))) {
+                    const GuestTimespec out{static_cast<std::int32_t>(requested_ns / 1000000000LL),
+                                            static_cast<std::int32_t>(requested_ns % 1000000000LL)};
+                    std::memcpy(arena_.Ptr(remain), &out, sizeof(out));
+                }
+                return -EINTR;
+            }
+            slept = true;
         }
-        if (remain != 0 && arena_.IsMapped(remain, sizeof(GuestTimespec))) {
-            const GuestTimespec out = FromHostTimespec(left);
-            std::memcpy(arena_.Ptr(remain), &out, sizeof(out));
-        }
-        return 0;
     }
 
     case kSysPoll: {

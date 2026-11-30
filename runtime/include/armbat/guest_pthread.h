@@ -79,6 +79,11 @@ void UnregisterLiveGuestThread(A32Machine& machine);
 // thread, and a thread is only reachable through this table.
 A32Machine* FindLiveGuestThread(std::uint32_t tid);
 
+// Queues `signal` on every machine this host tid owns. A thread can own two --
+// the container's machine and one attached for a borrowed context -- and only
+// one of them is running it, so a pending bit set on the other is never read.
+void RequestSignalForThread(std::uint32_t tid, int signal);
+
 // The host thread that is running guest code on the context this tid belongs to,
 // or `tid` itself when it owns none. A platform thread borrows a guest thread's
 // stack and TLS to reach native code, so inside such a call the guest's own

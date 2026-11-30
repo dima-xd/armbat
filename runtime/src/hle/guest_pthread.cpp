@@ -1085,16 +1085,43 @@ void RegisterLiveGuestThread(A32Machine& machine) {
 
 A32Machine* FindLiveGuestThread(std::uint32_t tid) {
     const std::lock_guard lock(g_live_mutex);
+    // A host thread can own more than one machine: the container's own and one
+    // attached for a borrowed context. Only one of them is running the thread,
+    // and the other still names it through the tid captured at registration, so
+    // the order of the table must not decide which one a caller gets: an idle
+    // machine answers every mask question with zero and never consumes a
+    // pending bit.
     for (const LiveGuestThread& entry : g_live) {
         // The machine records the thread that is actually running it, which is
         // more reliable than the tid captured at registration: the main thread's
         // machine is created on whichever loader thread opened the archive.
-        if (entry.machine->BusyThread() == tid ||
-            static_cast<std::uint32_t>(entry.tid) == tid) {
+        if (entry.machine->BusyThread() == tid) {
+            return entry.machine;
+        }
+    }
+    for (const LiveGuestThread& entry : g_live) {
+        if (static_cast<std::uint32_t>(entry.tid) == tid) {
             return entry.machine;
         }
     }
     return nullptr;
+}
+
+void RequestSignalForThread(std::uint32_t tid, int signal) {
+    if (signal <= 0) {
+        return;
+    }
+    const std::lock_guard lock(g_live_mutex);
+    // The same thread, every machine it owns. Reading BusyThread and then
+    // picking one machine races with the thread finishing a call and entering
+    // its other machine, and a collector waits for an ack it never gets; the
+    // bit left on the idle machine costs nothing.
+    for (const LiveGuestThread& entry : g_live) {
+        if (entry.machine->BusyThread() == tid ||
+            static_cast<std::uint32_t>(entry.tid) == tid) {
+            entry.machine->RequestSignal(static_cast<std::uint32_t>(signal));
+        }
+    }
 }
 
 void UnregisterLiveGuestThread(A32Machine& machine) {
