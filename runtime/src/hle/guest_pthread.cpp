@@ -1125,6 +1125,26 @@ std::string GuestStackFramesForTid(std::uint32_t tid, std::uint32_t sp, std::uin
     return std::string();
 }
 
+// A call that waits on purpose is not a stall: the thread is idle, and the dump
+// marks it as such instead of calling it out. The names come from both the HLE
+// table (pthread_*, sockets) and the kernel's syscall labels, because since the
+// kernel started naming its handlers a waiting thread can show either.
+bool WaitsByName(const char* name) {
+    static constexpr const char* kWaiting[] = {
+        "pthread_cond_wait", "pthread_cond_timedwait", "pthread_join", "sem_wait",
+        "usleep",            "futex",                    "nanosleep",    "clock_nanosleep",
+        "epoll_wait",        "epoll_pwait",              "poll",         "ppoll",
+        "select",            "pselect6",                 "read",         "recv",
+        "recvfrom",          "recvmsg",                  "accept",       "accept4",
+    };
+    for (const char* waiting : kWaiting) {
+        if (std::strcmp(name, waiting) == 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
 std::vector<std::string> GuestThreadLocations() {
     const std::lock_guard lock(g_live_mutex);
     std::vector<std::string> out;
@@ -1135,21 +1155,29 @@ std::vector<std::string> GuestThreadLocations() {
         // A thread asleep in a documented blocking call is not a symptom, so it
         // is marked instead of dropped: a thread missing from this dump reads as
         // "not running", and that is a different story from "waiting".
-        const bool blocked =
-            hle != nullptr &&
-            (std::strcmp(hle, "pthread_cond_wait") == 0 || std::strcmp(hle, "epoll_wait") == 0 ||
-             std::strcmp(hle, "poll") == 0 || std::strcmp(hle, "usleep") == 0 ||
-             std::strcmp(hle, "nanosleep") == 0 || std::strcmp(hle, "futex") == 0 ||
-             std::strcmp(hle, "pthread_join") == 0 || std::strcmp(hle, "read") == 0 ||
-             std::strcmp(hle, "accept") == 0 || std::strcmp(hle, "recvfrom") == 0);
+        const bool blocked = hle != nullptr && WaitsByName(hle);
         if (blocked) {
             ++parked;
         }
-        char line[224];
-        std::snprintf(line, sizeof(line), "tid %d pc=%s hle=%s busy=%d syscall=%u%s",
+        // A platform call that has already run for seconds is the shape of every
+        // startup hang this container has had: the guest is not spinning, it is
+        // waiting on the host. The duration belongs next to the name, and a call
+        // past three seconds is called out so a log can be read without a clock.
+        // A waiting call is left out: it is already marked, and its age is not a
+        // stall - the futex dump reports those with their stacks.
+        const std::uint64_t hle_ms = entry.machine->HleCallMillis();
+        char elapsed[40];
+        elapsed[0] = '\0';
+        if (hle != nullptr && !blocked && hle_ms >= 1000) {
+            std::snprintf(elapsed, sizeof(elapsed), " (%.1fs%s)",
+                          static_cast<double>(hle_ms) / 1000.0,
+                          hle_ms >= 3000 ? ", slow" : "");
+        }
+        char line[288];
+        std::snprintf(line, sizeof(line), "tid %d pc=%s hle=%s%s busy=%d syscall=%u%s",
                       entry.tid,
                       DescribeGuestAddress(entry.machine->Reg(15)).c_str(),
-                      hle != nullptr ? hle : "-", entry.machine->Busy() ? 1 : 0,
+                      hle != nullptr ? hle : "-", elapsed, entry.machine->Busy() ? 1 : 0,
                       entry.machine->LastSyscall(), blocked ? " (blocked)" : "");
         out.emplace_back(line);
     }

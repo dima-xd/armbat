@@ -515,9 +515,21 @@ struct GuestContainer::Impl {
                     ARMBAT_LOG_INFO("Armbat", "thread %s", tail.c_str());
                 }
                 const char* main_hle = machine->HleCallName();
+                // Same duration rule as the per-thread dump: a host call that is
+                // still running after seconds is the hang, and naming it without
+                // the duration leaves "is this the hang or the frame after it".
+                const std::uint64_t main_hle_ms = machine->HleCallMillis();
+                char main_elapsed[40];
+                main_elapsed[0] = '\0';
+                if (main_hle != nullptr && main_hle_ms >= 1000) {
+                    std::snprintf(main_elapsed, sizeof(main_elapsed), " (%.1fs%s)",
+                                  static_cast<double>(main_hle_ms) / 1000.0,
+                                  main_hle_ms >= 3000 ? ", slow" : "");
+                }
                 ARMBAT_LOG_INFO("Armbat",
-                                    "guest pc=0x%08x hle=%s busy=%d halt=%s syscall=%u calls=%llu",
-                                    machine->Reg(15), main_hle != nullptr ? main_hle : "-",
+                                    "guest pc=0x%08x hle=%s%s busy=%d halt=%s syscall=%u calls=%llu",
+                                    machine->Reg(15),
+                                    main_hle != nullptr ? main_hle : "-", main_elapsed,
                                     machine->Busy() ? 1 : 0,
                                     machine->LastHaltReasonName().c_str(), machine->LastSyscall(),
                                     static_cast<unsigned long long>(machine->SyscallCount()));

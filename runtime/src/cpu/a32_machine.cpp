@@ -14,6 +14,7 @@
 #include <android/log.h>
 
 #include "armbat/log.h"
+#include <ctime>
 #include <climits>
 #include <linux/futex.h>
 #include <sys/syscall.h>
@@ -967,6 +968,11 @@ struct A32Machine::Impl {
     // attributed instead of guessed at.
     std::atomic<std::uint32_t> running_tid{0};
     std::atomic<const char*> hle_call{nullptr};
+    // CLOCK_MONOTONIC nanoseconds when the host call named by hle_call started.
+    // A thread stuck in a platform call and a thread stuck in guest code look
+    // the same from the watchdog unless the dump says which call and for how
+    // long, and that is the one question every startup hang asks first.
+    std::atomic<std::uint64_t> hle_call_start{0};
     std::atomic<std::uint32_t> last_syscall{0};
     std::atomic<std::uint64_t> syscall_count{0};
     std::atomic<std::uint64_t> tick_budget{kNoBudget};
@@ -1096,9 +1102,41 @@ std::uint32_t A32Machine::ProcessorId() const {
     return impl_->config.processor_id;
 }
 
-void A32Machine::SetHleCall(const char* name) { impl_->hle_call.store(name); }
+// Monotonic nanoseconds for the host-call timer. CLOCK_MONOTONIC is served by
+// the vDSO, so arming the timer on a platform call costs tens of nanoseconds on
+// a path that already trapped into the container.
+static std::uint64_t HostCallStart() {
+    timespec now{};
+    clock_gettime(CLOCK_MONOTONIC, &now);
+    return static_cast<std::uint64_t>(now.tv_sec) * 1000000000ull +
+           static_cast<std::uint64_t>(now.tv_nsec);
+}
+
+void A32Machine::SetHleCall(const char* name) {
+    // The start time is written before the name, so a reader that sees a name
+    // never sees the start of the previous call: a lost race costs one wrong
+    // duration, never a wrong name.
+    if (name != nullptr) {
+        impl_->hle_call_start.store(HostCallStart(), std::memory_order_relaxed);
+        impl_->hle_call.store(name, std::memory_order_release);
+        return;
+    }
+    impl_->hle_call.store(nullptr, std::memory_order_release);
+    impl_->hle_call_start.store(0, std::memory_order_relaxed);
+}
 
 const char* A32Machine::HleCallName() const { return impl_->hle_call.load(); }
+
+std::uint64_t A32Machine::HleCallMillis() const {
+    if (impl_->hle_call.load(std::memory_order_acquire) == nullptr) {
+        return 0;
+    }
+    const std::uint64_t start = impl_->hle_call_start.load(std::memory_order_relaxed);
+    if (start == 0) {
+        return 0;
+    }
+    return (HostCallStart() - start) / 1000000ull;
+}
 
 void A32Machine::NoteMemoryFault(std::uint32_t address, std::uint32_t size, bool write) {
     if (impl_->fault.pending) {

@@ -3649,7 +3649,14 @@ struct JniBridge::Impl {
             // The guest is about to hand control to Java: what it wrote into a
             // mirrored direct buffer has to be there before Java reads it.
             FlushDirectBuffers();
+            // Name the entry for the watchdog the same way an HLE import is
+            // named: without it a thread blocked on the Java side of the bridge
+            // shows up as "hle=-" and the dump cannot say which platform call
+            // owns the thread.
+            const char* entry_name = EnvName(index);
+            machine_ref.SetHleCall(entry_name != nullptr ? entry_name : "jni");
             jni_calls[index](call);
+            machine_ref.SetHleCall(nullptr);
         } else {
             if (!warned[index].exchange(true, std::memory_order_relaxed)) {
                 // The entry answers 0 to everything the guest asks, which looks

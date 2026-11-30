@@ -273,6 +273,102 @@ enum SyscallNumber : std::uint32_t {
     kSysPselect6 = 400,
 };
 
+// The watchdog prints the host call a thread is stopped in. Syscalls used to be
+// the one unnamed path, so a guest thread inside a handler read as "doing
+// nothing" - exactly the wrong conclusion when a startup stalls. Only calls that
+// can wait or dominate a frame are named here: the number is already in the same
+// log line, and naming all four hundred would just be a second copy of the table
+// above.
+const char* SyscallLabel(std::uint32_t number) {
+    switch (number) {
+        case kSysRead: return "read";
+        case kSysWrite: return "write";
+        case kSysOpen: return "open";
+        case kSysOpenat: return "openat";
+        case kSysClose: return "close";
+        case kSysIoctl: return "ioctl";
+        case kSysFcntl: return "fcntl";
+        case kSysFcntl64: return "fcntl64";
+        case kSysFsync: return "fsync";
+        case kSysFdatasync: return "fdatasync";
+        case kSysSync: return "sync";
+        case kSysPread64: return "pread64";
+        case kSysReadv: return "readv";
+        case kSysWritev: return "writev";
+        case kSysGetdents64: return "getdents64";
+        case kSysMmap2: return "mmap2";
+        case kSysMunmap: return "munmap";
+        case kSysMprotect: return "mprotect";
+        case kSysBrk: return "brk";
+        case kSysMadvise: return "madvise";
+        case kSysMsync: return "msync";
+        case kSysClone: return "clone";
+        case kSysFutex: return "futex";
+        case kSysNanosleep: return "nanosleep";
+        case kSysClockNanosleep: return "clock_nanosleep";
+        case kSysPoll: return "poll";
+        case kSysPpoll: return "ppoll";
+        case kSysSelect: return "select";
+        case kSysPselect6: return "pselect6";
+        case kSysEpollWait: return "epoll_wait";
+        case kSysEpollPwait: return "epoll_pwait";
+        case kSysEpollCtl: return "epoll_ctl";
+        case kSysEpollCreate1: return "epoll_create1";
+        case kSysSocket: return "socket";
+        case kSysConnect: return "connect";
+        case kSysBind: return "bind";
+        case kSysListen: return "listen";
+        case kSysAccept: return "accept";
+        case kSysAccept4: return "accept4";
+        case kSysRecvfrom: return "recvfrom";
+        case kSysRecvmsg: return "recvmsg";
+        case kSysSendto: return "sendto";
+        case kSysSendmsg: return "sendmsg";
+        case kSysClockGettime: return "clock_gettime";
+        case kSysGettimeofday: return "gettimeofday";
+        case kSysSchedSetaffinity: return "sched_setaffinity";
+        case kSysSchedSetscheduler: return "sched_setscheduler";
+        case kSysSetrlimit: return "setrlimit";
+        case kSysPrlimit64: return "prlimit64";
+        case kSysRtSigprocmask: return "rt_sigprocmask";
+        case kSysSigprocmask: return "sigprocmask";
+        case kSysRtSigaction: return "rt_sigaction";
+        case kSysGetrandom: return "getrandom";
+        case kSysStat64: return "stat64";
+        case kSysFstat64: return "fstat64";
+        case kSysGetcwd: return "getcwd";
+        case kSysUnlink: return "unlink";
+        case kSysUnlinkat: return "unlinkat";
+        case kSysMkdir: return "mkdir";
+        case kSysMkdirat: return "mkdirat";
+        case kSysRename: return "rename";
+        case kSysRenameat: return "renameat";
+        default: break;
+    }
+    return nullptr;
+}
+
+// Stable label for everything else, formatted once: this runs in the guest's
+// syscall path, so nothing here may allocate or grow.
+const char* SyscallLabelOrNumber(std::uint32_t number) {
+    if (const char* named = SyscallLabel(number); named != nullptr) {
+        return named;
+    }
+    if (number >= kArmNrBase) {
+        return "private syscall";
+    }
+    constexpr std::uint32_t kSlots = 512;
+    static char storage[kSlots][16];
+    static const bool formatted = [] {
+        for (std::uint32_t i = 0; i < kSlots; ++i) {
+            std::snprintf(storage[i], sizeof(storage[i]), "syscall %u", i);
+        }
+        return true;
+    }();
+    (void)formatted;
+    return number < kSlots ? storage[number] : "syscall";
+}
+
 std::int32_t ClampSize(ssize_t value) {
     return static_cast<std::int32_t>(std::min<ssize_t>(value, INT32_MAX));
 }
@@ -911,8 +1007,12 @@ bool GuestKernel::Handle(std::uint32_t svc, A32Machine& machine) {
         ARMBAT_ZONE_RENAME_IF(armbat_zone, trace_label, static_cast<std::size_t>(trace_length));
     }
 #endif
+    // Named for the watchdog: a handler can wait (futex, epoll, a socket read) and
+    // then the thread has to say so, or it reads as idle.
+    machine.SetHleCall(SyscallLabelOrNumber(number));
     const std::int32_t result = number >= kArmNrBase ? DispatchPrivate(number, args)
                                                      : Dispatch(number, args);
+    machine.SetHleCall(nullptr);
     machine.SetReg(0, static_cast<std::uint32_t>(result));
 
     // The first use of each syscall, once: a startup that stops making progress

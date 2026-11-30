@@ -179,6 +179,12 @@ public:
     void SetHleCall(const char* name);
     const char* HleCallName() const;
 
+    // Milliseconds the host call named by HleCallName has been running, 0 when
+    // the guest is executing or the name was set by something that does not
+    // time itself. Diagnostics only: with the name it turns "the main thread is
+    // somewhere in the platform" into "it has been in this call for 41 seconds".
+    std::uint64_t HleCallMillis() const;
+
     // Stops the current run: the JIT returns from Call/CallFunction.
     void Stop();
 
