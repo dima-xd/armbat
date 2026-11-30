@@ -2819,7 +2819,10 @@ void RegisterGlesFunctions(HleRegistry& registry) {
         if (!ok) {
             return;
         }
-        if (buffer == 0) {
+        // Record the array even when a buffer is bound: the pointer is then an
+        // offset, and the zero buffer recorded above would make the draw-time
+        // check read guest address 0 and drop every such draw.
+        {
             const std::lock_guard lock(state->mutex);
             state->legacy_vertex.pointer = call.Arg(3);
             state->legacy_vertex.buffer = buffer;
@@ -2846,7 +2849,9 @@ void RegisterGlesFunctions(HleRegistry& registry) {
         if (!ok) {
             return;
         }
-        if (buffer == 0) {
+        // Same as the vertex array: with a buffer bound the pointer is an offset,
+        // and leaving the array at buffer 0 makes the draw check reject it.
+        {
             const std::lock_guard lock(state->mutex);
             state->legacy_color.pointer = call.Arg(3);
             state->legacy_color.buffer = buffer;
@@ -2873,7 +2878,8 @@ void RegisterGlesFunctions(HleRegistry& registry) {
         if (!ok) {
             return;
         }
-        if (buffer == 0) {
+        // Same as the vertex array: with a buffer bound the pointer is an offset.
+        {
             const std::lock_guard lock(state->mutex);
             state->legacy_texcoord.pointer = call.Arg(3);
             state->legacy_texcoord.buffer = buffer;
@@ -2900,7 +2906,8 @@ void RegisterGlesFunctions(HleRegistry& registry) {
         if (!ok) {
             return;
         }
-        if (buffer == 0) {
+        // Same as the vertex array: with a buffer bound the pointer is an offset.
+        {
             const std::lock_guard lock(state->mutex);
             state->legacy_normal.pointer = call.Arg(2);
             state->legacy_normal.buffer = buffer;
