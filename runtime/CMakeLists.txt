@@ -366,9 +366,12 @@ add_custom_target(guest_sysroot DEPENDS ${_sysroot_header_list} "${_boot_header}
 # load a library with that name and resolve every imported symbol, so each shim
 # exports the platform's own API surface - taken from the NDK's API-24 stub
 # library - as trampolines that trap into the HLE registry by symbol name.
+# libtsec_wrapper is a vendor image, not part of AOSP: its surface is fixed in
+# the generator, because no NDK stub carries it.
 set(_shim_work "${CMAKE_BINARY_DIR}/shims")
 set(_shim_libraries
-    libEGL libGLESv1_CM libGLESv2 libandroid libjnigraphics liblog libOpenSLES libart libdvm)
+    libEGL libGLESv1_CM libGLESv2 libandroid libjnigraphics liblog libOpenSLES libart libdvm
+    libtsec_wrapper)
 set(_shim_outputs "")
 # The generator reads the NDK stubs; a re-installed NDK has to rebuild the shims.
 set(_shim_stub_deps "")
@@ -401,6 +404,7 @@ set(_shim_embeds
     "libOpenSLES:libopensles:kOpensles"
     "libart:libart:kArt"
     "libdvm:libdvm:kDvm"
+    "libtsec_wrapper:libtsec_wrapper:kTsec"
 )
 set(_shim_header_list "")
 foreach(_entry IN LISTS _shim_embeds)

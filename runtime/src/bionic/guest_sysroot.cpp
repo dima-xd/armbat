@@ -25,6 +25,7 @@
 #include "shim_libjnigraphics.h"
 #include "shim_liblog.h"
 #include "shim_libopensles.h"
+#include "shim_libtsec_wrapper.h"
 #include "sysroot_libc.h"
 #include "sysroot_libdl.h"
 #include "sysroot_libm.h"
@@ -69,6 +70,11 @@ const Image kImages[] = {
     // its JNIEnv, method ids and threads already belong to.
     {"libart.so", "/system/lib/libart.so", shims::kArtImage, shims::kArtSize},
     {"libdvm.so", "/system/lib/libdvm.so", shims::kDvmImage, shims::kDvmSize},
+    // Tegra's TSec streaming wrapper is a vendor image. Shield builds list it
+    // in DT_NEEDED unconditionally, so without the name the launcher library
+    // never loads and every Java_* export it carries stays unregistered.
+    {"libtsec_wrapper.so", "/system/lib/libtsec_wrapper.so", shims::kTsecImage,
+     shims::kTsecSize},
     // Not part of the platform image: the container's answer to a name lookup,
     // mapped before the application so its getaddrinfo() is the one that wins.
     {"libarmbat_net.so", "/system/lib/libarmbat_net.so", guest_net::kNetImage,

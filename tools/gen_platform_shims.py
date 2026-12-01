@@ -18,10 +18,10 @@ counterpart and contains one tiny trampoline per symbol:
 
 Nothing is hard-coded per game or per SDK: the symbol list comes from the NDK's
 own API-24 stub library for that platform library, which is the same list a real
-device exposes. The one exception is the runtime image (libart.so / libdvm.so),
-which no NDK stub carries; its symbol list is the JNI invocation API, the part of
-that image a native library is allowed to use. A name the container does not implement yet resolves and returns
-zero, and logs itself once.
+device exposes. Two exceptions have no NDK stub: the runtime image (libart.so /
+libdvm.so), whose symbol list is the JNI invocation API, and the vendor image
+(libtsec_wrapper.so), whose symbol list is the Tegra streaming API. A name the
+container does not implement yet resolves and returns zero, and logs itself once.
 
 Exported objects (the SL_IID_* interface identifiers) become pointers to a
 unique descriptor: a magic word, a pointer to the symbol's own name, and two
@@ -74,9 +74,31 @@ JNI_INVOCATION_API = [
     "JNI_GetCreatedJavaVMs",
     "JNI_GetDefaultJavaVMInitArgs",
 ]
+
+# NVIDIA's TSec streaming wrapper lives in the Tegra platform image, not in
+# AOSP, so an NDK stub for it does not exist. Shield builds of a game still
+# list it in DT_NEEDED, which makes the loader fail with "library not found"
+# before any code runs -- even when the imports are unused, as they are in
+# Metal Gear Rising's libubtlauncher.so. Answering the name keeps the platform
+# surface complete without inventing behaviour for the calls themselves.
+TSEC_STREAMING_API = [
+    "TSecInitStream",
+    "TSecCloseStream",
+    "TSecMemWrite",
+    "TSecOpenChannel",
+    "TSecCloseChannel",
+    "TSecMemAlloc",
+    "TSecWriteToStreamReloc",
+    "TSecStreamWait",
+    "TSecWriteToStream",
+    "TSecMemFree",
+    "TSecStopStreamingAndFlush",
+    "TSecStartStreaming",
+]
 FIXED_API = {
     "libart": JNI_INVOCATION_API,
     "libdvm": JNI_INVOCATION_API,
+    "libtsec_wrapper": TSEC_STREAMING_API,
 }
 
 # The NDK ships one libGLESv2 stub per API level and it carries the GLES 2.0
