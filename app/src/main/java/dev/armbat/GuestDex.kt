@@ -76,7 +76,7 @@ import java.util.zip.ZipFile
 object GuestDex {
 
     /** Bump when the rewrite rules or the cache layout change. */
-    private const val CACHE_VERSION = 7
+    private const val CACHE_VERSION = 10
 
     private const val CACHE_MARKER = ".ok"
     private const val DEX_CLASS_LOADER_CLASS = "Ldalvik/system/DexClassLoader;"
@@ -105,6 +105,22 @@ object GuestDex {
 
     private const val SYSTEM_CLASS = "Ljava/lang/System;"
     private const val GUEST_NATIVES = "Ldev/armbat/GuestNatives;"
+
+    private const val CONNECTIVITY_MANAGER_CLASS = "Landroid/net/ConnectivityManager;"
+    private const val GUEST_CONNECTIVITY = "Ldev/armbat/GuestConnectivity;"
+
+    /**
+     * The questions whose answer tells an archive whether the phone is online.
+     * A guest that asks any of these is asking about itself, so the answer is
+     * the container's switch; see [GuestConnectivity].
+     */
+    private val CONNECTIVITY_QUERIES = setOf(
+        "getActiveNetworkInfo",
+        "getNetworkInfo",
+        "getAllNetworkInfo",
+        "getActiveNetwork",
+        "getNetworkCapabilities",
+    )
 
     /** One lock per archive root, so a launch and import prewarm cannot race. */
     private val locks = ConcurrentHashMap<String, Any>()
@@ -187,7 +203,12 @@ object GuestDex {
         onStage?.invoke(LaunchStage.DEX_READ)
         if (!GuestDexScan.containsAny(
                 file,
-                rules.map { it.first } + listOf(PENDING_INTENT_CLASS, ENVIRONMENT_CLASS, DEX_CLASS_LOADER_CLASS),
+                rules.map { it.first } + listOf(
+                    PENDING_INTENT_CLASS,
+                    ENVIRONMENT_CLASS,
+                    DEX_CLASS_LOADER_CLASS,
+                    CONNECTIVITY_MANAGER_CLASS,
+                ),
             )
         ) {
             ArmbatLog.i("Armbat", "dex paths: ${file.name} unchanged")
@@ -272,6 +293,7 @@ object GuestDex {
                                 pendingDexLoaderObjects.clear()
                             }
                         }
+                        connectivityQuery(instruction)?.let { return it }
                         redirect(instruction)?.let { return it }
                         val path = pathOf(instruction) ?: return super.rewrite(instruction)
                         val replacement = rewritePath(path, rules)
@@ -609,6 +631,61 @@ object GuestDex {
         reference.parameterTypes.size == 1 &&
             reference.parameterTypes[0].toString() == "Ljava/lang/String;"
 
+    /**
+     * Redirects a connectivity question to [GuestConnectivity].
+     *
+     * Unlike the framework calls above, the receiver takes part in the answer:
+     * the helper has to ask the manager itself when the archive is allowed
+     * online, so the call becomes static and the receiver its first explicit
+     * argument. A virtual call's register list already starts with the
+     * receiver, so it is passed through unchanged; only the opcode and the
+     * method reference differ.
+     */
+    private fun connectivityQuery(instruction: Instruction): Instruction? {
+        val reference = (instruction as? ReferenceInstruction)?.reference
+            as? MethodReference ?: return null
+        if (reference.definingClass != CONNECTIVITY_MANAGER_CLASS ||
+            reference.name !in CONNECTIVITY_QUERIES
+        ) {
+            return null
+        }
+        val target = ImmutableMethodReference(
+            GUEST_CONNECTIVITY,
+            reference.name,
+            listOf(CONNECTIVITY_MANAGER_CLASS) + reference.parameterTypes,
+            reference.returnType,
+        )
+        return when (instruction) {
+            is Instruction35c -> {
+                if (instruction.opcode != Opcode.INVOKE_VIRTUAL) {
+                    return null
+                }
+                ImmutableInstruction35c(
+                    Opcode.INVOKE_STATIC,
+                    instruction.registerCount,
+                    instruction.registerC,
+                    instruction.registerD,
+                    instruction.registerE,
+                    instruction.registerF,
+                    instruction.registerG,
+                    target,
+                )
+            }
+            is Instruction3rc -> {
+                if (instruction.opcode != Opcode.INVOKE_VIRTUAL_RANGE) {
+                    return null
+                }
+                ImmutableInstruction3rc(
+                    Opcode.INVOKE_STATIC_RANGE,
+                    instruction.registerCount,
+                    instruction.startRegister,
+                    target,
+                )
+            }
+            else -> null
+        }
+    }
+
     private fun rewritePath(value: String, rules: List<Pair<String, String>>): String {
         for ((from, to) in rules) {
             if (!value.startsWith(from)) {
@@ -636,6 +713,9 @@ object GuestDex {
         // inside the folder is matched first and left alone, or it would end up
         // nested inside itself.
         val external = GuestStorage.root().absolutePath
+        // The volume root a guest composes its paths from, i.e. the parent of
+        // the container folder.
+        val sharedRoot = GuestStorage.root().parentFile?.absolutePath ?: external
         return listOf(
             // A guest that asks the kernel what its CPU can do from Java reads
             // this process's /proc/cpuinfo, which describes the phone's AArch64
@@ -654,6 +734,13 @@ object GuestDex {
             "/storage/emulated/0/Android/obb/$packageName" to obb,
             "/mnt/sdcard/Android/obb/$packageName" to obb,
             "/sdcard/Android/obb/$packageName" to obb,
+            // The Play expansion downloader builds the path at runtime as
+            // <volume root> + this fragment + package, so the full-path rules
+            // never see it: only the fragment is a constant. The fragment has to
+            // name the container folder relative to the volume root, or the
+            // composed path points at the real Android/obb tree, which an
+            // application cannot read without the owner package installed.
+            "/Android/obb" to external.removePrefix(sharedRoot) + "/android/obb",
             "/storage/emulated/0" to external,
             "/storage/self/primary" to external,
             "/storage/sdcard0" to external,
