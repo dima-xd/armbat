@@ -40,6 +40,11 @@ public:
 
     bool Prepare(std::string* error);
 
+    // Whether the guest may reach anything outside the machine. An archive can
+    // be kept offline while the device stays connected, because the container
+    // answers the guest's own sockets; loopback and the platform's local
+    // sockets stay open, the DNS proxy and every public peer do not.
+
     // Translates a guest path to the host file it names. The bionic runtime uses
     // it to serve /system from the container's own sysroot; without a mapper the
     // guest sees the host filesystem unchanged.
@@ -204,6 +209,25 @@ private:
     bool IsGuestFd(int fd) const;
     DescriptionLock DescriptionOf(int fd) const;
 
+    // /dev/ashmem. Android 15+ denies untrusted_app the ashmem_device class, so
+    // an app can no longer open the device the platform still exposes; memfd is
+    // the replacement. A 32-bit guest built for the ashmem era -- NVIDIA's
+    // launcher opens it for everything shared between its processes -- asks for
+    // the device and its control ioctls, and has no way to know they are gone.
+    // The container creates the region as a memfd and answers the ashmem
+    // requests itself, which is the same object the driver used to hand out:
+    // an anonymous, size-settable, mappable file.
+    struct AshmemRegion {
+        std::string name;
+        std::uint64_t size = 0;
+        std::uint32_t protection = 0;
+    };
+    int CreateAshmemRegion();
+    // Answers request when both the descriptor and the request are ashmem's.
+    // False leaves the call to the ordinary ioctl path.
+    bool AshmemIoctl(int fd, std::uint32_t request, std::uint32_t argument,
+                     std::int32_t* result);
+
     // Whether this description reads like a regular file, resolved once. Named
     // apart from IsRegularFile because that one asks the host, and asking the
     // host on every read is what cost an asset-heavy guest 40x its I/O.
@@ -246,6 +270,9 @@ private:
     std::atomic<std::uint64_t> io_generation_{0};
     mutable std::mutex fds_mutex_;
     std::unordered_map<int, DescriptionLock> guest_fds_;
+    // Regions served for /dev/ashmem, by the descriptor the guest was handed.
+    mutable std::mutex ashmem_mutex_;
+    std::unordered_map<int, AshmemRegion> ashmem_regions_;
     // Descriptions for descriptors the guest did not open: they take part in the
     // position lock but must never look closable to the guest.
     mutable std::unordered_map<int, DescriptionLock> fallback_descriptions_;

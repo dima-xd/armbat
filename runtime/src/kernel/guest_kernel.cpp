@@ -73,6 +73,22 @@ constexpr long kSleepSliceNanoseconds = 20 * 1000 * 1000;
 constexpr std::uint32_t kOLargeFile = 0x8000;  // 32-bit-only flag
 constexpr std::uint32_t kAtEmptyPath = 0x1000;
 
+// Whether a peer is outside the machine. A guest that was told to stay offline
+// keeps the loopback and the platform's local sockets: a game enumerates its
+// own interfaces and talks to its launcher over those, and holding them back
+// would break more than the network.
+    if (peer.ss_family == AF_INET) {
+        const auto* v4 = reinterpret_cast<const sockaddr_in*>(&peer);
+        // 127.0.0.0/8, read as bytes: the first octet is the one that decides.
+        return reinterpret_cast<const std::uint8_t*>(&v4->sin_addr)[0] != 127;
+    }
+    if (peer.ss_family == AF_INET6) {
+        const auto* v6 = reinterpret_cast<const sockaddr_in6*>(&peer);
+        return !IN6_IS_ADDR_LOOPBACK(&v6->sin6_addr);
+    }
+    return false;
+}
+
 // clone() flags used by bionic's pthreads and by everything that wraps it.
 constexpr std::uint32_t kCloneVm = 0x00000100;
 constexpr std::uint32_t kCloneSetTls = 0x00080000;
@@ -1201,11 +1217,107 @@ void GuestKernel::TrackGuestFd(int fd, DescriptionLock description, bool read_on
 }
 
 void GuestKernel::ForgetGuestFd(int fd) {
+    {
+        const std::lock_guard ashmem(ashmem_mutex_);
+        ashmem_regions_.erase(fd);
+    }
     const std::lock_guard lock(fds_mutex_);
     guest_fds_.erase(fd);
     // The fallback entry remembers the file type of whatever this number was;
     // the next owner of the number is a different file.
     fallback_descriptions_.erase(fd);
+}
+
+int GuestKernel::CreateAshmemRegion() {
+    // The device node was a factory for anonymous files: open() returned a
+    // descriptor that had no name in the file system and became a region once
+    // its size was set. A memfd is that object on a modern platform, so the
+    // guest's mmap(), ftruncate() and close() keep working unchanged.
+    const int fd = ::memfd_create("armbat-ashmem", 0);
+    if (fd < 0) {
+        return -errno;
+    }
+    TrackGuestFd(fd);
+    {
+        const std::lock_guard ashmem(ashmem_mutex_);
+        ashmem_regions_.try_emplace(fd);
+    }
+    return fd;
+}
+
+bool GuestKernel::AshmemIoctl(int fd, std::uint32_t request, std::uint32_t argument,
+                              std::int32_t* result) {
+    // The requests the old driver answered, with the numbers its 32-bit API
+    // produced: _IOW/_IO over the __ASHMEMIOC type. The 64-bit size variants
+    // are accepted as well, so a 64-bit guest would not need its own list.
+    constexpr std::uint32_t kSetName = 0x41007701;
+    constexpr std::uint32_t kSetSize = 0x40047703;
+    constexpr std::uint32_t kSetSize64 = 0x40087703;
+    constexpr std::uint32_t kGetSize = 0x00007704;
+    constexpr std::uint32_t kSetProtection = 0x40047705;
+    constexpr std::uint32_t kSetProtection64 = 0x40087705;
+    constexpr std::uint32_t kGetProtection = 0x00007706;
+    constexpr std::uint32_t kPin = 0x40087707;
+    constexpr std::uint32_t kUnpin = 0x40087708;
+    if (((request >> 8) & 0xFF) != 0x77) {
+        return false;
+    }
+    const std::lock_guard lock(ashmem_mutex_);
+    const auto found = ashmem_regions_.find(fd);
+    if (found == ashmem_regions_.end()) {
+        return false;
+    }
+    AshmemRegion& region = found->second;
+    switch (request) {
+    case kSetName: {
+        std::string name;
+        if (!ReadString(argument, name)) {
+            *result = -EFAULT;
+            return true;
+        }
+        region.name = std::move(name);
+        *result = 0;
+        return true;
+    }
+    case kSetSize:
+    case kSetSize64:
+        if (argument == 0) {
+            *result = -EINVAL;
+            return true;
+        }
+        if (::ftruncate(fd, static_cast<off_t>(argument)) != 0) {
+            *result = -errno;
+            return true;
+        }
+        region.size = argument;
+        *result = 0;
+        return true;
+    case kGetSize:
+        *result = static_cast<std::int32_t>(region.size);
+        return true;
+    case kSetProtection:
+    case kSetProtection64:
+        region.protection = argument;
+        *result = 0;
+        return true;
+    case kGetProtection:
+        *result = static_cast<std::int32_t>(region.protection);
+        return true;
+    case kPin:
+    case kUnpin:
+        // Pinning keeps pages resident on a driver that could swap them out.
+        // A memfd's pages live in the same page cache as any other mapping, so
+        // there is nothing to ask; the struct only has to be the guest's own.
+        if (!arena_.IsMapped(argument, 2 * sizeof(std::uint32_t))) {
+            *result = -EFAULT;
+            return true;
+        }
+        *result = 0;
+        return true;
+    default:
+        *result = -ENOTTY;
+        return true;
+    }
 }
 
 bool GuestKernel::IsGuestFd(int fd) const {
@@ -1435,6 +1547,12 @@ std::int32_t GuestKernel::DispatchPrivate(std::uint32_t number, const std::uint3
         t_halt_requested = true;
         return 0;
     case kArmbatResolve: {
+        // The container is the guest's resolver: there is no netd behind it,
+        // so an archive kept offline has to fail the lookup here as well. If
+        // the host answered, the guest would learn the device is online from
+        // the one question it can ask.
+            return -EHOSTUNREACH;
+        }
         // The answer is packed as a count followed by one entry per address:
         // family, length, and the raw address. The guest shim turns it into
         // addrinfo with the guest's own allocator.
@@ -1700,6 +1818,16 @@ std::int32_t GuestKernel::Dispatch(std::uint32_t number, const std::uint32_t* ar
         // explicit descriptor is resolved by the host against that descriptor,
         // as on a real kernel.
         path = ResolveAtPath(std::move(path), directory);
+        // Android 15+ keeps /dev/ashmem for compatibility but denies the open to
+        // every app: the policy names ashmem_device, and the platform moved
+        // shared memory to memfd. A guest built for the old API -- NVIDIA's
+        // launcher opens the device for the buffers its processes share --
+        // gets EACCES from the host, keeps a -1 descriptor, and then faults in
+        // the code that expected the region. Serve the device here as the
+        // memfd the platform would create anyway.
+        if (path == "/dev/ashmem") {
+            return CreateAshmemRegion();
+        }
         if (IsGuestMapsPath(path)) {
             const int maps = ServeMaps();
             if (maps < 0) {
@@ -2920,6 +3048,18 @@ std::int32_t GuestKernel::Dispatch(std::uint32_t number, const std::uint32_t* ar
                 return 0;
             }
         }
+            // The platform's resolver is a local socket, and its answers would
+            // come from the host's network, not the guest's: an archive kept
+            // offline has to fail resolution too. Every public peer answers
+            const bool dns_proxy =
+                guest.sun_family == AF_UNIX &&
+                              sizeof(guest.sun_path)) == 0 ||
+                 (guest.sun_path[0] == '\0' &&
+                              sizeof(guest.sun_path) - 1) == 0));
+            sockaddr_storage peer{};
+            std::memcpy(&peer, &guest, std::min<std::size_t>(length, sizeof(peer)));
+            }
+        }
         return ::connect(fd, reinterpret_cast<const sockaddr*>(&guest), length) == 0 ? 0 : -errno;
     }
 
@@ -3114,6 +3254,7 @@ std::int32_t GuestKernel::Dispatch(std::uint32_t number, const std::uint32_t* ar
                 return -EFAULT;
             }
             std::memcpy(&peer, arena_.Ptr(address), peer_length);
+            }
             const ssize_t result = ::sendto(fd, arena_.Ptr(buffer), length, flags,
                                             reinterpret_cast<const sockaddr*>(&peer), peer_length);
             return result < 0 ? -errno : static_cast<std::int32_t>(result);
@@ -3172,6 +3313,7 @@ std::int32_t GuestKernel::Dispatch(std::uint32_t number, const std::uint32_t* ar
             }
             if (sending) {
                 std::memcpy(&address, arena_.Ptr(guest.name), address_length);
+                }
             }
         }
         std::vector<char> control;
@@ -3586,6 +3728,12 @@ std::int32_t GuestKernel::Dispatch(std::uint32_t number, const std::uint32_t* ar
         const int fd = static_cast<int>(args[0]);
         const std::uint32_t request = args[1];
         const std::uint32_t argument = args[2];
+        // A region the container serves for /dev/ashmem answers its control
+        // requests here: the host node is not openable by an app any more, and
+        // the memfd behind it has no driver to ask.
+        if (std::int32_t answer = 0; AshmemIoctl(fd, request, argument, &answer)) {
+            return answer;
+        }
         // What a socket asks its driver: how many bytes are waiting, whether it
         // is non-blocking, and the addresses of the interfaces it can broadcast
         // on. A LAN game asks all three before it opens its world to other
