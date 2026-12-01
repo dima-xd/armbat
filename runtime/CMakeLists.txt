@@ -226,6 +226,16 @@ endif()
 add_library(guestsdk SHARED src/jni/guestsdk.cpp)
 target_link_libraries(guestsdk PRIVATE armbat_warnings)
 
+# NVIDIA ports link libnvsi.so against the trust-zone wrapper their system image
+# ships. Without that file a device cannot load the archive's libraries at all,
+# and the linker stops at the dependency, so the container carries the entry
+# points and they report that the secure world is not there.
+add_library(tsec_wrapper SHARED src/runtime/tsec_wrapper.c)
+target_link_libraries(tsec_wrapper PRIVATE armbat_warnings)
+# The build only runs the targets the JNI library pulls in, so the stub is
+# attached to it: a library nothing depends on is configured but never linked.
+add_dependencies(armbat_jni tsec_wrapper)
+
 # --- ARMv7 unwinder ----------------------------------------------------------
 # ARM EHABI needs a real `_Unwind_*` implementation for C++ exceptions. bionic
 # carries one inside libc.so; the container has to carry its own, because a

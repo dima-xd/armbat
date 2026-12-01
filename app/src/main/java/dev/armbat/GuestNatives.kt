@@ -1,6 +1,7 @@
 package dev.armbat
 
 import android.app.Activity
+import android.content.res.AssetManager
 import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.Surface
@@ -111,6 +112,24 @@ internal object GuestNatives {
      */
     external fun create(surface: Surface?)
 
+    /**
+     * Prepares the archive's own 64-bit activity, the one the platform would run
+     * on a device of this architecture. The library is a real image of this
+     * process, not a guest one: [create] maps it, builds the ANativeActivity the
+     * platform would have built and calls the entry the archive exports. The
+     * asset manager has to carry the archive's APK path, because the activity
+     * reads its assets itself; the three roots are the real directories the
+     * archive opens its data, save files and expansion files from.
+     */
+    external fun hostImage(
+        library: String,
+        assets: AssetManager,
+        internalPath: String,
+        externalPath: String,
+        obbPath: String,
+        sdk: Int,
+    ): String
+
     /** The surface exists: the archive's ANativeActivity gets its window. */
     external fun windowCreated(surface: Surface?)
 
@@ -165,6 +184,17 @@ internal object GuestNatives {
 
     /** Forwards one android.app.Activity lifecycle step to the archive. */
     external fun lifecycle(event: Int)
+
+    /**
+     * Initialises the vendor library an archive carries, the way the platform
+     * of its own device does before an application's threads start.
+     *
+     * It is called from a thread of the archive's class loader (see the
+     * platform dex), because the library finds its Java half by name through
+     * the calling class's loader, and returns the status the library reports:
+     * zero when it is ready, anything else when it is not.
+     */
+    external fun nvsiInit(): Int
 
     /**
      * Sets the guest Activity's mUiThread, which Activity.attach() normally does.

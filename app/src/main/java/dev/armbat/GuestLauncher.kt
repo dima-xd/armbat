@@ -88,6 +88,7 @@ class GuestLauncher(private val host: Activity) {
         libraryPath: String?,
         parent: ClassLoader,
         private val apkPath: String,
+        private val hostImage: Boolean,
     ) : DexClassLoader(dexPath, optimizedDirectory, libraryPath, parent) {
         private val archive: String = File(apkPath).toURI().toURL().toString()
 
@@ -107,6 +108,15 @@ class GuestLauncher(private val host: Activity) {
             // process that targets a current SDK (see the class itself).
             if (name == NATIVE_ACTIVITY || name == TELEPHONY_MANAGER) {
                 return findClass(name)
+            }
+            // The container also carries a stand-in for the NVIDIA system class
+            // a native library looks up by name. An emulated archive keeps its
+            // own copy: its native methods belong to the library that runs in
+            // the guest world. A 64-bit archive's library runs here instead,
+            // and its copy is the wrong answer -- those methods wait for vendor
+            // services this device does not have -- so the stand-in wins.
+            if (name == NVSI_UTIL && !hostImage) {
+                runCatching { findClass(name) }.getOrNull()?.let { return it }
             }
             return super.loadClass(name, resolve)
         }
@@ -1060,6 +1070,11 @@ class GuestLauncher(private val host: Activity) {
         val densityDpi: Int,
         val resolution: GuestScreen.Resolution,
         val refreshRate: Float,
+        // The archive's own 64-bit activity image, when it ships one and no
+        // 32-bit image. Such an archive is not a guest at all: this process's
+        // core is the architecture it was built for, so the platform maps it
+        // and the container only has to start the activity it exports.
+        val hostLibrary: String?,
     )
 
     private fun prepare(apkPath: String): Prepared {
@@ -1100,13 +1115,34 @@ class GuestLauncher(private val host: Activity) {
         // against.
         val targetSdk = activity.applicationInfo?.targetSdkVersion ?: 0
         stage(LaunchStage.NATIVE)
-        val nativeDir = nativeLibraries(apkPath)
+        val native = nativeLibraries(apkPath)
+        // A 64-bit archive names its activity's library in the manifest, the
+        // way android.app.NativeActivity reads it, and the container's stand-in
+        // for that class never loads anything: the file is resolved here.
+        val hostLibrary = if (native.host) {
+            // The image belongs to the activity that names it, which is not
+            // necessarily the one launched first: a store wrapper runs before
+            // the native activity and hands over to it.
+            val name = activityLibrary(apkPath)
+            val library = native.directory?.let { dir ->
+                name?.takeIf { it.isNotEmpty() }?.let { File(dir, "lib$it.so") }
+            }
+            if (library == null || !library.isFile) {
+                ArmbatLog.i(TAG, "native: 64-bit archive without a native activity image")
+                null
+            } else {
+                library.absolutePath
+            }
+        } else {
+            null
+        }
         val loader = GuestClassLoader(
             dexFiles.joinToString(File.pathSeparator) { it.absolutePath },
             host.codeCacheDir.absolutePath,
-            nativeDir,
+            native.directory,
             host.classLoader,
             apkPath,
+            native.host,
         )
         // The screen the guest is going to draw on is fixed here, before its
         // resources exist: an archive layouts its interface from the screen the
@@ -1157,6 +1193,7 @@ class GuestLauncher(private val host: Activity) {
             densityDpi = densityDpi,
             resolution = resolution,
             refreshRate = refreshRate,
+            hostLibrary = hostLibrary,
         )
     }
 
@@ -1357,6 +1394,24 @@ class GuestLauncher(private val host: Activity) {
         // The archive's native methods have to be bound before its Java part
         // calls any of them, which starts with onCreate.
         GuestNatives.registerNatives(prepared.loader)
+        // An archive whose native half is 64-bit runs on the platform's own
+        // linker, not in the guest world. It is handed what the platform's
+        // NativeActivity hands at this point -- its library, its AssetManager and
+        // the real directories it opens -- so the container's stand-in for the
+        // class only has to forward the window and the lifecycle to it.
+        prepared.hostLibrary?.let { library ->
+            ArmbatLog.i(
+                TAG,
+                GuestNatives.hostImage(
+                    library,
+                    prepared.resources.assets,
+                    File(GuestStorage.dataDir(prepared.packageName), "files").absolutePath,
+                    GuestStorage.externalFilesDir(prepared.packageName).absolutePath,
+                    GuestStorage.obbDir(prepared.packageName).absolutePath,
+                    android.os.Build.VERSION.SDK_INT,
+                ).trim(),
+            )
+        }
         val guestActivity = prepared.loader.loadClass(prepared.name)
         if (!Activity::class.java.isAssignableFrom(guestActivity)) {
             throw IllegalStateException(
@@ -2779,17 +2834,38 @@ class GuestLauncher(private val host: Activity) {
      * under files/ would otherwise find 64-bit stand-ins in place of the armv7
      * files it wrote, and the guest's loader cannot map those.
      */
-    private fun nativeLibraries(apkPath: String): String? {
+    /**
+     * The image a 64-bit archive's native activity names in its manifest.
+     *
+     * android.app.NativeActivity reads `android.app.lib_name` from the activity
+     * it hosts, and the container asks the same entry. The archive's launcher
+     * may be a wrapper that runs first and hands over to that activity, so the
+     * whole manifest is scanned instead of the one activity being started.
+     */
+    private fun activityLibrary(apkPath: String): String? {
+        @Suppress("DEPRECATION")
+        val info = host.packageManager.getPackageArchiveInfo(
+            apkPath,
+            PackageManager.GET_ACTIVITIES or PackageManager.GET_META_DATA,
+        ) ?: return null
+        return info.activities?.firstNotNullOfOrNull { it.metaData?.getString(META_LIB_NAME) }
+            ?: info.applicationInfo?.metaData?.getString(META_LIB_NAME)
+    }
+
+    private fun nativeLibraries(apkPath: String): NativeLibraries {
         // Android picks one ABI directory per application: armeabi-v7a when the
         // archive has one, armeabi otherwise. An archive built before the v7a
         // ABI existed still runs here, and System.loadLibrary has to find a
-        // stand-in for it like any other.
+        // stand-in for it like any other. An archive with only 64-bit images is
+        // the other case: this process's core is the architecture it was built
+        // for, so the images are copied out and run on the platform's linker.
         val byAbi = LinkedHashMap<String, MutableList<String>>()
         ZipFile(apkPath).use { zip ->
             val entries = zip.entries()
             while (entries.hasMoreElements()) {
                 val entry = entries.nextElement().name
                 val abi = when {
+                    entry.startsWith(ARM64_ABI) -> ARM64_ABI
                     entry.startsWith("lib/armeabi-v7a/") -> "lib/armeabi-v7a/"
                     entry.startsWith("lib/armeabi/") -> "lib/armeabi/"
                     else -> continue
@@ -2799,16 +2875,25 @@ class GuestLauncher(private val host: Activity) {
                 }
             }
         }
-        val names = byAbi["lib/armeabi-v7a/"] ?: byAbi["lib/armeabi/"] ?: return null
+        val arm32 = byAbi["lib/armeabi-v7a/"] ?: byAbi["lib/armeabi/"]
+        if (arm32 == null) {
+            val arm64 = byAbi[ARM64_ABI]
+            return if (arm64.isNullOrEmpty()) {
+                NativeLibraries(null, false)
+            } else {
+                NativeLibraries(hostLibraries(apkPath, arm64), true)
+            }
+        }
+        val names = arm32
         if (names.isEmpty()) {
-            return null
+            return NativeLibraries(null, false)
         }
 
         // The container's own APK stores native libraries uncompressed and does
         // not extract them to nativeLibraryDir, so the stand-in is read out of
         // the archive itself.
         val stub = ZipFile(host.applicationInfo.sourceDir).use { zip ->
-            val entry = zip.getEntry("lib/arm64-v8a/${STUB_LIBRARY}") ?: return null
+            val entry = zip.getEntry("lib/arm64-v8a/${STUB_LIBRARY}") ?: return NativeLibraries(null, false)
             zip.getInputStream(entry).use { it.readBytes() }
         }
 
@@ -2832,8 +2917,52 @@ class GuestLauncher(private val host: Activity) {
         ) {
             legacy.deleteRecursively()
         }
+        return NativeLibraries(directory.absolutePath, false)
+    }
+
+    /**
+     * Copies an archive's 64-bit images out of the APK. A shared library inside
+     * an archive has no path the platform's linker can open, and that linker is
+     * exactly what is meant to map these: the process runs on the core they were
+     * built for. The copy lives in the container's cache and is rebuilt on every
+     * launch, so an update of the archive cannot leave the previous build's
+     * images in place.
+     */
+    private fun hostLibraries(apkPath: String, names: List<String>): String {
+        val directory = File(host.codeCacheDir, "native-host/${File(apkPath).nameWithoutExtension}")
+        directory.deleteRecursively()
+        directory.mkdirs()
+        ZipFile(apkPath).use { zip ->
+            for (name in names) {
+                val entry = zip.getEntry("$ARM64_ABI$name") ?: continue
+                zip.getInputStream(entry).use { input ->
+                    File(directory, name).writeBytes(input.readBytes())
+                }
+            }
+        }
+        // The container's own images stay inside its APK: the platform keeps
+        // them packed and loads them from there, so its "native library
+        // directory" is empty and the linker cannot resolve one by name. The
+        // trust-zone stub is exactly the image an archive expects to find by
+        // name, because libnvsi lists it in DT_NEEDED, so it is unpacked next to
+        // the archive's images and opened from that path first. An archive that
+        // ships its own copy keeps it.
+        if (names.none { it == TSEC_WRAPPER }) {
+            ZipFile(host.applicationInfo.sourceDir).use { zip ->
+                val entry = zip.getEntry("$ARM64_ABI$TSEC_WRAPPER") ?: return@use
+                zip.getInputStream(entry).use { input ->
+                    File(directory, TSEC_WRAPPER).writeBytes(input.readBytes())
+                }
+            }
+        }
         return directory.absolutePath
     }
+
+    /**
+     * Where an archive's native libraries are answered from, and whether the
+     * archive is a 64-bit one this process can run without the guest world.
+     */
+    private class NativeLibraries(val directory: String?, val host: Boolean)
 
     private fun attachBaseContext(activity: ContextWrapper, context: Context) {
         val method = ContextWrapper::class.java.getDeclaredMethod("attachBaseContext", Context::class.java)
@@ -2945,7 +3074,20 @@ class GuestLauncher(private val host: Activity) {
         private var worldOwner: GuestLauncher? = null
         const val NATIVE_ACTIVITY = "android.app.NativeActivity"
         const val TELEPHONY_MANAGER = "android.telephony.TelephonyManager"
+        // The NVIDIA system class a native library finds by name; the container
+        // carries a copy (see NvSecureInterfaceUtil), and an archive that ships
+        // its own keeps that one.
+        const val NVSI_UTIL = "com.nvidia.nvsi.NvSecureInterfaceUtil"
         const val STUB_LIBRARY = "libguestsdk.so"
+        // The directory an archive's 64-bit images live in. This process's core
+        // is the architecture they were built for, so they need no emulation.
+        const val ARM64_ABI = "lib/arm64-v8a/"
+        // The trust-zone wrapper an NVIDIA archive's security library links
+        // against. The container ships the entry points (see tsec_wrapper.c).
+        const val TSEC_WRAPPER = "libtsec_wrapper.so"
+        // The manifest key android.app.NativeActivity reads to find the library
+        // an activity is allowed to start.
+        const val META_LIB_NAME = "android.app.lib_name"
         // Where the guest's own linker found the archive's libraries. An
         // application that dlopens from ApplicationInfo.nativeLibraryDir has to
         // land on the copies the container already loaded, not on the 64-bit

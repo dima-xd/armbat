@@ -100,6 +100,24 @@ public class NativeActivity extends Activity {
     }
 
     /**
+     * Runs the platform-side initialisation of a vendor library the archive
+     * links against. That library looks its Java half up by name through the
+     * class loader of the calling class, and this class belongs to the
+     * archive's loader, which is where that half lives. It gets a thread of its
+     * own because the library waits for a report made from Java, while the
+     * thread that starts the native world has to wait for the library.
+     */
+    public static void nvsiInitThread() {
+        Thread thread = new Thread(new Runnable() {
+            @Override
+            public void run() {
+                call("nvsiInit", null, null);
+            }
+        }, "nvsi-init");
+        thread.start();
+    }
+
+    /**
      * Reaches the container without a compile-time dependency: this dex is
      * built on its own and only meets dev.armbat.GuestNatives at runtime.
      */

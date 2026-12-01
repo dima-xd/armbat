@@ -1,4 +1,4 @@
-#include "armbat/crash_handler.h"
+﻿#include "armbat/crash_handler.h"
 
 #include <atomic>
 #include <csignal>

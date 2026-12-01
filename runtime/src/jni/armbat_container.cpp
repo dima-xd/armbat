@@ -1,15 +1,22 @@
-#include <jni.h>
+﻿#include <jni.h>
 
+#include <android/asset_manager_jni.h>
 #include <android/log.h>
+#include <android/native_activity.h>
+#include <android/native_window_jni.h>
 
 #include "armbat/log.h"
 
+#include <dirent.h>
 #include <dlfcn.h>
+#include <unistd.h>
 
 #include <atomic>
 #include <chrono>
+#include <cstddef>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <exception>
 #include <memory>
@@ -17,6 +24,7 @@
 #include <string>
 #include <string_view>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #include "armbat/guest_container.h"
@@ -309,15 +317,309 @@ Java_dev_armbat_GuestNatives_loadFromPath(JNIEnv* env, jobject /*self*/, jstring
     return nullptr;
 }
 
+namespace {
+
+// A 64-bit archive: the platform's own core runs its image, and the container
+// only supplies what the framework would have handed it. Its pointers are this
+// process's, eight bytes wide, so unlike the guest's ANativeActivity they are
+// host memory and every field can be read directly.
+struct HostImage {
+    std::string library;
+    std::string internal_path;
+    std::string external_path;
+    std::string obb_path;
+    int sdk = 24;
+    jobject assets = nullptr;
+    jobject clazz = nullptr;
+    ANativeActivity* activity = nullptr;
+    ANativeActivityCallbacks* callbacks = nullptr;
+    ANativeWindow* window = nullptr;
+};
+
+HostImage g_host;
+
+// The vendor library's platform half is initialised on a thread the archive
+// starts (see StartHostImage), so the handles and the answer it produces are
+// shared between that thread and this file's entry points. Written once, before
+// any archive code runs.
+std::vector<void*> g_nvsi_handles;
+std::atomic<int> g_nvsi_status{-1};
+
+// Opens the archive's other 64-bit images before the entry point's own.
+//
+// libwitness lists libnvsi as DT_NEEDED, and the linker resolves that name
+// against the libraries already mapped and the application's own library
+// directory: the folder the file was opened from is never searched. The class
+// loader put the archive's images next to each other, so they are opened here,
+// by path, and their sonames become reachable for the entry point that follows.
+// Dependencies are not ordered on disk, so the pass repeats while it makes
+// progress; what is still left cannot be opened at all.
+std::vector<void*> PreloadHostLibraries(const std::string& library) {
+    const std::size_t slash = library.find_last_of('/');
+    const std::string directory = slash == std::string::npos ? "." : library.substr(0, slash);
+    DIR* dir = ::opendir(directory.c_str());
+    if (dir == nullptr) {
+        return {};
+    }
+    std::vector<std::string> pending;
+    while (const dirent* entry = ::readdir(dir)) {
+        const std::string name = entry->d_name;
+        if (name.size() <= 3 || name.compare(name.size() - 3, 3, ".so") != 0) {
+            continue;
+        }
+        const std::string path = directory + "/" + name;
+        if (path != library) {
+            pending.push_back(path);
+        }
+    }
+    ::closedir(dir);
+    std::vector<std::pair<std::string, std::string>> missing;
+    std::vector<void*> opened;
+    for (bool progress = true; progress && !pending.empty();) {
+        progress = false;
+        missing.clear();
+        for (std::size_t i = 0; i < pending.size();) {
+            if (void* handle = ::dlopen(pending[i].c_str(), RTLD_NOW | RTLD_GLOBAL)) {
+                ARMBAT_LOG_INFO("Armbat", "host image: preloaded %s", pending[i].c_str());
+                opened.push_back(handle);
+                pending.erase(pending.begin() + static_cast<std::ptrdiff_t>(i));
+                progress = true;
+            } else {
+                const char* error = ::dlerror();
+                missing.emplace_back(pending[i], error != nullptr ? error : "cannot open");
+                ++i;
+            }
+        }
+    }
+    // Reporting the reason is the point: a leftover is a dependency the archive
+    // needs and this device cannot provide.
+    for (const auto& [path, reason] : missing) {
+        ARMBAT_LOG_INFO("Armbat", "host image: %s: %s", path.c_str(), reason.c_str());
+    }
+    return opened;
+}
+
+std::string StartHostImage(JNIEnv* env) {
+    g_host.activity = new (std::nothrow) ANativeActivity();
+    g_host.callbacks = new (std::nothrow) ANativeActivityCallbacks();
+    if (g_host.activity == nullptr || g_host.callbacks == nullptr) {
+        return "host image: out of memory";
+    }
+    std::memset(g_host.activity, 0, sizeof(ANativeActivity));
+    std::memset(g_host.callbacks, 0, sizeof(ANativeActivityCallbacks));
+    JavaVM* vm = nullptr;
+    if (env->GetJavaVM(&vm) != JNI_OK) {
+        return "host image: no Java VM";
+    }
+    g_host.activity->callbacks = g_host.callbacks;
+    g_host.activity->vm = vm;
+    g_host.activity->env = env;
+    g_host.activity->clazz = g_host.clazz;
+    g_host.activity->internalDataPath = g_host.internal_path.c_str();
+    g_host.activity->externalDataPath = g_host.external_path.c_str();
+    g_host.activity->sdkVersion = g_host.sdk;
+    g_host.activity->instance = nullptr;
+    g_host.activity->assetManager =
+        g_host.assets != nullptr ? AAssetManager_fromJava(env, g_host.assets) : nullptr;
+    g_host.activity->obbPath = g_host.obb_path.c_str();
+
+    // The archive's other images are opened first, so the entry point's own
+    // DT_NEEDED names resolve; see PreloadHostLibraries. The NVIDIA software
+    // then has to be told which Java VM it lives in: the game calls into it from
+    // its own threads, and without that initialisation they dereference null.
+    //
+    // That call cannot be made from here. The library finds its Java half by
+    // name through the class loader of the Java frame that called it, and this
+    // thread's frame belongs to the container, which does not carry the class
+    // the archive ships. The platform activity of the archive does belong to the
+    // archive's loader, so it starts a thread of its own for the call; the
+    // native world waits here for the answer, because the game's threads begin
+    // using the library immediately after this point.
+    g_nvsi_handles = PreloadHostLibraries(g_host.library);
+    g_nvsi_status.store(-1, std::memory_order_relaxed);
+    if (!g_nvsi_handles.empty()) {
+        // FindClass resolves against the native method's own declaring class,
+        // which is the container's: the answer would be the framework's
+        // NativeActivity, not the archive's platform one. The loader the
+        // archive's classes live in is the one to ask.
+        jclass platform = nullptr;
+        if (g_bound_loader != nullptr) {
+            jclass loader_type = env->GetObjectClass(g_bound_loader);
+            const jmethodID load =
+                env->GetMethodID(loader_type, "loadClass", "(Ljava/lang/String;)Ljava/lang/Class;");
+            jstring name = env->NewStringUTF("android.app.NativeActivity");
+            platform = static_cast<jclass>(env->CallObjectMethod(g_bound_loader, load, name));
+            env->DeleteLocalRef(name);
+            env->DeleteLocalRef(loader_type);
+        }
+        if (platform == nullptr) {
+            ARMBAT_LOG_INFO("Armbat", "host image: no platform activity class");
+        } else {
+            const jmethodID start = env->GetStaticMethodID(platform, "nvsiInitThread", "()V");
+            if (start == nullptr) {
+                ARMBAT_LOG_INFO("Armbat", "host image: the platform activity has no nvsiInitThread");
+            } else {
+                env->CallStaticVoidMethod(platform, start);
+                ARMBAT_LOG_INFO("Armbat", "host image: started the vendor init thread");
+            }
+            env->DeleteLocalRef(platform);
+        }
+        if (env->ExceptionCheck()) {
+            ARMBAT_LOG_INFO("Armbat", "host image: the vendor init thread could not start");
+            env->ExceptionDescribe();
+            env->ExceptionClear();
+        }
+        for (int waited = 0; waited < 3000 && g_nvsi_status.load() < 0; waited += 10) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+        if (g_nvsi_status.load() < 0) {
+            ARMBAT_LOG_INFO("Armbat", "host image: the vendor library is not ready yet");
+        }
+    }
+    void* image = ::dlopen(g_host.library.c_str(), RTLD_NOW | RTLD_GLOBAL);
+    if (image == nullptr) {
+        const char* error = ::dlerror();
+        return "host image: " + std::string(error != nullptr ? error : "cannot open the library");
+    }
+    // The platform makes this call when it maps a library the Java side loaded;
+    // this image is mapped here, so the call is the container's.
+    using OnLoad = jint (*)(JavaVM*, void*);
+    if (const auto on_load = reinterpret_cast<OnLoad>(::dlsym(image, "JNI_OnLoad"));
+        on_load != nullptr) {
+        const jint version = on_load(vm, nullptr);
+        if (env->ExceptionCheck()) {
+            env->ExceptionClear();
+        }
+        ARMBAT_LOG_INFO("Armbat", "host image: JNI_OnLoad returned 0x%x",
+                        static_cast<int>(version));
+    }
+
+    using OnCreate = void (*)(ANativeActivity*, void*, size_t);
+    const auto entry = reinterpret_cast<OnCreate>(::dlsym(image, "ANativeActivity_onCreate"));
+    if (entry == nullptr) {
+        return "host image: the archive exports no ANativeActivity_onCreate";
+    }
+    entry(g_host.activity, nullptr, 0);
+    char text[160];
+    std::snprintf(text, sizeof(text), "host image started: sdk=%d assets=%d", g_host.sdk,
+                  g_host.activity->assetManager != nullptr ? 1 : 0);
+    return text;
+}
+
+// The activity lifecycle the stand-in delivers, in the callback order the
+// platform uses. The stand-in numbers its events the way the container did for
+// a guest, which is not that order, so the mapping stays here.
+void HostLifecycle(jint event) {
+    ANativeActivityCallbacks* callbacks = g_host.callbacks;
+    ANativeActivity* activity = g_host.activity;
+    if (callbacks == nullptr || activity == nullptr) {
+        return;
+    }
+    switch (event) {
+        case 0:
+            if (callbacks->onStart != nullptr) {
+                callbacks->onStart(activity);
+            }
+            break;
+        case 1:
+            if (callbacks->onResume != nullptr) {
+                callbacks->onResume(activity);
+            }
+            break;
+        case 3:
+            if (callbacks->onPause != nullptr) {
+                callbacks->onPause(activity);
+            }
+            break;
+        case 4:
+            if (callbacks->onStop != nullptr) {
+                callbacks->onStop(activity);
+            }
+            break;
+        case 5:
+            if (callbacks->onDestroy != nullptr) {
+                callbacks->onDestroy(activity);
+            }
+            break;
+        case 6:
+            if (callbacks->onWindowFocusChanged != nullptr) {
+                callbacks->onWindowFocusChanged(activity, 1);
+            }
+            break;
+        default:
+            break;
+    }
+}
+
+}  // namespace
+
 // The archive's Java activity, handed over before onCreate. ANativeActivity.clazz
 // is a global reference the platform makes before it calls the native entry
 // point, and an archive that forwards its input to the Java side reads it on
 // every touch: Unity's forwardMotionEventToDalvik looks mUnityPlayer up through
 // it and drops the event when the field cannot be reached.
+// The vendor library's own initialisation entry, called from a thread of the
+// archive's class loader (the platform activity starts it, see StartHostImage).
+// It is deliberately not serialised on the container's mutex: the caller of
+// create holds that mutex until the native world is running, and this call has
+// to happen inside that window.
+extern "C" JNIEXPORT jint JNICALL
+Java_dev_armbat_GuestNatives_nvsiInit(JNIEnv* env, jobject /*self*/) {
+    JavaVM* vm = nullptr;
+    if (env->GetJavaVM(&vm) != JNI_OK) {
+        return -1;
+    }
+    ARMBAT_LOG_INFO("Armbat", "host image: nvsiInit entered with %zu libraries",
+                    g_nvsi_handles.size());
+    // Whether the archive's class is reachable from this thread decides the
+    // whole call: the library looks it up itself and gives up when the lookup
+    // fails, so the answer is logged before the vendor code runs. Doing the
+    // lookup here also shows whether it is the lookup or the vendor code that
+    // never returns.
+    if (jclass probe = env->FindClass("com/nvidia/nvsi/NvSecureInterfaceUtil")) {
+        ARMBAT_LOG_INFO("Armbat", "host image: vendor class found");
+        env->DeleteLocalRef(probe);
+    } else {
+        ARMBAT_LOG_INFO("Armbat", "host image: vendor class missing");
+    }
+    if (env->ExceptionCheck()) {
+        env->ExceptionClear();
+    }
+    using NvsiInit = int (*)(JavaVM*);
+    int status = 0;
+    for (void* handle : g_nvsi_handles) {
+        const auto init = reinterpret_cast<NvsiInit>(::dlsym(handle, "nvsiInitJNI"));
+        if (init == nullptr) {
+            continue;
+        }
+        ARMBAT_LOG_INFO("Armbat", "host image: calling nvsiInitJNI at %p",
+                        reinterpret_cast<void*>(init));
+        status = init(vm);
+        if (env->ExceptionCheck()) {
+            env->ExceptionClear();
+        }
+        ARMBAT_LOG_INFO("Armbat", "host image: nvsiInitJNI returned %d", status);
+    }
+    g_nvsi_status.store(status, std::memory_order_relaxed);
+    return status;
+}
+
 extern "C" JNIEXPORT void JNICALL
 Java_dev_armbat_GuestNatives_activity(JNIEnv* env, jobject /*self*/, jobject activity) {
     const std::lock_guard lock(g_mutex);
-    if (g_container == nullptr || !g_container->Started() || activity == nullptr) {
+    if (activity == nullptr) {
+        return;
+    }
+    // A 64-bit archive gets the activity the platform would have given it. The
+    // reference outlives the call, so it is a global one, replaced when a new
+    // activity arrives.
+    if (!g_host.library.empty()) {
+        if (g_host.clazz != nullptr) {
+            env->DeleteGlobalRef(g_host.clazz);
+        }
+        g_host.clazz = env->NewGlobalRef(activity);
+    }
+    if (g_container == nullptr || !g_container->Started()) {
         return;
     }
     g_container->SetActivityObject(g_container->Jni().KeepObject(env, activity));
@@ -331,6 +633,11 @@ extern "C" JNIEXPORT void JNICALL
 Java_dev_armbat_GuestNatives_create(JNIEnv* env, jobject /*self*/, jobject /*surface*/) {
     const std::lock_guard lock(g_mutex);
     ARMBAT_LOG_INFO("Armbat", "guest native activity requested");
+    if (!g_host.library.empty()) {
+        LogLines(StartHostImage(env));
+        g_input_live.store(true, std::memory_order_relaxed);
+        return;
+    }
     if (g_container == nullptr || !g_container->Started()) {
         ARMBAT_LOG_ERROR("Armbat", "native activity: no container");
         return;
@@ -338,6 +645,26 @@ Java_dev_armbat_GuestNatives_create(JNIEnv* env, jobject /*self*/, jobject /*sur
     const std::string report = g_container->StartNativeActivity(std::string());
     LogLines(report);
     g_input_live.store(true, std::memory_order_relaxed);
+}
+
+// The archive's 64-bit activity image, the asset manager that carries its APK
+// and the roots the platform would have handed it. Kotlin arms this before the
+// stand-in NativeActivity reaches onCreate; the entry point runs from create().
+extern "C" JNIEXPORT jstring JNICALL
+Java_dev_armbat_GuestNatives_hostImage(JNIEnv* env, jobject /*self*/, jstring library,
+                                       jobject assets, jstring internal_path,
+                                       jstring external_path, jstring obb_path, jint sdk) {
+    const std::lock_guard lock(g_mutex);
+    g_host.library = StringOf(env, library);
+    g_host.internal_path = StringOf(env, internal_path);
+    g_host.external_path = StringOf(env, external_path);
+    g_host.obb_path = StringOf(env, obb_path);
+    g_host.sdk = sdk;
+    if (g_host.assets != nullptr) {
+        env->DeleteGlobalRef(g_host.assets);
+    }
+    g_host.assets = assets != nullptr ? env->NewGlobalRef(assets) : nullptr;
+    return env->NewStringUTF(("host image: " + g_host.library).c_str());
 }
 
 // The host window behind the guest's surface. ANativeWindow_fromSurface is the
@@ -372,6 +699,19 @@ void ReleaseWindow(void* window) {
     }
 }
 
+// The framework reports the activity's content rectangle as the window is laid
+// out; app_glue turns it into APP_CMD_CONTENT_RECT_CHANGED, and an engine that
+// sizes its drawable from app->contentRect never learns the size without it.
+void DeliverContentRect(ANativeActivityCallbacks* callbacks, ANativeActivity* activity,
+                        ANativeWindow* window) {
+    if (callbacks == nullptr || activity == nullptr || window == nullptr ||
+        callbacks->onContentRectChanged == nullptr) {
+        return;
+    }
+    ARect rect{0, 0, ANativeWindow_getWidth(window), ANativeWindow_getHeight(window)};
+    callbacks->onContentRectChanged(activity, &rect);
+}
+
 // The window the current surface produced and whether its reference is the
 // container's to give back. A window the archive asked for itself is already in
 // the handle table with the archive's reference, and the container must not
@@ -386,6 +726,33 @@ Java_dev_armbat_GuestNatives_windowCreated(JNIEnv* env, jobject /*self*/, jobjec
     const WindowFromSurface from_surface = WindowFromSurfaceEntry();
 
     const std::lock_guard lock(g_mutex);
+    if (!g_host.library.empty()) {
+        void* window =
+            (surface != nullptr && from_surface != nullptr) ? from_surface(env, surface) : nullptr;
+        ANativeWindow* host_window = static_cast<ANativeWindow*>(window);
+        g_host.window = host_window;
+        if (host_window != nullptr) {
+            // A SurfaceView's buffer queue starts in RGB_565. An engine asks the
+            // platform for another format through a work fd the container has no
+            // counterpart for, so its request is lost; the window is put into the
+            // 8888 mode every GL renderer expects before it is handed over.
+            ANativeWindow_setBuffersGeometry(host_window, 0, 0, WINDOW_FORMAT_RGBA_8888);
+        }
+        ARMBAT_LOG_INFO("Armbat", "host window: %p %dx%d format=%d", window,
+                        host_window != nullptr ? ANativeWindow_getWidth(host_window) : 0,
+                        host_window != nullptr ? ANativeWindow_getHeight(host_window) : 0,
+                        host_window != nullptr ? ANativeWindow_getFormat(host_window) : 0);
+        if (host_window != nullptr && g_host.callbacks != nullptr) {
+            if (g_host.callbacks->onNativeWindowCreated != nullptr) {
+                g_host.callbacks->onNativeWindowCreated(g_host.activity, host_window);
+            }
+            DeliverContentRect(g_host.callbacks, g_host.activity, host_window);
+            if (g_host.callbacks->onNativeWindowRedrawNeeded != nullptr) {
+                g_host.callbacks->onNativeWindowRedrawNeeded(g_host.activity, host_window);
+            }
+        }
+        return;
+    }
     if (g_container == nullptr || !g_container->Started()) {
         return;
     }
@@ -404,6 +771,17 @@ Java_dev_armbat_GuestNatives_windowCreated(JNIEnv* env, jobject /*self*/, jobjec
 extern "C" JNIEXPORT void JNICALL
 Java_dev_armbat_GuestNatives_windowDestroyed(JNIEnv*, jobject /*self*/) {
     const std::lock_guard lock(g_mutex);
+    if (!g_host.library.empty()) {
+        if (g_host.activity != nullptr && g_host.callbacks != nullptr &&
+            g_host.callbacks->onNativeWindowDestroyed != nullptr) {
+            g_host.callbacks->onNativeWindowDestroyed(g_host.activity, g_host.window);
+        }
+        if (g_host.window != nullptr) {
+            ReleaseWindow(g_host.window);
+        }
+        g_host.window = nullptr;
+        return;
+    }
     if (g_container == nullptr || !g_container->Started()) {
         return;
     }
@@ -425,6 +803,18 @@ Java_dev_armbat_GuestNatives_windowDestroyed(JNIEnv*, jobject /*self*/) {
 extern "C" JNIEXPORT void JNICALL
 Java_dev_armbat_GuestNatives_windowResized(JNIEnv*, jobject /*self*/) {
     const std::lock_guard lock(g_mutex);
+    if (!g_host.library.empty()) {
+        if (g_host.activity != nullptr && g_host.callbacks != nullptr) {
+            if (g_host.callbacks->onNativeWindowResized != nullptr) {
+                g_host.callbacks->onNativeWindowResized(g_host.activity, g_host.window);
+            }
+            if (g_host.callbacks->onNativeWindowRedrawNeeded != nullptr) {
+                g_host.callbacks->onNativeWindowRedrawNeeded(g_host.activity, g_host.window);
+            }
+            DeliverContentRect(g_host.callbacks, g_host.activity, g_host.window);
+        }
+        return;
+    }
     if (g_container == nullptr || !g_container->Started()) {
         return;
     }
@@ -664,6 +1054,10 @@ Java_dev_armbat_GuestNatives_key(JNIEnv* env, jobject /*self*/, jobject event) {
 extern "C" JNIEXPORT void JNICALL
 Java_dev_armbat_GuestNatives_lifecycle(JNIEnv* env, jobject /*self*/, jint event) {
     const std::lock_guard lock(g_mutex);
+    if (g_host.activity != nullptr) {
+        HostLifecycle(event);
+        return;
+    }
     if (g_container == nullptr || !g_container->Started()) {
         return;
     }
