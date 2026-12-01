@@ -409,6 +409,29 @@ struct JniBridge::Impl {
     GuestArena& arena;
     HleRegistry& imports;
 
+    // Java keeps an array outside the arena, so Get<Type>ArrayElements hands the
+    // guest a block of its own. A guest that holds that pointer and reads it again
+    // later expects to watch the array: on the platform the pointer is the array's
+    // own storage, and a Java method it calls in between (a Canvas rasteriser is
+    // the case that led here) writes the new contents straight into it. Copying
+    // only on the Get leaves such a guest with the snapshot it took -- an empty
+    // text surface forever -- so the live blocks are refreshed after each call.
+    struct ElementsAlias {
+        jobject array = nullptr;
+        std::uint32_t block = 0;
+        jsize length = 0;
+        std::uint64_t bytes = 0;
+        void (*refresh)(JNIEnv*, jobject, jsize, void*) = nullptr;
+    };
+    // A guest that holds a block for the whole session is the point of this; a
+    // guest that leaks one per frame is not worth an unbounded table.
+    static constexpr std::size_t kAliasCount = 8;
+    // One pass is bounded, so a guest sitting on several megabytes of Java arrays
+    // does not pay for all of them on every call it makes.
+    static constexpr std::uint64_t kAliasBudget = 16u << 20;
+    std::mutex alias_mutex;
+    std::vector<ElementsAlias> aliases;
+
     // Guest references. Index 0 is null, so a handle is 1-based. A slot whose
     // object is null is free and can be reused; a global entry belongs to the
     // guest until it calls DeleteGlobalRef.
@@ -2562,6 +2585,78 @@ struct JniBridge::Impl {
         return ArrayKind::kNone;
     }
 
+    template <typename T>
+    static void RefreshElements(JNIEnv* env, jobject array, jsize length, void* target) {
+        HostGetArrayRegion<T>(env, static_cast<jarray>(array), 0, length,
+                              static_cast<T*>(target));
+    }
+
+    template <typename T>
+    void TrackAlias(JNIEnv* env, jarray array, std::uint32_t block, jsize length,
+                    std::uint64_t bytes) {
+        jobject global = env->NewGlobalRef(array);
+        if (global == nullptr) {
+            return;
+        }
+        jobject evicted = nullptr;
+        {
+            const std::lock_guard lock(alias_mutex);
+            if (aliases.size() >= kAliasCount) {
+                evicted = aliases.front().array;
+                aliases.erase(aliases.begin());
+            }
+            aliases.push_back(ElementsAlias{global, block, length, bytes, &RefreshElements<T>});
+        }
+        if (evicted != nullptr) {
+            env->DeleteGlobalRef(evicted);
+        }
+    }
+
+    void UntrackAlias(std::uint32_t block) {
+        jobject dropped = nullptr;
+        {
+            const std::lock_guard lock(alias_mutex);
+            for (auto it = aliases.begin(); it != aliases.end(); ++it) {
+                if (it->block == block) {
+                    dropped = it->array;
+                    aliases.erase(it);
+                    break;
+                }
+            }
+        }
+        if (dropped != nullptr) {
+            HostEnv()->DeleteGlobalRef(dropped);
+        }
+    }
+
+    // Called after every Java method returns: whatever the array now holds is what
+    // a guest still reading its block has to see. The list is copied out under the
+    // lock so the JNI copies below run without it, and it is a fixed array because
+    // this sits on the call path.
+    void RefreshAliases() {
+        std::array<ElementsAlias, kAliasCount> live{};
+        std::size_t count = 0;
+        {
+            const std::lock_guard lock(alias_mutex);
+            count = aliases.size();
+            std::copy_n(aliases.begin(), count, live.begin());
+        }
+        if (count == 0) {
+            return;
+        }
+        JNIEnv* env = HostEnv();
+        std::uint64_t budget = kAliasBudget;
+        for (std::size_t i = 0; i < count; ++i) {
+            const ElementsAlias& alias = live[i];
+            if (alias.refresh == nullptr || alias.bytes > budget ||
+                !arena.IsMapped(alias.block, alias.bytes)) {
+                continue;
+            }
+            budget -= alias.bytes;
+            alias.refresh(env, alias.array, alias.length, arena.Ptr(alias.block));
+        }
+    }
+
     // A guest sees an array as a block of the HLE data area. Elements are
     // copied in on the Get and back on Release unless the guest asks for
     // JNI_ABORT, which is what makes a byte array read from Java usable.
@@ -2596,6 +2691,11 @@ struct JniBridge::Impl {
             HostGetArrayRegion<T>(env, array, 0, length,
                                   reinterpret_cast<T*>(arena.Ptr(block)));
         }
+        // The pointer is handed out as a copy, so it has to keep following the
+        // array: see ElementsAlias.
+        if (length > 0) {
+            TrackAlias<T>(env, array, block, length, bytes);
+        }
         if (call.Arg(2) != 0) {
             const std::uint8_t is_copy = 1;
             call.CopyOut(call.Arg(2), &is_copy, 1);
@@ -2624,6 +2724,7 @@ struct JniBridge::Impl {
         // on using the same pointer and releases it again later. Returning the
         // block here hands it to the next AllocateData, so another array's bytes
         // land in this one -- or the caller writes into whatever now owns it.
+        UntrackAlias(block);
         if (mode != JNI_COMMIT) {
             imports.ReleaseData(block);
         }
@@ -3041,6 +3142,19 @@ struct JniBridge::Impl {
     void InvokeCall(HleCall& call, char result, bool is_static, bool nonvirtual,
                     jobject object, jobject type, jmethodID method, jvalue* args,
                     const char* result_descriptor = nullptr) {
+        InvokeCallRaw(call, result, is_static, nonvirtual, object, type, method, args,
+                      result_descriptor);
+        // Java may have written into an array whose block the guest is still
+        // reading; see ElementsAlias. A call that threw leaves the array in an
+        // unknown state, and JNI reads are not allowed with it pending anyway.
+        if (!HostEnv()->ExceptionCheck()) {
+            RefreshAliases();
+        }
+    }
+
+    void InvokeCallRaw(HleCall& call, char result, bool is_static, bool nonvirtual,
+                       jobject object, jobject type, jmethodID method, jvalue* args,
+                       const char* result_descriptor = nullptr) {
         JNIEnv* env = HostEnv();
         switch (result) {
             case 'V':
