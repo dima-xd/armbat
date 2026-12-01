@@ -76,7 +76,7 @@ import java.util.zip.ZipFile
 object GuestDex {
 
     /** Bump when the rewrite rules or the cache layout change. */
-    private const val CACHE_VERSION = 10
+    private const val CACHE_VERSION = 11
 
     private const val CACHE_MARKER = ".ok"
     private const val DEX_CLASS_LOADER_CLASS = "Ldalvik/system/DexClassLoader;"
@@ -108,6 +108,15 @@ object GuestDex {
 
     private const val CONNECTIVITY_MANAGER_CLASS = "Landroid/net/ConnectivityManager;"
     private const val GUEST_CONNECTIVITY = "Ldev/armbat/GuestConnectivity;"
+
+    private const val DISPLAY_CLASS = "Landroid/view/Display;"
+    private const val GUEST_DISPLAY = "Ldev/armbat/GuestDisplay;"
+
+    /**
+     * The calls that tell an archive which way its screen stands. Both answer
+     * the rotation in 90 degree steps; see [GuestDisplay].
+     */
+    private val DISPLAY_ROTATION_CALLS = setOf("getRotation", "getOrientation")
 
     /**
      * The questions whose answer tells an archive whether the phone is online.
@@ -208,6 +217,7 @@ object GuestDex {
                     ENVIRONMENT_CLASS,
                     DEX_CLASS_LOADER_CLASS,
                     CONNECTIVITY_MANAGER_CLASS,
+                    DISPLAY_CLASS,
                 ),
             )
         ) {
@@ -294,6 +304,7 @@ object GuestDex {
                             }
                         }
                         connectivityQuery(instruction)?.let { return it }
+                        displayRotation(instruction)?.let { return it }
                         redirect(instruction)?.let { return it }
                         val path = pathOf(instruction) ?: return super.rewrite(instruction)
                         val replacement = rewritePath(path, rules)
@@ -654,6 +665,63 @@ object GuestDex {
             reference.name,
             listOf(CONNECTIVITY_MANAGER_CLASS) + reference.parameterTypes,
             reference.returnType,
+        )
+        return when (instruction) {
+            is Instruction35c -> {
+                if (instruction.opcode != Opcode.INVOKE_VIRTUAL) {
+                    return null
+                }
+                ImmutableInstruction35c(
+                    Opcode.INVOKE_STATIC,
+                    instruction.registerCount,
+                    instruction.registerC,
+                    instruction.registerD,
+                    instruction.registerE,
+                    instruction.registerF,
+                    instruction.registerG,
+                    target,
+                )
+            }
+            is Instruction3rc -> {
+                if (instruction.opcode != Opcode.INVOKE_VIRTUAL_RANGE) {
+                    return null
+                }
+                ImmutableInstruction3rc(
+                    Opcode.INVOKE_STATIC_RANGE,
+                    instruction.registerCount,
+                    instruction.startRegister,
+                    target,
+                )
+            }
+            else -> null
+        }
+    }
+
+    /**
+     * Redirects a display-rotation question to [GuestDisplay].
+     *
+     * The guest's display is virtual, and the platform always calls a virtual
+     * display unrotated. An archive that turns its sensor samples by that
+     * answer -- the cocos2d-x accelerometer does -- then works in a frame
+     * rotated 90 degrees from the one the phone is held in. Like
+     * [connectivityQuery], the helper needs the receiver, so the virtual call
+     * becomes static with the receiver as its first argument; the register list
+     * already starts with it.
+     */
+    private fun displayRotation(instruction: Instruction): Instruction? {
+        val reference = (instruction as? ReferenceInstruction)?.reference
+            as? MethodReference ?: return null
+        if (reference.definingClass != DISPLAY_CLASS ||
+            reference.name !in DISPLAY_ROTATION_CALLS ||
+            reference.parameterTypes.isNotEmpty()
+        ) {
+            return null
+        }
+        val target = ImmutableMethodReference(
+            GUEST_DISPLAY,
+            reference.name,
+            listOf(DISPLAY_CLASS),
+            "I",
         )
         return when (instruction) {
             is Instruction35c -> {

@@ -935,6 +935,16 @@ class GuestLauncher(private val host: Activity) {
     private var hosted: Hosted? = null
 
     /**
+     * Watches the panel turn while the guest runs.
+     *
+     * The panel's rotation is not part of the window's shape: a flip through 180
+     * degrees leaves the aspect alone, so [onConfigurationChanged] is not
+     * guaranteed to fire and the sensor samples would stay in the frame of the
+     * previous orientation. Registered while the world runs, dropped with it.
+     */
+    private var displayListener: DisplayManager.DisplayListener? = null
+
+    /**
      * Keeps the archive's own protection flags at their values while it runs
      * (see [holdFlags]); null unless the archive asked for it.
      */
@@ -1362,6 +1372,24 @@ class GuestLauncher(private val host: Activity) {
         val application = guestApplication(prepared, context)
         val session = Session(prepared, context, application, screen, virtualWidth, virtualHeight)
         this.session = session
+        // The guest's display cannot be rotated, so the runtime is told how the
+        // phone actually stands: the host's sensors report in the panel's frame,
+        // and the runtime turns them into the guest's screen frame. The listener
+        // keeps the value current -- the panel can turn without the window's
+        // shape changing.
+        pushRotation()
+        val displays = host.getSystemService(DisplayManager::class.java)
+        val listener = object : DisplayManager.DisplayListener {
+            override fun onDisplayAdded(displayId: Int) = Unit
+
+            override fun onDisplayRemoved(displayId: Int) = Unit
+
+            override fun onDisplayChanged(displayId: Int) {
+                pushRotation()
+            }
+        }
+        displays?.registerDisplayListener(listener, android.os.Handler(host.mainLooper))
+        displayListener = listener
         stage(LaunchStage.ACTIVITY)
         request(
             Action.Start(
@@ -2173,6 +2201,9 @@ class GuestLauncher(private val host: Activity) {
      */
     fun onConfigurationChanged(config: Configuration) {
         val session = session ?: return
+        // Before the shape check: a flip through 180 degrees leaves the window's
+        // aspect alone while the panel the sensors report in has turned.
+        pushRotation()
         val landscape = config.orientation == Configuration.ORIENTATION_LANDSCAPE
         if (landscape == session.virtualWidth > session.virtualHeight) {
             return
@@ -2231,6 +2262,13 @@ class GuestLauncher(private val host: Activity) {
     }
 
     fun destroy() {
+        displayListener?.let { listener ->
+            runCatching {
+                val displays = host.getSystemService(DisplayManager::class.java)
+                displays?.unregisterDisplayListener(listener)
+            }
+        }
+        displayListener = null
         // No guest, no requests: an activity an archive asks for while its
         // session is being torn down would otherwise be built on a released
         // display.
@@ -2541,6 +2579,23 @@ class GuestLauncher(private val host: Activity) {
         -> false
 
         else -> heldLandscape()
+    }
+
+    /**
+     * Publishes how the phone stands, for the archives that ask.
+     *
+     * The guest's display is a virtual one and cannot be rotated: it always
+     * answers zero, while a phone held in landscape answers 90 or 270. An
+     * archive of the cocos2d-x era reads that answer to decide whether the
+     * accelerometer samples it receives are already in screen axes, and with
+     * zero it turns them an extra 90 degrees. The rewrite in [GuestDex] sends
+     * those questions to [GuestDisplay], which answers this value. A flip
+     * through 180 degrees keeps the window's shape, so it is pushed from the
+     * display callback as well as from the configuration change.
+     */
+    private fun pushRotation() {
+        val rotation = runCatching { host.display?.rotation }.getOrNull() ?: Surface.ROTATION_0
+        GuestDisplay.update(rotation)
     }
 
     /** Whether the phone itself is held sideways, whatever the window still says. */

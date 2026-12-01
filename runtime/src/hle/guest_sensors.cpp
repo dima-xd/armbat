@@ -16,6 +16,7 @@
 #include <mutex>
 #include <thread>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 #include "armbat/a32_machine.h"
@@ -28,21 +29,27 @@
 // Motion input is reached through this family and nothing else: libunity imports
 // ASensorManager_getInstance and drops its tilt controls when the call answers
 // null, which is what left a tilt-driven game without them. The device has the
-// sensors, so the container runs the real libandroid implementation behind a
-// pump thread of its own and copies every sample into each queue the archive
-// enabled the sensor on.
+// sensors, so every call is forwarded to the real libandroid implementation and
+// the container keeps only the bookkeeping the address spaces force on it.
 //
 // An ASensor* the archive holds is a four-byte cell in the HLE data area whose
 // value is an index into the table below, and an ASensorEventQueue* is a handle
 // for one of the records below. The archive never dereferences either, so the
 // numbering is the container's.
+//
+// A host ASensorEventQueue belongs to a host ALooper and is not a descriptor, so
+// it cannot be attached to the guest's emulated looper. Each guest queue owns a
+// host queue and a thread that polls it; the thread moves the samples into the
+// guest-side record and raises the wake descriptor, which the guest looper does
+// poll. Nothing is merged across queues: two archives asking for the same sensor
+// at different periods get exactly what each of them asked for.
 
 namespace armbat {
 namespace {
 
 HleRegistry* g_registry = nullptr;
 
-// The pump's own looper idents: what ALooper_pollOnce answered.
+// The idents the queue thread gives its own looper sources.
 constexpr int kSensorIdent = 1;
 constexpr int kCommandIdent = 2;
 
@@ -56,7 +63,7 @@ constexpr std::int32_t kDefaultRateUs = 20000;
 constexpr std::size_t kQueueCapacity = 256;
 
 // Long enough that an idle game does not wake for anything, short enough that a
-// stopped pump is noticed.
+// stopped queue thread is noticed even when its pipes are gone.
 constexpr int kPollTimeoutMs = 500;
 
 struct Sensor {
@@ -71,60 +78,62 @@ struct Sensor {
     std::uint32_t vendor = 0;
 };
 
-// One queue the archive created. The pump thread fills it and the archive drains
-// it from its own thread, so everything behind the descriptors is guarded.
-struct SensorQueue {
-    std::uint32_t looper = 0;
-    std::uint32_t ident = 0;
-    std::uint32_t callback = 0;
-    std::uint32_t data = 0;
-    int wake_read = -1;
-    int wake_write = -1;
-    // Table indices this queue enabled. The host sensor stays on while any queue
-    // wants it, which is why the state below counts references.
-    std::vector<std::uint32_t> enabled;
-    // Period this queue asked for, per table index. The host queue carries one
-    // period per sensor, so RefreshRate folds these into a single one.
-    std::unordered_map<std::uint32_t, std::int32_t> rates;
-    std::deque<ASensorEvent> events;
-    std::mutex mutex;
-};
-
 enum class CommandKind { Enable, Disable, Rate };
 
-// One change of the host queue's state. Only the pump thread touches the host
-// queue, so enabling a sensor from the archive's thread is a command it picks up
-// on its next wake instead of a second writer.
+// One change of a host queue's state. Only that queue's thread touches its host
+// queue, so enabling a sensor from the archive's thread is a command it picks
+// up on its next wake instead of a second writer.
 struct Command {
     CommandKind kind = CommandKind::Enable;
     std::uint32_t index = 0;
     std::int32_t rate = kDefaultRateUs;
 };
 
-struct SensorState {
-    std::mutex mutex;  // manager, sensors, refs, rates, list_address, queues
-    ASensorManager* manager = nullptr;
-    std::vector<Sensor> sensors;
-    // How many queue subscriptions each sensor has, and the period the host
-    // queue currently carries for it: the fastest one any of them asked for.
-    std::vector<std::uint32_t> refs;
-    std::vector<std::int32_t> rates;
-    std::uint32_t list_address = 0;
-    std::unordered_map<std::uint32_t, std::shared_ptr<SensorQueue>> queues;
-    std::uint32_t next_handle = 1;
-
-    std::mutex command_mutex;
-    std::deque<Command> commands;
+// One queue the archive created, together with the host queue it maps to. The
+// thread below fills the samples, the archive drains them from its own thread,
+// so everything behind the descriptors is guarded.
+struct SensorQueue {
+    std::uint32_t looper = 0;
+    std::uint32_t ident = 0;
+    std::uint32_t callback = 0;
+    std::uint32_t data = 0;
+    // Polled by the guest looper while samples wait.
+    int wake_read = -1;
+    int wake_write = -1;
+    // Wakes this queue's thread to apply a command.
     int command_read = -1;
     int command_write = -1;
 
-    std::thread pump;
-    bool pump_started = false;
-    std::atomic<bool> stopping{false};
+    // Table indices this queue enabled and the period it asked for each. The
+    // host queue belongs to this record alone, so the period is passed through
+    // instead of being folded with what other queues want.
+    std::vector<std::uint32_t> enabled;
+    std::unordered_map<std::uint32_t, std::int32_t> rates;
+
+    std::deque<ASensorEvent> events;
+    std::mutex mutex;
+
+    std::mutex command_mutex;
+    std::deque<Command> commands;
+
+    std::thread thread;
+    std::atomic<bool> stop{false};
+    // Serializes teardown: the archive can destroy the queue while the container
+    // is shutting the guest down, and two joiners on one thread object abort.
+    std::mutex stop_mutex;
+};
+
+struct SensorState {
+    std::mutex mutex;  // manager, sensors, list_address, queues
+    ASensorManager* manager = nullptr;
+    std::vector<Sensor> sensors;
+    std::uint32_t list_address = 0;
+    std::unordered_map<std::uint32_t, std::shared_ptr<SensorQueue>> queues;
+    std::uint32_t next_handle = 1;
 };
 
 SensorState& State() {
-    // Deliberately leaked: the pump thread and a queue destroyed last both reach
+    // Deliberately leaked: a queue thread and a queue destroyed last both reach
     // it, and neither is ordered against the static destructors.
     static SensorState* state = new SensorState();
     return *state;
@@ -137,7 +146,7 @@ void SetNonBlocking(int fd) {
     }
 }
 
-int CreateWakePipe(int* read_fd, int* write_fd) {
+int CreatePipe(int* read_fd, int* write_fd) {
     int fds[2] = {-1, -1};
     if (::pipe(fds) != 0) {
         return -1;
@@ -147,6 +156,17 @@ int CreateWakePipe(int* read_fd, int* write_fd) {
     *read_fd = fds[0];
     *write_fd = fds[1];
     return 0;
+}
+
+void ClosePipe(int* read_fd, int* write_fd) {
+    if (*read_fd >= 0) {
+        ::close(*read_fd);
+        *read_fd = -1;
+    }
+    if (*write_fd >= 0) {
+        ::close(*write_fd);
+        *write_fd = -1;
+    }
 }
 
 std::uint32_t CopyString(HleRegistry& registry, const char* text) {
@@ -163,70 +183,14 @@ std::uint32_t CopyString(HleRegistry& registry, const char* text) {
     return address;
 }
 
-void Post(Command command) {
-    SensorState& state = State();
-    {
-        const std::lock_guard lock(state.command_mutex);
-        state.commands.push_back(command);
-    }
-    if (state.command_write >= 0) {
-        // A full pipe already carries a wake the pump has not taken yet.
+void Post(const std::shared_ptr<SensorQueue>& queue, Command command) {
+    const std::lock_guard lock(queue->command_mutex);
+    queue->commands.push_back(command);
+    if (queue->command_write >= 0) {
+        // A full pipe already carries a wake the thread has not taken yet.
         const char byte = 1;
-        const ssize_t written = ::write(state.command_write, &byte, 1);
+        const ssize_t written = ::write(queue->command_write, &byte, 1);
         (void)written;
-    }
-}
-
-// Copies one host sample into every queue that enabled a sensor of its type.
-void Distribute(const ASensorEvent& host_event) {
-    SensorState& state = State();
-    std::uint32_t index = 0;
-    std::int32_t handle = 0;
-    std::vector<std::shared_ptr<SensorQueue>> queues;
-    {
-        const std::lock_guard lock(state.mutex);
-        const auto it = std::find_if(state.sensors.begin(), state.sensors.end(),
-                                     [&host_event](const Sensor& sensor) {
-                                         return sensor.type == host_event.type;
-                                     });
-        if (it == state.sensors.end()) {
-            return;
-        }
-        index = static_cast<std::uint32_t>(std::distance(state.sensors.begin(), it));
-        handle = it->handle;
-        queues.reserve(state.queues.size());
-        for (const auto& entry : state.queues) {
-            queues.push_back(entry.second);
-        }
-        // The host reports the sample under its own opaque sensor number, and
-        // the platform documents that number as the one ASensor_getHandle
-        // answers for the sensor. The table keeps the same number, so an archive
-        // that maps an event back to its sensor by handle gets what it expects.
-        ASensorEvent event = host_event;
-        event.sensor = handle;
-        for (const auto& queue : queues) {
-            const std::lock_guard queue_lock(queue->mutex);
-            if (std::find(queue->enabled.begin(), queue->enabled.end(), index) ==
-                queue->enabled.end()) {
-                continue;
-            }
-            // The wake descriptor is a level, not a counter: it has to be
-            // readable while the queue holds events and quiet once it is empty,
-            // which is what the archive's looper polls. One byte marks the empty
-            // to non-empty edge, and getEvents clears it when it drains the last
-            // event; a byte per sample would leave the descriptor readable with
-            // nothing behind it and the looper would spin on it.
-            const bool was_empty = queue->events.empty();
-            if (queue->events.size() >= kQueueCapacity) {
-                queue->events.pop_front();
-            }
-            queue->events.push_back(event);
-            if (was_empty && queue->wake_write >= 0) {
-                const char byte = 1;
-                const ssize_t written = ::write(queue->wake_write, &byte, 1);
-                (void)written;
-            }
-        }
     }
 }
 
@@ -234,7 +198,9 @@ void Distribute(const ASensorEvent& host_event) {
 // quiet once they are gone. The archive drains the events through getEvents and
 // never touches the descriptor, so the wake bytes have to leave with them --
 // otherwise a callback source stays readable forever, ALooper_pollAll keeps
-// dispatching it, and the frame loop never returns.
+// dispatching it, and the frame loop never returns. getEvents holds the queue
+// mutex while it drains, which is what keeps the pump from raising the level in
+// the middle of it.
 void ClearWake(SensorQueue* queue) {
     if (queue->wake_read < 0) {
         return;
@@ -244,112 +210,170 @@ void ClearWake(SensorQueue* queue) {
     }
 }
 
-void DrainEvents(ASensorEventQueue* queue) {
+void RaiseWake(SensorQueue* queue) {
+    if (queue->wake_write < 0) {
+        return;
+    }
+    const char byte = 1;
+    const ssize_t written = ::write(queue->wake_write, &byte, 1);
+    (void)written;
+}
+
+// Takes what the host queue accumulated and hands it to the guest record. The
+// sample is copied unchanged: it is what the platform gives a native archive,
+// reported in the device's own frame, and the archive turns it into screen axes
+// from the rotation its display answers (see GuestDisplay on the Java side).
+void DrainEvents(const std::shared_ptr<SensorQueue>& queue, ASensorEventQueue* host) {
     ASensorEvent batch[16];
     ssize_t count = 0;
-    while ((count = ASensorEventQueue_getEvents(queue, batch, 16)) > 0) {
+    while ((count = ASensorEventQueue_getEvents(host, batch, 16)) > 0) {
+        const std::lock_guard lock(queue->mutex);
         for (ssize_t i = 0; i < count; ++i) {
-            Distribute(batch[i]);
+            const bool was_empty = queue->events.empty();
+            if (queue->events.size() >= kQueueCapacity) {
+                queue->events.pop_front();
+            }
+            queue->events.push_back(batch[i]);
+            // One byte marks the empty to non-empty edge; a byte per sample
+            // would leave the descriptor readable with nothing behind it and
+            // the archive's looper would spin on it.
+            if (was_empty) {
+                RaiseWake(queue.get());
+            }
         }
     }
 }
 
-void ApplyCommand(ASensorEventQueue* queue, const Command& command) {
+void ApplyCommand(const std::shared_ptr<SensorQueue>& queue, ASensorEventQueue* host,
+                  const Command& command) {
     SensorState& state = State();
     ASensor const* sensor = nullptr;
+    std::int32_t type = 0;
     {
         const std::lock_guard lock(state.mutex);
         if (command.index >= state.sensors.size()) {
             return;
         }
         sensor = state.sensors[command.index].host;
+        type = state.sensors[command.index].type;
     }
     switch (command.kind) {
         case CommandKind::Enable: {
-            const int enabled = ASensorEventQueue_enableSensor(queue, sensor);
-            const int rated = ASensorEventQueue_setEventRate(queue, sensor, command.rate);
+            const int enabled = ASensorEventQueue_enableSensor(host, sensor);
+            const int rated = ASensorEventQueue_setEventRate(host, sensor, command.rate);
             if (LogAllowed("sensor-host-enable", 8)) {
-                ARMBAT_LOG_INFO("Armbat", "sensors: host enable index %u -> %d, rate %d -> %d",
-                                command.index, enabled, command.rate, rated);
+                ARMBAT_LOG_INFO("Armbat", "sensors: host enable type %d rate %d -> %d/%d", type,
+                                command.rate, enabled, rated);
             }
             break;
         }
         case CommandKind::Disable:
-            ASensorEventQueue_disableSensor(queue, sensor);
+            ASensorEventQueue_disableSensor(host, sensor);
             if (LogAllowed("sensor-host-disable", 8)) {
-                ARMBAT_LOG_INFO("Armbat", "sensors: host disable index %u", command.index);
+                ARMBAT_LOG_INFO("Armbat", "sensors: host disable type %d", type);
             }
             break;
         case CommandKind::Rate:
-            ASensorEventQueue_setEventRate(queue, sensor, command.rate);
+            ASensorEventQueue_setEventRate(host, sensor, command.rate);
             break;
     }
 }
 
-void DrainCommands(ASensorEventQueue* queue) {
-    SensorState& state = State();
-    if (state.command_read >= 0) {
+void DrainCommands(const std::shared_ptr<SensorQueue>& queue, ASensorEventQueue* host) {
+    if (queue->command_read >= 0) {
         char buffer[64];
-        while (::read(state.command_read, buffer, sizeof(buffer)) > 0) {
+        while (::read(queue->command_read, buffer, sizeof(buffer)) > 0) {
         }
     }
     std::deque<Command> commands;
     {
-        const std::lock_guard lock(state.command_mutex);
-        commands.swap(state.commands);
+        const std::lock_guard lock(queue->command_mutex);
+        commands.swap(queue->commands);
     }
     for (const Command& command : commands) {
-        ApplyCommand(queue, command);
+        ApplyCommand(queue, host, command);
     }
 }
 
-void SensorPump() {
+void QueueThread(std::shared_ptr<SensorQueue> queue, ASensorManager* manager) {
     pthread_setname_np(pthread_self(), "armbat-sensors");
-    SensorState& state = State();
-    ASensorManager* manager = nullptr;
-    int command_read = -1;
-    {
-        const std::lock_guard lock(state.mutex);
-        manager = state.manager;
-        command_read = state.command_read;
-    }
     ALooper* looper = ALooper_prepare(ALOOPER_PREPARE_ALLOW_NON_CALLBACKS);
-    if (looper == nullptr || manager == nullptr) {
-        ARMBAT_LOG_WARN("Armbat", "sensors: the pump has no looper");
+    if (looper == nullptr) {
+        ARMBAT_LOG_WARN("Armbat", "sensors: the queue has no looper");
         return;
     }
-    ASensorEventQueue* queue =
+    ASensorEventQueue* host =
         ASensorManager_createEventQueue(manager, looper, kSensorIdent, nullptr, nullptr);
-    if (queue == nullptr) {
+    if (host == nullptr) {
         ARMBAT_LOG_WARN("Armbat", "sensors: the host refused an event queue");
         return;
     }
-    if (command_read >= 0) {
-        const int added =
-            ALooper_addFd(looper, command_read, kCommandIdent, ALOOPER_EVENT_INPUT, nullptr, nullptr);
+    if (queue->command_read >= 0) {
+        const int added = ALooper_addFd(looper, queue->command_read, kCommandIdent,
+                                       ALOOPER_EVENT_INPUT, nullptr, nullptr);
         if (LogAllowed("sensor-pump", 2)) {
-            ARMBAT_LOG_INFO("Armbat", "sensors: pump up, command fd %d addFd=%d", command_read,
-                            added);
+            ARMBAT_LOG_INFO("Armbat", "sensors: queue up, command fd %d addFd=%d",
+                            queue->command_read, added);
         }
     }
     for (;;) {
         const int ident = ALooper_pollOnce(kPollTimeoutMs, nullptr, nullptr, nullptr);
+        if (queue->stop.load(std::memory_order_acquire)) {
+            break;
+        }
         if (ident == kCommandIdent) {
-            DrainCommands(queue);
+            DrainCommands(queue, host);
         } else if (ident == kSensorIdent) {
-            DrainEvents(queue);
+            DrainEvents(queue, host);
         } else if (ident >= 0) {
             if (LogAllowed("sensor-ident", 8)) {
                 ARMBAT_LOG_INFO("Armbat", "sensors: unexpected looper ident %d", ident);
             }
         }
-        if (state.stopping.load(std::memory_order_acquire)) {
-            break;
-        }
     }
     // Whatever the archive left enabled is disabled with the queue, so the
     // sensor stops costing power when the guest is gone.
-    ASensorManager_destroyEventQueue(manager, queue);
+    ASensorManager_destroyEventQueue(manager, host);
+}
+
+// Stops the thread and releases everything the record owns. The host queue dies
+// on the thread that created it, so the join has to happen before the
+// descriptors go away.
+void StopQueue(const std::shared_ptr<SensorQueue>& queue) {
+    const std::lock_guard stop_lock(queue->stop_mutex);
+    queue->stop.store(true, std::memory_order_release);
+    {
+        const std::lock_guard lock(queue->command_mutex);
+        if (queue->command_write >= 0) {
+            const char byte = 1;
+            const ssize_t written = ::write(queue->command_write, &byte, 1);
+            (void)written;
+        }
+    }
+    if (queue->thread.joinable()) {
+        if (queue->thread.get_id() == std::this_thread::get_id()) {
+            // The queue thread itself is asking; it leaves with the process.
+            queue->thread.detach();
+            return;
+        }
+        queue->thread.join();
+    }
+    if (queue->wake_read >= 0) {
+        DetachGuestLooperSource(static_cast<std::uint32_t>(queue->wake_read));
+    }
+    {
+        // Closing under the locks the writers take keeps a caller that already
+        // found the queue from writing into a descriptor number the process has
+        // since reused.
+        const std::lock_guard lock(queue->mutex);
+        ClosePipe(&queue->wake_read, &queue->wake_write);
+        queue->events.clear();
+    }
+    {
+        const std::lock_guard lock(queue->command_mutex);
+        ClosePipe(&queue->command_read, &queue->command_write);
+        queue->commands.clear();
+    }
 }
 
 std::shared_ptr<SensorQueue> FindQueue(std::uint32_t handle) {
@@ -372,82 +396,6 @@ int SensorIndex(HleCall& call, std::uint32_t address) {
         return -1;
     }
     return static_cast<int>(index);
-}
-
-bool AcquireSensor(std::uint32_t index, std::int32_t rate) {
-    SensorState& state = State();
-    std::int32_t effective = kDefaultRateUs;
-    bool first = false;
-    {
-        const std::lock_guard lock(state.mutex);
-        if (index >= state.refs.size()) {
-            return false;
-        }
-        first = state.refs[index]++ == 0;
-        // Only the subscription that turns the sensor on sets the host period;
-        // a later one is folded in by RefreshRate, which has to see the old
-        // value to notice that it changed.
-        if (first && rate > 0) {
-            state.rates[index] = rate;
-        }
-        effective = state.rates[index];
-    }
-    if (first) {
-        Post(Command{CommandKind::Enable, index, effective});
-    }
-    return true;
-}
-
-void ReleaseSensor(std::uint32_t index) {
-    SensorState& state = State();
-    bool last = false;
-    {
-        const std::lock_guard lock(state.mutex);
-        if (index >= state.refs.size() || state.refs[index] == 0) {
-            return;
-        }
-        last = --state.refs[index] == 0;
-    }
-    if (last) {
-        Post(Command{CommandKind::Disable, index, 0});
-    }
-}
-
-// Folds the periods the queues asked for into the one the host queue carries.
-// The host has a single period per sensor, so the fastest request wins -- a
-// queue that asked for 20 ms must not be slowed down by one that asked for
-// 100 ms, and a queue that leaves must not keep the others at the old rate.
-void RefreshRate(std::uint32_t index) {
-    SensorState& state = State();
-    std::int32_t effective = kDefaultRateUs;
-    std::int32_t previous = kDefaultRateUs;
-    bool active = false;
-    {
-        const std::lock_guard lock(state.mutex);
-        for (const auto& entry : state.queues) {
-            const std::shared_ptr<SensorQueue>& queue = entry.second;
-            const std::lock_guard queue_lock(queue->mutex);
-            if (std::find(queue->enabled.begin(), queue->enabled.end(), index) ==
-                queue->enabled.end()) {
-                continue;
-            }
-            const auto rate = queue->rates.find(index);
-            if (rate == queue->rates.end()) {
-                continue;
-            }
-            if (rate->second < effective) {
-                effective = rate->second;
-            }
-        }
-        previous = state.rates[index];
-        state.rates[index] = effective;
-        active = state.refs[index] > 0;
-    }
-    // A sensor nobody enabled takes no rate: the enable command carries the
-    // period, and a later enable starts from this value again.
-    if (active && effective != previous) {
-        Post(Command{CommandKind::Rate, index, effective});
-    }
 }
 
 std::uint32_t DefaultSensor(std::uint32_t type) {
@@ -522,17 +470,42 @@ bool EnsureSensors() {
     for (std::size_t i = 0; i < state.sensors.size(); ++i) {
         cells[i] = state.sensors[i].token;
     }
-    state.refs.assign(state.sensors.size(), 0);
-    state.rates.assign(state.sensors.size(), kDefaultRateUs);
     state.manager = manager;
-
-    if (!state.pump_started) {
-        CreateWakePipe(&state.command_read, &state.command_write);
-        state.pump_started = true;
-        state.pump = std::thread(SensorPump);
-    }
     ARMBAT_LOG_INFO("Armbat", "sensors: %zu from the host", state.sensors.size());
     return true;
+}
+
+enum class SensorField { Name, Vendor, Type, Handle, MinDelay, Resolution, ReportingMode, WakeUp };
+
+std::uint32_t SensorValue(HleCall& call, std::uint32_t address, SensorField field) {
+    const int index = SensorIndex(call, address);
+    if (index < 0) {
+        // The platform answers -EINVAL for a handle that is not a sensor; the
+        // other getters have no error answer and a zero is their "unknown".
+        return field == SensorField::Handle ? static_cast<std::uint32_t>(-EINVAL) : 0u;
+    }
+    SensorState& state = State();
+    const std::lock_guard lock(state.mutex);
+    const Sensor& sensor = state.sensors[static_cast<std::size_t>(index)];
+    switch (field) {
+        case SensorField::Name:
+            return sensor.name;
+        case SensorField::Vendor:
+            return sensor.vendor;
+        case SensorField::Type:
+            return static_cast<std::uint32_t>(sensor.type);
+        case SensorField::Handle:
+            return static_cast<std::uint32_t>(sensor.handle);
+        case SensorField::MinDelay:
+            return static_cast<std::uint32_t>(ASensor_getMinDelay(sensor.host));
+        case SensorField::Resolution:
+            return std::bit_cast<std::uint32_t>(ASensor_getResolution(sensor.host));
+        case SensorField::ReportingMode:
+            return static_cast<std::uint32_t>(ASensor_getReportingMode(sensor.host));
+        case SensorField::WakeUp:
+            return ASensor_isWakeUpSensor(sensor.host) ? 1u : 0u;
+    }
+    return 0;
 }
 
 }  // namespace
@@ -595,26 +568,39 @@ void RegisterSensorFunctions(HleRegistry& registry) {
             call.Return(0);
             return;
         }
-        SensorState& state = State();
+        ASensorManager* manager = nullptr;
+        {
+            SensorState& state = State();
+            const std::lock_guard lock(state.mutex);
+            manager = state.manager;
+        }
         auto queue = std::make_shared<SensorQueue>();
         queue->looper = call.Arg(1);
         queue->ident = call.Arg(2);
         queue->callback = call.Arg(3);
         queue->data = call.Arg(4);
-        CreateWakePipe(&queue->wake_read, &queue->wake_write);
+        if (CreatePipe(&queue->wake_read, &queue->wake_write) != 0) {
+            call.Return(0);
+            return;
+        }
+        if (CreatePipe(&queue->command_read, &queue->command_write) != 0) {
+            ClosePipe(&queue->wake_read, &queue->wake_write);
+            call.Return(0);
+            return;
+        }
+        // The archive polls its own looper, so the queue has to be a source of
+        // it: without this the samples arrive in a queue nobody is woken to read.
+        AttachGuestLooperSource(queue->looper, static_cast<std::uint32_t>(queue->wake_read),
+                                queue->ident, ALOOPER_EVENT_INPUT, queue->callback, queue->data);
+        // The thread is running before the handle is visible, so a destroy that
+        // races the create always finds something it can join.
+        queue->thread = std::thread(QueueThread, queue, manager);
         std::uint32_t handle = 0;
         {
+            SensorState& state = State();
             const std::lock_guard lock(state.mutex);
             handle = state.next_handle++;
             state.queues[handle] = queue;
-        }
-        // The archive polls its own looper, so the queue has to be a source of
-        // it, exactly as the platform registers its own descriptor: without this
-        // the samples arrive in a queue nobody is woken to read.
-        if (queue->wake_read >= 0) {
-            AttachGuestLooperSource(queue->looper, static_cast<std::uint32_t>(queue->wake_read),
-                                    queue->ident, ALOOPER_EVENT_INPUT, queue->callback,
-                                    queue->data);
         }
         ARMBAT_LOG_INFO("Armbat", "sensors: queue %u on looper %u ident %d cb=0x%08x data=0x%08x",
                         handle, queue->looper, static_cast<int>(queue->ident), queue->callback,
@@ -637,83 +623,46 @@ void RegisterSensorFunctions(HleRegistry& registry) {
             state.queues.erase(it);
         }
         ARMBAT_LOG_INFO("Armbat", "sensors: destroy queue %u", call.Arg(1));
-        std::vector<std::uint32_t> enabled;
-        {
-            const std::lock_guard lock(queue->mutex);
-            enabled.swap(queue->enabled);
-        }
-        for (const std::uint32_t index : enabled) {
-            ReleaseSensor(index);
-            // What is left is other queues still using the sensor: their periods
-            // decide the one the host keeps.
-            RefreshRate(index);
-        }
-        if (queue->wake_read >= 0) {
-            DetachGuestLooperSource(static_cast<std::uint32_t>(queue->wake_read));
-            ::close(queue->wake_read);
-            queue->wake_read = -1;
-        }
-        if (queue->wake_write >= 0) {
-            ::close(queue->wake_write);
-            queue->wake_write = -1;
-        }
+        // Disabling the sensors is the queue's own business: destroying the host
+        // queue does it for every sensor still enabled on it.
+        StopQueue(queue);
         call.Return(0);
     });
 
     registry.Add("ASensorEventQueue_enableSensor", [](HleCall& call) {
-        const int index = SensorIndex(call, call.Arg(1));
         const std::shared_ptr<SensorQueue> queue = FindQueue(call.Arg(0));
-        if (index < 0 || queue == nullptr) {
+        const int index = SensorIndex(call, call.Arg(1));
+        if (queue == nullptr || index < 0) {
             call.Return(static_cast<std::uint32_t>(-EINVAL));
             return;
         }
         const std::uint32_t slot = static_cast<std::uint32_t>(index);
-        std::int32_t period = kDefaultRateUs;
-        bool added = false;
+        std::int32_t rate = kDefaultRateUs;
         {
             const std::lock_guard lock(queue->mutex);
-            if (std::find(queue->enabled.begin(), queue->enabled.end(), slot) ==
+            if (std::find(queue->enabled.begin(), queue->enabled.end(), slot) !=
                 queue->enabled.end()) {
-                queue->enabled.push_back(slot);
-                added = true;
+                // The platform keeps one reference per queue; a repeated enable
+                // must not leave the sensor on after the queue is gone.
+                call.Return(0);
+                return;
             }
-            const auto rate = queue->rates.find(slot);
-            if (rate == queue->rates.end()) {
-                queue->rates[slot] = kDefaultRateUs;
-            } else {
-                period = rate->second;
-            }
+            queue->enabled.push_back(slot);
+            const auto it = queue->rates.find(slot);
+            rate = it == queue->rates.end() ? kDefaultRateUs : it->second;
+            queue->rates[slot] = rate;
         }
-        // Only a subscription that did not exist yet counts: the platform keeps
-        // one reference per queue, and a repeated enable must not leave the
-        // sensor on after the queue that asked for it is gone.
-        if (!added) {
-            call.Return(0);
-            return;
-        }
-        if (!AcquireSensor(slot, period)) {
-            const std::lock_guard lock(queue->mutex);
-            const auto end = std::remove(queue->enabled.begin(), queue->enabled.end(), slot);
-            queue->enabled.erase(end, queue->enabled.end());
-            call.Return(static_cast<std::uint32_t>(-EINVAL));
-            return;
-        }
-        // Another queue may already hold this sensor at a different period; the
-        // host queue can carry only one, so it is recomputed for all of them.
-        RefreshRate(slot);
+        Post(queue, Command{CommandKind::Enable, slot, rate});
         if (LogAllowed("sensor-enable", 16)) {
-            SensorState& state = State();
-            const std::lock_guard lock(state.mutex);
-            ARMBAT_LOG_INFO("Armbat", "sensors: enable type %d (min delay %d us)",
-                            state.sensors[slot].type,
-                            ASensor_getMinDelay(state.sensors[slot].host));
+            ARMBAT_LOG_INFO("Armbat", "sensors: enable queue %u slot %u rate %d", call.Arg(0),
+                            slot, rate);
         }
         call.Return(0);
     });
     registry.Add("ASensorEventQueue_disableSensor", [](HleCall& call) {
-        const int index = SensorIndex(call, call.Arg(1));
         const std::shared_ptr<SensorQueue> queue = FindQueue(call.Arg(0));
-        if (index < 0 || queue == nullptr) {
+        const int index = SensorIndex(call, call.Arg(1));
+        if (queue == nullptr || index < 0) {
             call.Return(static_cast<std::uint32_t>(-EINVAL));
             return;
         }
@@ -727,13 +676,12 @@ void RegisterSensorFunctions(HleRegistry& registry) {
             queue->rates.erase(slot);
         }
         // A sensor this queue never enabled holds no reference of its own, so
-        // releasing one here would stop a sensor another queue is still using.
+        // disabling it here would stop a sensor another queue is still using.
         if (!removed) {
             call.Return(0);
             return;
         }
-        ReleaseSensor(slot);
-        RefreshRate(slot);
+        Post(queue, Command{CommandKind::Disable, slot, 0});
         if (LogAllowed("sensor-disable", 16)) {
             ARMBAT_LOG_INFO("Armbat", "sensors: disable queue %u slot %u", call.Arg(0), slot);
         }
@@ -751,14 +699,16 @@ void RegisterSensorFunctions(HleRegistry& registry) {
         bool enabled = false;
         {
             const std::lock_guard lock(queue->mutex);
-            // The period belongs to this queue, not to the sensor: two queues
-            // may want the same sensor at different rates.
+            // The period belongs to this queue: the host queue behind it carries
+            // exactly this value, whatever other queues asked for.
             queue->rates[slot] = rate;
             enabled = std::find(queue->enabled.begin(), queue->enabled.end(), slot) !=
                       queue->enabled.end();
         }
+        // Before the enable the value is only remembered; the enable command
+        // carries it, so the order of the two calls does not matter.
         if (enabled) {
-            RefreshRate(slot);
+            Post(queue, Command{CommandKind::Rate, slot, rate});
         }
         if (LogAllowed("sensor-rate", 16)) {
             ARMBAT_LOG_INFO("Armbat", "sensors: rate queue %u slot %d -> %d", call.Arg(0), index,
@@ -773,10 +723,9 @@ void RegisterSensorFunctions(HleRegistry& registry) {
             return;
         }
         const std::lock_guard lock(queue->mutex);
-        // The platform polls the descriptor and answers -1, not 0, when it is
-        // not readable: an archive written against the device sees that answer
-        // and keeps asking, so the container repeats it.
-        call.Return(queue->events.empty() ? static_cast<std::uint32_t>(-1) : 1u);
+        // The header documents 1 for "events pending" and 0 for "none": an
+        // archive that loops on a truthy answer would never leave the queue.
+        call.Return(queue->events.empty() ? 0u : 1u);
     });
     registry.Add("ASensorEventQueue_getEvents", [](HleCall& call) {
         const std::shared_ptr<SensorQueue> queue = FindQueue(call.Arg(0));
@@ -816,122 +765,45 @@ void RegisterSensorFunctions(HleRegistry& registry) {
         call.Return(static_cast<std::uint32_t>(copied));
     });
 
-    registry.Add("ASensor_getName", [](HleCall& call) {
-        const int index = SensorIndex(call, call.Arg(0));
-        if (index < 0) {
-            call.Return(0);
-            return;
-        }
-        const std::lock_guard lock(State().mutex);
-        call.Return(State().sensors[index].name);
-    });
-    registry.Add("ASensor_getVendor", [](HleCall& call) {
-        const int index = SensorIndex(call, call.Arg(0));
-        if (index < 0) {
-            call.Return(0);
-            return;
-        }
-        const std::lock_guard lock(State().mutex);
-        call.Return(State().sensors[index].vendor);
-    });
-    registry.Add("ASensor_getType", [](HleCall& call) {
-        const int index = SensorIndex(call, call.Arg(0));
-        if (index < 0) {
-            call.Return(0);
-            return;
-        }
-        const std::lock_guard lock(State().mutex);
-        call.Return(static_cast<std::uint32_t>(State().sensors[index].type));
-    });
-    // The number an event carries in its sensor field. The archive maps samples
-    // back to the sensor they came from with it, so both answers have to be the
-    // platform's own handle rather than a number of the container's choosing.
-    registry.Add("ASensor_getHandle", [](HleCall& call) {
-        const int index = SensorIndex(call, call.Arg(0));
-        if (index < 0) {
-            call.Return(static_cast<std::uint32_t>(-EINVAL));
-            return;
-        }
-        const std::lock_guard lock(State().mutex);
-        call.Return(static_cast<std::uint32_t>(State().sensors[index].handle));
-    });
-    registry.Add("ASensor_getMinDelay", [](HleCall& call) {
-        const int index = SensorIndex(call, call.Arg(0));
-        if (index < 0) {
-            call.Return(0);
-            return;
-        }
-        const std::lock_guard lock(State().mutex);
-        call.Return(static_cast<std::uint32_t>(
-            ASensor_getMinDelay(State().sensors[index].host)));
-    });
-    registry.Add("ASensor_getResolution", [](HleCall& call) {
-        const int index = SensorIndex(call, call.Arg(0));
-        if (index < 0) {
-            call.Return(0);
-            return;
-        }
-        const std::lock_guard lock(State().mutex);
-        const float resolution = ASensor_getResolution(State().sensors[index].host);
-        call.Return(std::bit_cast<std::uint32_t>(resolution));
-    });
-    registry.Add("ASensor_getReportingMode", [](HleCall& call) {
-        const int index = SensorIndex(call, call.Arg(0));
-        if (index < 0) {
-            call.Return(0);
-            return;
-        }
-        const std::lock_guard lock(State().mutex);
-        call.Return(static_cast<std::uint32_t>(
-            ASensor_getReportingMode(State().sensors[index].host)));
-    });
-    registry.Add("ASensor_isWakeUpSensor", [](HleCall& call) {
-        const int index = SensorIndex(call, call.Arg(0));
-        if (index < 0) {
-            call.Return(0);
-            return;
-        }
-        const std::lock_guard lock(State().mutex);
-        call.Return(ASensor_isWakeUpSensor(State().sensors[index].host) ? 1u : 0u);
-    });
+    // The read-only sensor attributes differ only in which platform call answers
+    // them; one table keeps the registrations from drifting apart.
+    const std::pair<const char*, SensorField> fields[] = {
+        {"ASensor_getName", SensorField::Name},
+        {"ASensor_getVendor", SensorField::Vendor},
+        {"ASensor_getType", SensorField::Type},
+        {"ASensor_getHandle", SensorField::Handle},
+        {"ASensor_getMinDelay", SensorField::MinDelay},
+        {"ASensor_getResolution", SensorField::Resolution},
+        {"ASensor_getReportingMode", SensorField::ReportingMode},
+        {"ASensor_isWakeUpSensor", SensorField::WakeUp},
+    };
+    for (const auto& [name, field] : fields) {
+        registry.Add(name, [field](HleCall& call) {
+            call.Return(SensorValue(call, call.Arg(0), field));
+        });
+    }
 }
 
 void StopGuestSensors() {
     SensorState& state = State();
-    if (state.pump_started) {
-        state.stopping.store(true, std::memory_order_release);
-        if (state.pump.joinable()) {
-            if (state.pump.get_id() == std::this_thread::get_id()) {
-                // The pump itself is asking; it leaves with the process.
-                state.pump.detach();
-            } else {
-                state.pump.join();
-            }
+    std::vector<std::shared_ptr<SensorQueue>> queues;
+    {
+        const std::lock_guard lock(state.mutex);
+        queues.reserve(state.queues.size());
+        for (const auto& entry : state.queues) {
+            queues.push_back(entry.second);
         }
-        state.pump_started = false;
+        state.queues.clear();
+    }
+    for (const auto& queue : queues) {
+        StopQueue(queue);
     }
     // The table's handles and strings live in the arena that is about to go
     // away, so a container started later in this process builds its own.
     const std::lock_guard lock(state.mutex);
     state.manager = nullptr;
     state.sensors.clear();
-    state.refs.clear();
-    state.rates.clear();
     state.list_address = 0;
-    state.queues.clear();
-    state.stopping.store(false, std::memory_order_release);
-    if (state.command_read >= 0) {
-        ::close(state.command_read);
-        state.command_read = -1;
-    }
-    if (state.command_write >= 0) {
-        ::close(state.command_write);
-        state.command_write = -1;
-    }
-    {
-        const std::lock_guard command_lock(state.command_mutex);
-        state.commands.clear();
-    }
     g_registry = nullptr;
 }
 
