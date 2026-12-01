@@ -190,4 +190,12 @@ internal object GuestNatives {
      * declares, never the container's package.
      */
     external fun setProcessName(name: String): Boolean
+
+    /**
+     * Whether this archive may reach the network. The guest's sockets are
+     * answered by the container, so a single application can be kept offline
+     * while the device stays connected. Call before the guest starts: the
+     * kernel reads the choice when it is built.
+     */
+    external fun network(enabled: Boolean)
 }

@@ -56,6 +56,10 @@
 namespace armbat {
 namespace {
 
+// The archive's own network switch. Set from Java before the container boots;
+// the kernel is built later and reads it once.
+std::atomic<bool> g_guest_network_enabled{true};
+
 // The container's address space inside the guest arena. It is laid out once and
 // never changes: a library loaded for one APK must not collide with the heap,
 // the kernel's mmap region or a thread stack.
@@ -326,6 +330,9 @@ struct GuestContainer::Impl {
 
         kernel = std::make_unique<GuestKernel>(
             *machine, arena, KernelConfig{kMmapBase, kMmapEnd, kBrkBase, kBrkEnd});
+        kernel->SetNetworkEnabled(g_guest_network_enabled.load(std::memory_order_relaxed));
+        ARMBAT_LOG_INFO("Armbat", "network: guest sockets %s",
+                        kernel->network_enabled() ? "allowed" : "blocked");
         std::string kernel_error;
         if (!kernel->Prepare(&kernel_error)) {
             *error = "kernel: " + kernel_error;
@@ -1405,6 +1412,10 @@ GuestContainer::~GuestContainer() {
     // them first.
     StopGuestSensors();
 	SetGuestKernel(nullptr);
+}
+
+void SetGuestNetworkEnabled(bool enabled) {
+    g_guest_network_enabled.store(enabled, std::memory_order_relaxed);
 }
 
 bool GuestContainer::Start(std::string* error) {

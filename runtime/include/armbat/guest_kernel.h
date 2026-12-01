@@ -44,6 +44,8 @@ public:
     // be kept offline while the device stays connected, because the container
     // answers the guest's own sockets; loopback and the platform's local
     // sockets stay open, the DNS proxy and every public peer do not.
+    void SetNetworkEnabled(bool enabled) { network_enabled_ = enabled; }
+    bool network_enabled() const { return network_enabled_; }
 
     // Translates a guest path to the host file it names. The bionic runtime uses
     // it to serve /system from the container's own sysroot; without a mapper the
@@ -273,6 +275,8 @@ private:
     // Regions served for /dev/ashmem, by the descriptor the guest was handed.
     mutable std::mutex ashmem_mutex_;
     std::unordered_map<int, AshmemRegion> ashmem_regions_;
+    // The archive's own network switch, set before the kernel is built.
+    bool network_enabled_ = true;
     // Descriptions for descriptors the guest did not open: they take part in the
     // position lock but must never look closable to the guest.
     mutable std::unordered_map<int, DescriptionLock> fallback_descriptions_;

@@ -77,6 +77,7 @@ constexpr std::uint32_t kAtEmptyPath = 0x1000;
 // keeps the loopback and the platform's local sockets: a game enumerates its
 // own interfaces and talks to its launcher over those, and holding them back
 // would break more than the network.
+bool IsPublicInetPeer(const sockaddr_storage& peer) {
     if (peer.ss_family == AF_INET) {
         const auto* v4 = reinterpret_cast<const sockaddr_in*>(&peer);
         // 127.0.0.0/8, read as bytes: the first octet is the one that decides.
@@ -1551,6 +1552,7 @@ std::int32_t GuestKernel::DispatchPrivate(std::uint32_t number, const std::uint3
         // so an archive kept offline has to fail the lookup here as well. If
         // the host answered, the guest would learn the device is online from
         // the one question it can ask.
+        if (!network_enabled_) {
             return -EHOSTUNREACH;
         }
         // The answer is packed as a count followed by one entry per address:
@@ -3048,16 +3050,22 @@ std::int32_t GuestKernel::Dispatch(std::uint32_t number, const std::uint32_t* ar
                 return 0;
             }
         }
+        if (!network_enabled_) {
             // The platform's resolver is a local socket, and its answers would
             // come from the host's network, not the guest's: an archive kept
             // offline has to fail resolution too. Every public peer answers
+            // ENETUNREACH, which is what an interface without a route says.
             const bool dns_proxy =
                 guest.sun_family == AF_UNIX &&
+                (std::strncmp(guest.sun_path, "/dev/socket/dnsproxyd",
                               sizeof(guest.sun_path)) == 0 ||
                  (guest.sun_path[0] == '\0' &&
+                  std::strncmp(guest.sun_path + 1, "dnsproxyd",
                               sizeof(guest.sun_path) - 1) == 0));
             sockaddr_storage peer{};
             std::memcpy(&peer, &guest, std::min<std::size_t>(length, sizeof(peer)));
+            if (dns_proxy || IsPublicInetPeer(peer)) {
+                return -ENETUNREACH;
             }
         }
         return ::connect(fd, reinterpret_cast<const sockaddr*>(&guest), length) == 0 ? 0 : -errno;
@@ -3254,6 +3262,8 @@ std::int32_t GuestKernel::Dispatch(std::uint32_t number, const std::uint32_t* ar
                 return -EFAULT;
             }
             std::memcpy(&peer, arena_.Ptr(address), peer_length);
+            if (!network_enabled_ && IsPublicInetPeer(peer)) {
+                return -ENETUNREACH;
             }
             const ssize_t result = ::sendto(fd, arena_.Ptr(buffer), length, flags,
                                             reinterpret_cast<const sockaddr*>(&peer), peer_length);
@@ -3313,6 +3323,8 @@ std::int32_t GuestKernel::Dispatch(std::uint32_t number, const std::uint32_t* ar
             }
             if (sending) {
                 std::memcpy(&address, arena_.Ptr(guest.name), address_length);
+                if (!network_enabled_ && IsPublicInetPeer(address)) {
+                    return -ENETUNREACH;
                 }
             }
         }

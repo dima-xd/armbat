@@ -847,3 +847,12 @@ Java_dev_armbat_GuestNatives_setProcessName(JNIEnv* env, jclass /*self*/, jstrin
     return written ? JNI_TRUE : JNI_FALSE;
 }
 
+// The archive's own network switch. The guest's sockets are answered by this
+// process, so one application can be kept offline without touching the device:
+// the platform's resolver and every public peer fail as if the interface had no
+// route, while loopback keeps working.
+extern "C" JNIEXPORT void JNICALL
+Java_dev_armbat_GuestNatives_network(JNIEnv* /*env*/, jclass /*self*/, jboolean enabled) {
+    armbat::SetGuestNetworkEnabled(enabled == JNI_TRUE);
+}
+

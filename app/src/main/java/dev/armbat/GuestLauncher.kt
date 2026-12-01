@@ -1227,6 +1227,10 @@ class GuestLauncher(private val host: Activity) {
      * platform would have started it on (see loadArchive below).
      */
     private fun start(prepared: Prepared) {
+        // The archive's own network switch. The guest's sockets are answered by
+        // the container, so the choice has to be in place before the kernel is
+        // built, not when the first request arrives.
+        GuestNatives.network(GuestNetwork.bind(host, prepared.packageName))
         // Guest code reads /proc/self/cmdline to learn which of its own
         // processes it runs in. A component the archive declares in another
         // process is hosted here, in the container's single one, so that file

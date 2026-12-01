@@ -805,6 +805,11 @@ fun PackageSettingsScreen(app: ApkInfo, onSilence: () -> Unit) {
     }
     var resolutionOpen by remember(app.packageName) { mutableStateOf(false) }
     var refreshRateOpen by remember(app.packageName) { mutableStateOf(false) }
+    // The package's own network switch, read the same way.
+    var networkEnabled by remember(app.packageName) {
+        mutableStateOf(GuestNetwork.enabled(context, app.packageName))
+    }
+    var networkOpen by remember(app.packageName) { mutableStateOf(false) }
     val globalResolution = GuestScreen.resolution(context, null)
     val globalRefreshRate = GuestScreen.refreshRate(context, null)
 
@@ -851,6 +856,17 @@ fun PackageSettingsScreen(app: ApkInfo, onSilence: () -> Unit) {
                     onClick = onSilence,
                 )
                 HoloDivider()
+                // The container answers the guest's own sockets, so one archive
+                // can be held offline while the device stays connected. A first
+                // run that needs its own downloader is the case this exists for.
+                SettingsRow(
+                    title = stringResource(R.string.network),
+                    summary = stringResource(
+                        if (networkEnabled) R.string.network_on else R.string.network_off,
+                    ),
+                    onClick = { networkOpen = true },
+                )
+                HoloDivider()
             }
         }
 
@@ -875,6 +891,23 @@ fun PackageSettingsScreen(app: ApkInfo, onSilence: () -> Unit) {
                     GuestScreen.setRefreshRate(context, app.packageName, it)
                 },
                 onDismiss = { refreshRateOpen = false },
+            )
+        }
+
+        if (networkOpen) {
+            ChoiceDialog(
+                title = stringResource(R.string.network),
+                options = listOf(
+                    true to stringResource(R.string.network_on),
+                    false to stringResource(R.string.network_off),
+                ),
+                selected = networkEnabled,
+                onPick = {
+                    networkOpen = false
+                    networkEnabled = it
+                    GuestNetwork.setEnabled(context, app.packageName, it)
+                },
+                onDismiss = { networkOpen = false },
             )
         }
     }

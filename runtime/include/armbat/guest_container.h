@@ -21,6 +21,10 @@ class JniBridge;
 // The shell keeps one instance for the life of the process; the headless tool
 // creates one per run. Nothing here is global, so both are honest users of the
 // same class.
+// The archive's own network switch. Set before Start(); the kernel reads it
+// when it is built and answers the guest's sockets accordingly.
+void SetGuestNetworkEnabled(bool enabled);
+
 class GuestContainer {
 public:
     GuestContainer();
