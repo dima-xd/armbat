@@ -90,7 +90,23 @@ Function Gl(const char* name) {
 // context, so the driver state those calls touch is the state its draw uses.
 void* Gl1Symbol(const char* name) {
     static void* library = dlopen("libGLESv1_CM.so", RTLD_NOW | RTLD_LOCAL);
-    return library != nullptr ? ::dlsym(library, name) : nullptr;
+    if (library != nullptr) {
+        if (void* symbol = ::dlsym(library, name)) {
+            return symbol;
+        }
+    }
+    // Same reasoning as above: an ES1 entry point the host library does not
+    // export silently turns the call into a no-op, and the guest state that call
+    // would have set never appears.
+    static std::mutex reported_mutex;
+    static std::set<std::string> reported;
+    {
+        const std::lock_guard lock(reported_mutex);
+        if (reported.insert(name).second) {
+            ARMBAT_LOG_WARN("Armbat", "gles: ES1 entry point %s is not on this driver", name);
+        }
+    }
+    return nullptr;
 }
 
 template <typename Function>
@@ -242,6 +258,20 @@ const Element* ArrayArg(HleCall& call, std::uint32_t address, const char* name) 
     return static_cast<const Element*>(range.bytes);
 }
 
+// A query out-parameter. The driver writes as many elements as the pname
+// decides, so the caller maps the widest answer that pname can produce and the
+// range check has to cover exactly that; a shorter mapping lets the driver write
+// past the guest buffer that was checked.
+template <typename Element>
+Element* QueryArg(HleCall& call, std::uint32_t address, std::size_t count, const char* name) {
+    const std::size_t length = count * sizeof(Element);
+    Element* out = reinterpret_cast<Element*>(call.Mapped(address, length));
+    if (out == nullptr) {
+        RejectBuffer(name, address, length);
+    }
+    return out;
+}
+
 // Bytes per pixel of a client texture / readback buffer, or 0 for a format the
 // helper does not know. A zero makes the caller skip the range check, so the
 // table has to cover the ES 3.0 formats as well as the ES 2.0 ones.
@@ -388,6 +418,25 @@ std::size_t ValueCount(unsigned pname) {
             return 3;
         default:
             return 1;
+    }
+}
+
+// glGetFixedv answers a matrix as 16 elements and every colour, position, plane
+// and env parameter as at most 4. A shorter mapping would let the driver write
+// past the guest buffer that was checked.
+std::size_t FixedQueryCount(unsigned pname) {
+    switch (pname) {
+        case 0x0ba6:  // GL_MODELVIEW_MATRIX
+        case 0x0ba7:  // GL_PROJECTION_MATRIX
+        case 0x0ba8:  // GL_TEXTURE_MATRIX
+        case 0x8840:  // GL_PALETTE_MATRIX_OES
+            return 16;
+        case 0x0b11:  // GL_DEPTH_RANGE
+        case 0x846d:  // GL_ALIASED_POINT_SIZE_RANGE
+        case 0x846e:  // GL_ALIASED_LINE_WIDTH_RANGE
+            return 2;
+        default:
+            return 4;
     }
 }
 
@@ -1311,6 +1360,15 @@ void RegisterGlesFunctions(HleRegistry& registry) {
             function(FloatArg(call, 0), FloatArg(call, 1), FloatArg(call, 2), FloatArg(call, 3));
         }
     });
+    // ES1 fixed-point twin of glClearColor. Untranslated it leaves the clear
+    // colour at the context default, which is black.
+    registry.Add("glClearColorx", [](HleCall& call) {
+        static const auto function = Gl1<void (*)(int, int, int, int)>("glClearColorx");
+        if (function != nullptr) {
+            function(static_cast<int>(call.Arg(0)), static_cast<int>(call.Arg(1)),
+                     static_cast<int>(call.Arg(2)), static_cast<int>(call.Arg(3)));
+        }
+    });
     registry.Add("glClearDepthf", [](HleCall& call) {
         static const auto function = Gl<void (*)(float)>("glClearDepthf");
         if (function != nullptr) function(FloatArg(call, 0));
@@ -1390,13 +1448,27 @@ void RegisterGlesFunctions(HleRegistry& registry) {
         static const auto function = Gl<void (*)(unsigned int)>("glFrontFace");
         if (function != nullptr) function(call.Arg(0));
     });
+    registry.Add("glLogicOp", [](HleCall& call) {
+        static const auto function = Gl1<void (*)(unsigned int)>("glLogicOp");
+        if (function != nullptr) function(call.Arg(0));
+    });
     registry.Add("glLineWidth", [](HleCall& call) {
         static const auto function = Gl<void (*)(float)>("glLineWidth");
         if (function != nullptr) function(FloatArg(call, 0));
     });
+    registry.Add("glLineWidthx", [](HleCall& call) {
+        static const auto function = Gl1<void (*)(int)>("glLineWidthx");
+        if (function != nullptr) function(static_cast<int>(call.Arg(0)));
+    });
     registry.Add("glPolygonOffset", [](HleCall& call) {
         static const auto function = Gl<void (*)(float, float)>("glPolygonOffset");
         if (function != nullptr) function(FloatArg(call, 0), FloatArg(call, 1));
+    });
+    registry.Add("glPolygonOffsetx", [](HleCall& call) {
+        static const auto function = Gl1<void (*)(int, int)>("glPolygonOffsetx");
+        if (function != nullptr) {
+            function(static_cast<int>(call.Arg(0)), static_cast<int>(call.Arg(1)));
+        }
     });
     registry.Add("glHint", [](HleCall& call) {
         static const auto function = Gl<void (*)(unsigned int, unsigned int)>("glHint");
@@ -1463,6 +1535,12 @@ void RegisterGlesFunctions(HleRegistry& registry) {
         static const auto function = Gl<void (*)(float, unsigned char)>("glSampleCoverage");
         if (function != nullptr) {
             function(FloatArg(call, 0), static_cast<unsigned char>(call.Arg(1)));
+        }
+    });
+    registry.Add("glSampleCoveragex", [](HleCall& call) {
+        static const auto function = Gl1<void (*)(int, unsigned char)>("glSampleCoveragex");
+        if (function != nullptr) {
+            function(static_cast<int>(call.Arg(0)), static_cast<unsigned char>(call.Arg(1)));
         }
     });
     registry.Add("glStencilFunc", [](HleCall& call) {
@@ -3332,6 +3410,14 @@ void RegisterGlesFunctions(HleRegistry& registry) {
             function(call.Arg(0), call.Arg(1), values);
         }
     });
+    registry.Add("glTexEnviv", [](HleCall& call) {
+        static const auto function =
+            Gl1<void (*)(unsigned int, unsigned int, const int*)>("glTexEnviv");
+        const int* values = ArrayArg<int, 4>(call, call.Arg(2), "glTexEnviv");
+        if (function != nullptr && values != nullptr) {
+            function(call.Arg(0), call.Arg(1), values);
+        }
+    });
     registry.Add("glTexGeni", [](HleCall& call) {
         static const auto function =
             Gl1<void (*)(unsigned int, unsigned int, int)>("glTexGeni");
@@ -3375,10 +3461,32 @@ void RegisterGlesFunctions(HleRegistry& registry) {
             function(call.Arg(0));
         }
     });
+    registry.Add("glMultiTexCoord4f", [](HleCall& call) {
+        static const auto function =
+            Gl1<void (*)(unsigned int, float, float, float, float)>("glMultiTexCoord4f");
+        if (function != nullptr) {
+            function(call.Arg(0), FloatArg(call, 1), FloatArg(call, 2), FloatArg(call, 3),
+                     FloatArg(call, 4));
+        }
+    });
+    registry.Add("glMultiTexCoord4x", [](HleCall& call) {
+        static const auto function =
+            Gl1<void (*)(unsigned int, int, int, int, int)>("glMultiTexCoord4x");
+        if (function != nullptr) {
+            function(call.Arg(0), static_cast<int>(call.Arg(1)), static_cast<int>(call.Arg(2)),
+                     static_cast<int>(call.Arg(3)), static_cast<int>(call.Arg(4)));
+        }
+    });
     registry.Add("glPointSize", [](HleCall& call) {
         static const auto function = Gl1<void (*)(float)>("glPointSize");
         if (function != nullptr) {
             function(FloatArg(call, 0));
+        }
+    });
+    registry.Add("glPointSizex", [](HleCall& call) {
+        static const auto function = Gl1<void (*)(int)>("glPointSizex");
+        if (function != nullptr) {
+            function(static_cast<int>(call.Arg(0)));
         }
     });
     registry.Add("glPointParameterf", [](HleCall& call) {
@@ -3391,6 +3499,20 @@ void RegisterGlesFunctions(HleRegistry& registry) {
         static const auto function =
             Gl1<void (*)(unsigned int, const float*)>("glPointParameterfv");
         const float* values = ArrayArg<float, 4>(call, call.Arg(1), "glPointParameterfv");
+        if (function != nullptr && values != nullptr) {
+            function(call.Arg(0), values);
+        }
+    });
+    registry.Add("glPointParameterx", [](HleCall& call) {
+        static const auto function = Gl1<void (*)(unsigned int, int)>("glPointParameterx");
+        if (function != nullptr) {
+            function(call.Arg(0), static_cast<int>(call.Arg(1)));
+        }
+    });
+    registry.Add("glPointParameterxv", [](HleCall& call) {
+        static const auto function =
+            Gl1<void (*)(unsigned int, const int*)>("glPointParameterxv");
+        const int* values = ArrayArg<int, 4>(call, call.Arg(1), "glPointParameterxv");
         if (function != nullptr && values != nullptr) {
             function(call.Arg(0), values);
         }
@@ -4123,6 +4245,36 @@ void RegisterGlesFunctions(HleRegistry& registry) {
         }
         function(call.Arg(0), call.Arg(1), static_cast<const int*>(values.bytes));
     });
+    // The fixed-point twin of glTexParameterf. It is not a formatting variant:
+    // the driver keeps the filter and wrap modes as real texture state, and a
+    // dropped call leaves GL_NEAREST_MIPMAP_LINEAR behind. A title that uploads
+    // only level 0 then owns a complete-less texture and samples black.
+    registry.Add("glTexParameterx", [](HleCall& call) {
+        static const auto function =
+            Gl1<void (*)(unsigned int, unsigned int, int)>("glTexParameterx");
+        if (function != nullptr) {
+            function(call.Arg(0), call.Arg(1), static_cast<int>(call.Arg(2)));
+        }
+    });
+    registry.Add("glTexParameterxv", [](HleCall& call) {
+        static const auto function =
+            Gl1<void (*)(unsigned int, unsigned int, const int*)>("glTexParameterxv");
+        const int* values = ArrayArg<int, 4>(call, call.Arg(2), "glTexParameterxv");
+        if (function != nullptr && values != nullptr) {
+            function(call.Arg(0), call.Arg(1), values);
+        }
+    });
+    registry.Add("glGetTexParameterxv", [](HleCall& call) {
+        static const auto function =
+            Gl1<void (*)(unsigned int, unsigned int, int*)>("glGetTexParameterxv");
+        if (function == nullptr) {
+            return;
+        }
+        int* out = QueryArg<int>(call, call.Arg(2), 4, "glGetTexParameterxv");
+        if (out != nullptr) {
+            function(call.Arg(0), call.Arg(1), out);
+        }
+    });
     registry.Add("glGetTexParameterfv", [](HleCall& call) {
         static const auto function =
             Gl<void (*)(unsigned int, unsigned int, float*)>("glGetTexParameterfv");
@@ -4148,6 +4300,130 @@ void RegisterGlesFunctions(HleRegistry& registry) {
             return;
         }
         function(call.Arg(0), call.Arg(1), out);
+    });
+
+    // ---- GLES 1.x queries ---------------------------------------------------
+    //
+    // The ES1 getters and their fixed-point twins are the readback side of the
+    // fixed-function state above. A title that seeds its own render state from
+    // a query and receives nothing puts the defaults back on every frame.
+    registry.Add("glGetFixedv", [](HleCall& call) {
+        static const auto function = Gl1<void (*)(unsigned int, int*)>("glGetFixedv");
+        if (function == nullptr) {
+            return;
+        }
+        int* out = QueryArg<int>(call, call.Arg(1), FixedQueryCount(call.Arg(0)), "glGetFixedv");
+        if (out != nullptr) {
+            function(call.Arg(0), out);
+        }
+    });
+    // Client array pointers are guest addresses that the container translates on
+    // the way in, so the value the guest could read back is a host pointer it must
+    // never see. Answering null is the only answer that cannot be dereferenced
+    // into host memory.
+    registry.Add("glGetPointerv", [](HleCall& call) {
+        int* out = QueryArg<int>(call, call.Arg(1), 1, "glGetPointerv");
+        if (out != nullptr) {
+            *out = 0;
+        }
+    });
+    registry.Add("glGetClipPlanef", [](HleCall& call) {
+        static const auto function =
+            Gl1<void (*)(unsigned int, float*)>("glGetClipPlanef");
+        if (function == nullptr) {
+            return;
+        }
+        float* out = QueryArg<float>(call, call.Arg(1), 4, "glGetClipPlanef");
+        if (out != nullptr) {
+            function(call.Arg(0), out);
+        }
+    });
+    registry.Add("glGetClipPlanex", [](HleCall& call) {
+        static const auto function = Gl1<void (*)(unsigned int, int*)>("glGetClipPlanex");
+        if (function == nullptr) {
+            return;
+        }
+        int* out = QueryArg<int>(call, call.Arg(1), 4, "glGetClipPlanex");
+        if (out != nullptr) {
+            function(call.Arg(0), out);
+        }
+    });
+    registry.Add("glGetLightfv", [](HleCall& call) {
+        static const auto function =
+            Gl1<void (*)(unsigned int, unsigned int, float*)>("glGetLightfv");
+        if (function == nullptr) {
+            return;
+        }
+        float* out = QueryArg<float>(call, call.Arg(2), 4, "glGetLightfv");
+        if (out != nullptr) {
+            function(call.Arg(0), call.Arg(1), out);
+        }
+    });
+    registry.Add("glGetLightxv", [](HleCall& call) {
+        static const auto function =
+            Gl1<void (*)(unsigned int, unsigned int, int*)>("glGetLightxv");
+        if (function == nullptr) {
+            return;
+        }
+        int* out = QueryArg<int>(call, call.Arg(2), 4, "glGetLightxv");
+        if (out != nullptr) {
+            function(call.Arg(0), call.Arg(1), out);
+        }
+    });
+    registry.Add("glGetMaterialfv", [](HleCall& call) {
+        static const auto function =
+            Gl1<void (*)(unsigned int, unsigned int, float*)>("glGetMaterialfv");
+        if (function == nullptr) {
+            return;
+        }
+        float* out = QueryArg<float>(call, call.Arg(2), 4, "glGetMaterialfv");
+        if (out != nullptr) {
+            function(call.Arg(0), call.Arg(1), out);
+        }
+    });
+    registry.Add("glGetMaterialxv", [](HleCall& call) {
+        static const auto function =
+            Gl1<void (*)(unsigned int, unsigned int, int*)>("glGetMaterialxv");
+        if (function == nullptr) {
+            return;
+        }
+        int* out = QueryArg<int>(call, call.Arg(2), 4, "glGetMaterialxv");
+        if (out != nullptr) {
+            function(call.Arg(0), call.Arg(1), out);
+        }
+    });
+    registry.Add("glGetTexEnvfv", [](HleCall& call) {
+        static const auto function =
+            Gl1<void (*)(unsigned int, unsigned int, float*)>("glGetTexEnvfv");
+        if (function == nullptr) {
+            return;
+        }
+        float* out = QueryArg<float>(call, call.Arg(2), 4, "glGetTexEnvfv");
+        if (out != nullptr) {
+            function(call.Arg(0), call.Arg(1), out);
+        }
+    });
+    registry.Add("glGetTexEnviv", [](HleCall& call) {
+        static const auto function =
+            Gl1<void (*)(unsigned int, unsigned int, int*)>("glGetTexEnviv");
+        if (function == nullptr) {
+            return;
+        }
+        int* out = QueryArg<int>(call, call.Arg(2), 4, "glGetTexEnviv");
+        if (out != nullptr) {
+            function(call.Arg(0), call.Arg(1), out);
+        }
+    });
+    registry.Add("glGetTexEnvxv", [](HleCall& call) {
+        static const auto function =
+            Gl1<void (*)(unsigned int, unsigned int, int*)>("glGetTexEnvxv");
+        if (function == nullptr) {
+            return;
+        }
+        int* out = QueryArg<int>(call, call.Arg(2), 4, "glGetTexEnvxv");
+        if (out != nullptr) {
+            function(call.Arg(0), call.Arg(1), out);
+        }
     });
     registry.Add("glGenerateMipmap", [](HleCall& call) {
         static const auto function = Gl<void (*)(unsigned int)>("glGenerateMipmap");
