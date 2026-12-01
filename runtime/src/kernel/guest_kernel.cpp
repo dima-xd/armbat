@@ -291,7 +291,10 @@ enum SyscallNumber : std::uint32_t {
     kSysTimerfdCreate = 350,
     kSysTimerfdSettime = 351,
     kSysTimerfdGettime = 352,
-    kSysPselect6 = 400,
+    // 335/336 are the ARM numbers for pselect6/ppoll; bionic's select() and
+    // poll() wrappers land on exactly these two. Naming pselect6 400 left
+    // every guest select() answering ENOSYS.
+    kSysPselect6 = 335,
 };
 
 // The watchdog prints the host call a thread is stopped in. Syscalls used to be
