@@ -76,7 +76,7 @@ import java.util.zip.ZipFile
 object GuestDex {
 
     /** Bump when the rewrite rules or the cache layout change. */
-    private const val CACHE_VERSION = 11
+    private const val CACHE_VERSION = 12
 
     private const val CACHE_MARKER = ".ok"
     private const val DEX_CLASS_LOADER_CLASS = "Ldalvik/system/DexClassLoader;"
@@ -781,9 +781,6 @@ object GuestDex {
         // inside the folder is matched first and left alone, or it would end up
         // nested inside itself.
         val external = GuestStorage.root().absolutePath
-        // The volume root a guest composes its paths from, i.e. the parent of
-        // the container folder.
-        val sharedRoot = GuestStorage.root().parentFile?.absolutePath ?: external
         return listOf(
             // A guest that asks the kernel what its CPU can do from Java reads
             // this process's /proc/cpuinfo, which describes the phone's AArch64
@@ -803,12 +800,12 @@ object GuestDex {
             "/mnt/sdcard/Android/obb/$packageName" to obb,
             "/sdcard/Android/obb/$packageName" to obb,
             // The Play expansion downloader builds the path at runtime as
-            // <volume root> + this fragment + package, so the full-path rules
-            // never see it: only the fragment is a constant. The fragment has to
-            // name the container folder relative to the volume root, or the
-            // composed path points at the real Android/obb tree, which an
-            // application cannot read without the owner package installed.
-            "/Android/obb" to external.removePrefix(sharedRoot) + "/android/obb",
+            // <external root> + this fragment + package, so the full-path rules
+            // never see it: only the fragment is a constant. The root handed to
+            // the guest is already the container's folder (GuestEnvironment), so
+            // the fragment must stay relative to it; naming the folder again
+            // nests the tree inside itself and the archive never finds its obb.
+            "/Android/obb" to "/android/obb",
             "/storage/emulated/0" to external,
             "/storage/self/primary" to external,
             "/storage/sdcard0" to external,
