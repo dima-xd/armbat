@@ -5,12 +5,14 @@
 #include <cerrno>
 #include <chrono>
 #include <climits>
+#include <condition_variable>
 #include <csignal>
 #include <cstddef>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <ctime>
+#include <memory>
 #include <mutex>
 #include <string_view>
 #include <vector>
@@ -27,6 +29,7 @@
 #include <netinet/in.h>
 #include <poll.h>
 #include <sched.h>
+#include <spawn.h>
 #include <sys/epoll.h>
 #include <sys/eventfd.h>
 #include <sys/ioctl.h>
@@ -43,6 +46,8 @@
 #include <sys/time.h>
 #include <sys/timerfd.h>
 #include <sys/uio.h>
+#include <sys/wait.h>
+#include <unistd.h>
 #include <sys/un.h>
 #include <sys/utsname.h>
 #include <unistd.h>
@@ -116,6 +121,10 @@ constexpr std::uint32_t kArmbatProperty = kArmNrBase + 0x102;
 // ARM uses the asm-generic syscall table, so these numbers are stable.
 enum SyscallNumber : std::uint32_t {
     kSysExit = 1,
+    // The only exec a 32-bit game does is the one inside system()/popen(): it
+    // shells out and reads the result. The child runs as a host process, which
+    // the platform's own policy allows for our domain.
+    kSysExecve = 11,
     // A game that downloads maps or mods into its own folder sets the working
     // directory there and then names files relative to it.
     kSysChdir = 12,
@@ -142,6 +151,10 @@ enum SyscallNumber : std::uint32_t {
     kSysGetppid = 64,
     kSysSigaction = 67,
     kSysSetrlimit = 75,
+    // vfork is what bionic's system() uses: the child shares this address space
+    // and the parent waits for it, which is exactly what a cloned machine over
+    // the same arena gives. fork()'s copy of 4 GiB is not something to attempt.
+    kSysVfork = 190,
     // ARM kept the 32-bit `ugetrlimit` and bionic calls it directly, so a
     // guest that asks for a limit through `getrlimit` never reaches prlimit64.
     kSysUgetrlimit = 191,
@@ -152,6 +165,7 @@ enum SyscallNumber : std::uint32_t {
     kSysStat = 106,
     kSysLstat = 107,
     kSysFstat = 108,
+    kSysWait4 = 114,
     kSysUname = 122,
     kSysMprotect = 125,
     kSysSigprocmask = 126,
@@ -744,9 +758,74 @@ thread_local A32Machine* t_calling_machine = nullptr;
 // hang. bionic's _exit has no code after it that is meant to run.
 thread_local bool t_halt_requested = false;
 
+// A vfork() the child has not finished yet. The child shares the parent's
+// address space and the parent is parked inside the syscall until the child
+// execs or exits, so the parent needs somewhere the child can leave the status:
+// one of these, handed to the child through CloneStart::token.
+struct VforkState {
+    std::mutex mutex;
+    std::condition_variable cv;
+    bool finished = false;
+    std::int32_t status = 0;
+};
+
+// Set on the child's own host thread by AttachCloneToken.
+thread_local bool t_vfork_child = false;
+thread_local std::shared_ptr<VforkState> t_vfork_state;
+
+// The parent's last finished child, waiting for wait4. vfork already waited for
+// the child to exec, so by the time system() calls waitpid the status is known.
+thread_local std::uint32_t t_vfork_pid = 0;
+thread_local std::int32_t t_vfork_status = 0;
+
 A32Machine& CallingMachine(A32Machine& fallback) {
     return t_calling_machine != nullptr ? *t_calling_machine : fallback;
 }
+
+// Runs a host program on behalf of a vfork child. posix_spawn rather than
+// fork+exec: this process has thirty guest threads parked in syscalls most of
+// the time, and fork() would copy the page tables of a 4 GiB arena first.
+//
+// The child inherits our descriptors, so whatever the program writes to stdout
+// lands where a shell redirection or a pipe put it. The return value is a Linux
+// wait status, the same encoding the guest's own wait4 hands back.
+std::int32_t RunHostProgram(const std::string& path, const std::vector<std::string>& argv,
+                            const std::vector<std::string>& envp) {
+    std::vector<char*> args;
+    args.reserve(argv.size() + 1);
+    for (const std::string& item : argv) {
+        args.push_back(const_cast<char*>(item.c_str()));
+    }
+    args.push_back(nullptr);
+    std::vector<char*> environment;
+    for (const std::string& item : envp) {
+        environment.push_back(const_cast<char*>(item.c_str()));
+    }
+    environment.push_back(nullptr);
+    posix_spawn_file_actions_t actions;
+    if (posix_spawn_file_actions_init(&actions) != 0) {
+        return 127 << 8;
+    }
+    pid_t pid = 0;
+    const int error = posix_spawn(&pid, path.c_str(), &actions, nullptr, args.data(),
+                                  environment.size() > 1 ? environment.data() : nullptr);
+    posix_spawn_file_actions_destroy(&actions);
+    if (error != 0) {
+        // One line: an exec the platform refuses (SELinux, a missing binary) is
+        // otherwise invisible, and the guest only sees a command that "failed".
+        ARMBAT_LOG_ERROR("Armbat", "exec: %s: %s", path.c_str(), std::strerror(error));
+        return 127 << 8;
+    }
+    int status = 0;
+    while (::waitpid(pid, &status, 0) < 0) {
+        if (errno != EINTR) {
+            return 127 << 8;
+        }
+    }
+    return status;
+}
+
+std::atomic_bool g_vfork_logged{false};
 
 // Threads parked in futex right now. A wait that outlives a few seconds is
 // either a deadlock or a wakeup the container lost, and the table says who else
@@ -4358,8 +4437,128 @@ std::int32_t GuestKernel::Dispatch(std::uint32_t number, const std::uint32_t* ar
         return static_cast<std::int32_t>(tid);
     }
 
+    case kSysVfork: {
+        // vfork shares the address space and the stack with the child and parks
+        // the parent until the child execs or exits, so the child is a cloned
+        // machine over the same arena: nothing has to be copied and the parent's
+        // registers are already the child's registers.
+        if (!thread_spawner_) {
+            return -ENOSYS;
+        }
+        A32Machine& caller = CallingMachine(machine_);
+        auto state = std::make_shared<VforkState>();
+        CloneStart start;
+        for (std::size_t index = 0; index < start.regs.size(); ++index) {
+            start.regs[index] = caller.Reg(index);
+        }
+        start.entry = caller.Reg(15);
+        start.sp = caller.Reg(13);
+        start.tls = caller.TlsBase();
+        start.thumb = caller.Thumb();
+        start.regs[0] = 0;
+        start.token = state;
+        const std::uint32_t tid = thread_spawner_(start);
+        if (tid == 0) {
+            return -EAGAIN;
+        }
+        {
+            std::unique_lock lock(state->mutex);
+            state->cv.wait(lock, [&state] { return state->finished; });
+        }
+        t_vfork_pid = tid;
+        t_vfork_status = state->status;
+        if (!g_vfork_logged.exchange(true)) {
+            ARMBAT_LOG_INFO("Armbat", "vfork: tid=%u status=0x%08x", tid,
+                                static_cast<unsigned>(state->status));
+        }
+        return static_cast<std::int32_t>(tid);
+    }
+
+    case kSysExecve: {
+        if (!t_vfork_child || t_vfork_state == nullptr) {
+            // exec() replaces the process image, and the container has exactly
+            // one image per guest. Only the system()/popen() child asks, and it
+            // always arrives through vfork.
+            last_unimplemented_ = number;
+            return -ENOSYS;
+        }
+        std::string path;
+        if (!ReadString(args[0], path)) {
+            return -EFAULT;
+        }
+        // The child's argv/envp are guest arrays of guest strings; the program
+        // they run is a device binary, so both have to exist as host strings.
+        const auto read_array = [this](std::uint32_t address, std::vector<std::string>& out) {
+            out.clear();
+            for (std::uint32_t index = 0; index < 256; ++index) {
+                const std::uint32_t slot_address = address + index * 4;
+                if (address == 0 || !arena_.IsMapped(slot_address, 4)) {
+                    break;
+                }
+                std::uint32_t slot = 0;
+                std::memcpy(&slot, arena_.Ptr(slot_address), sizeof(slot));
+                if (slot == 0) {
+                    break;
+                }
+                std::string item;
+                if (!ReadString(slot, item)) {
+                    break;
+                }
+                out.push_back(std::move(item));
+            }
+        };
+        std::vector<std::string> argv;
+        std::vector<std::string> envp;
+        read_array(args[1], argv);
+        read_array(args[2], envp);
+        if (argv.empty()) {
+            argv.push_back(path);
+        }
+        const std::int32_t status = RunHostProgram(ResolveGuestPath(path), argv, envp);
+        {
+            const std::lock_guard lock(t_vfork_state->mutex);
+            t_vfork_state->status = status;
+            t_vfork_state->finished = true;
+        }
+        t_vfork_state->cv.notify_all();
+        // In a real vfork the child would not exist any more: exec replaced it
+        // with the program that just ran. Stop this machine where it stands.
+        t_halt_requested = true;
+        return 0;
+    }
+
+    case kSysWait4: {
+        // The child is already done: vfork waited for it to exec, and exec ran
+        // the program to completion on the host. Hand the recorded status over
+        // once, the way a real wait4 reaps a child once.
+        const std::uint32_t pid = args[0];
+        if (t_vfork_pid == 0 || (pid != t_vfork_pid && pid != 0xFFFFFFFFu)) {
+            return -ECHILD;
+        }
+        const std::uint32_t child = t_vfork_pid;
+        const std::int32_t status = t_vfork_status;
+        t_vfork_pid = 0;
+        if (args[1] != 0 && arena_.IsMapped(args[1], sizeof(status))) {
+            std::memcpy(arena_.Ptr(args[1]), &status, sizeof(status));
+        }
+        return static_cast<std::int32_t>(child);
+    }
+
     case kSysExit:
     case kSysExitGroup: {
+        if (t_vfork_child && t_vfork_state != nullptr) {
+            // bionic's system() child only falls out of execve when the shell
+            // could not be started, and then calls _exit(127). That ends the
+            // child, not the process the parked parent is still running.
+            {
+                const std::lock_guard lock(t_vfork_state->mutex);
+                t_vfork_state->status = static_cast<std::int32_t>(args[0] & 0xFFu) << 8;
+                t_vfork_state->finished = true;
+            }
+            t_vfork_state->cv.notify_all();
+            t_halt_requested = true;
+            return 0;
+        }
         // The last thing a guest does is the only record of why it stopped, and
         // the frames above the exit call name the code that decided to.
         A32Machine& caller = CallingMachine(machine_);
@@ -4406,6 +4605,13 @@ thread_local std::uint32_t t_thread_clear_tid = 0;
 
 void GuestKernel::PrepareThread(std::uint32_t clear_tid) {
     t_thread_clear_tid = clear_tid;
+}
+
+void GuestKernel::AttachCloneToken(std::shared_ptr<void> token) {
+    // A plain clone() carries no token; a vfork child carries the state its
+    // parked parent is waiting on.
+    t_vfork_child = token != nullptr;
+    t_vfork_state = std::static_pointer_cast<VforkState>(token);
 }
 
 void GuestKernel::FinishThread() {

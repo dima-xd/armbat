@@ -397,6 +397,7 @@ struct GuestContainer::Impl {
                 const std::uint32_t self = static_cast<std::uint32_t>(::gettid());
                 tid_ready->set_value(self);
                 kernel->PrepareThread(start.clear_tid);
+                kernel->AttachCloneToken(start.token);
                 ARMBAT_LOG_INFO("Armbat",
                                     "clone: tid=%u entry=0x%08x sp=0x%08x tls=0x%08x thumb=%d",
                                     self, start.entry, start.sp, start.tls, start.thumb ? 1 : 0);

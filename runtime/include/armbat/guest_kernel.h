@@ -69,12 +69,20 @@ public:
         std::uint32_t tls = 0;
         std::uint32_t clear_tid = 0;
         bool thumb = false;
+        // State the kernel attached to this clone (see AttachCloneToken). It
+        // travels with the start because the child runs on a host thread of its
+        // own and cannot see the parent's thread_locals.
+        std::shared_ptr<void> token;
     };
 
     // Starts the host thread for a clone(). Returns the child's tid, or 0 when
     // the thread cannot be created.
     using ThreadSpawner = std::function<std::uint32_t(const CloneStart&)>;
     void SetThreadSpawner(ThreadSpawner spawner) { thread_spawner_ = std::move(spawner); }
+
+    // Hands the token of a clone to the child, on the child's own host thread.
+    // vfork needs it: the child has to know which parent is parked on it.
+    void AttachCloneToken(std::shared_ptr<void> token);
 
     // Called on a cloned thread's own host thread, before and after the guest
     // code runs. FinishThread performs CLONE_CHILD_CLEARTID: it clears the word
