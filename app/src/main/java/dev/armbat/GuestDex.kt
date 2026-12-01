@@ -1,6 +1,7 @@
 package dev.armbat
 
 import android.content.Context
+import android.os.Process
 import android.os.SystemClock
 import com.android.tools.smali.dexlib2.DexFileFactory
 import com.android.tools.smali.dexlib2.Opcode
@@ -37,6 +38,7 @@ import com.android.tools.smali.dexlib2.rewriter.RewriterModule
 import com.android.tools.smali.dexlib2.rewriter.Rewriters
 import java.io.File
 import java.io.IOException
+import java.io.RandomAccessFile
 import java.security.MessageDigest
 import java.util.concurrent.ConcurrentHashMap
 import java.util.zip.ZipFile
@@ -134,6 +136,60 @@ object GuestDex {
     /** One lock per archive root, so a launch and import prewarm cannot race. */
     private val locks = ConcurrentHashMap<String, Any>()
 
+    /** The file whose lock serialises a cache root between processes. */
+    private const val LOCK_FILE = ".lock"
+
+    /**
+     * Runs [block] with the cache root to itself.
+     *
+     * The import prewarm runs in the container process while a launch runs in
+     * the guest process, so an in-process monitor is not enough: without the
+     * file lock both rewrite the same archive and the one that publishes first
+     * deletes the other's working directory.
+     */
+    private fun <T> locked(root: File, block: () -> T): T {
+        val monitor = locks.computeIfAbsent(root.absolutePath) { Any() }
+        return synchronized(monitor) {
+            root.mkdirs()
+            RandomAccessFile(File(root, LOCK_FILE), "rw").use { file ->
+                val held = file.channel.lock()
+                try {
+                    block()
+                } finally {
+                    held.release()
+                }
+            }
+        }
+    }
+
+    /**
+     * Deletes the builds nobody needs any more, and only those: a published key
+     * other than [keep] is stale, a temporary directory is stale once the
+     * process named in it is gone. A sibling that another process is building
+     * right now stays.
+     */
+    private fun sweep(root: File, keep: File) {
+        root.listFiles()?.forEach { sibling ->
+            if (sibling == keep || sibling.name == LOCK_FILE) {
+                return@forEach
+            }
+            val owner = temporaryOwner(sibling)
+            if (owner != null && owner != Process.myPid() && File("/proc/$owner").exists()) {
+                return@forEach
+            }
+            sibling.deleteRecursively()
+        }
+    }
+
+    /** The pid in a `.tmp-<pid>-<nanoTime>` name, if the name is one. */
+    private fun temporaryOwner(file: File): Int? {
+        val name = file.name
+        if (!name.startsWith(".tmp-")) {
+            return null
+        }
+        return name.removePrefix(".tmp-").substringBefore('-').toIntOrNull()
+    }
+
     private data class DexEntry(val name: String, val crc: Long, val size: Long)
 
     /**
@@ -163,8 +219,7 @@ object GuestDex {
         // native readers; Java readers get the same file (see rules).
         val cpuInfo = File(host.codeCacheDir, "cpuinfo").absolutePath
         val key = cacheKey(packageName, data, obb, cpuInfo, entries)
-        val lock = locks.computeIfAbsent(root.absolutePath) { Any() }
-        return synchronized(lock) {
+        return locked(root) {
             val directory = File(root, key)
             val names = entries.map { it.name }
             val started = SystemClock.elapsedRealtime()
@@ -407,39 +462,33 @@ object GuestDex {
         val hostApk = File(host.applicationInfo.sourceDir)
         val root = File(host.filesDir, "dex/$PLATFORM_ROOT")
         val key = digest("$CACHE_VERSION|${hostApk.length()}|${hostApk.lastModified()}").take(32)
-        val directory = File(root, key)
-        val target = File(directory, PLATFORM_DEX)
-        if (!target.isFile) {
-            val temporary = File(root, ".tmp-${System.nanoTime()}")
-            temporary.deleteRecursively()
-            if (!temporary.mkdirs() && !temporary.isDirectory) {
-                throw IOException(host.getString(R.string.error_dex_create, temporary.path))
-            }
-            try {
-                val staged = File(temporary, PLATFORM_DEX)
-                host.assets.open(PLATFORM_DEX).use { input ->
-                    staged.outputStream().use { output -> input.copyTo(output) }
-                }
-                staged.setReadOnly()
-                directory.deleteRecursively()
-                if (!temporary.renameTo(directory)) {
-                    throw IOException(host.getString(R.string.error_dex_publish, directory.path))
-                }
-            } catch (error: Throwable) {
+        locked(root) {
+            val directory = File(root, key)
+            val target = File(directory, PLATFORM_DEX)
+            if (!target.isFile) {
+                val temporary = File(root, ".tmp-${Process.myPid()}-${System.nanoTime()}")
                 temporary.deleteRecursively()
-                throw error
+                if (!temporary.mkdirs() && !temporary.isDirectory) {
+                    throw IOException(host.getString(R.string.error_dex_create, temporary.path))
+                }
+                try {
+                    val staged = File(temporary, PLATFORM_DEX)
+                    host.assets.open(PLATFORM_DEX).use { input ->
+                        staged.outputStream().use { output -> input.copyTo(output) }
+                    }
+                    staged.setReadOnly()
+                    publish(host, temporary, directory, listOf(PLATFORM_DEX))
+                    sweep(root, directory)
+                } catch (error: Throwable) {
+                    temporary.deleteRecursively()
+                    throw error
+                }
             }
-        }
-        // Only the build in use matters; the previous one is stale by definition.
-        root.listFiles()?.forEach { sibling ->
-            if (sibling != directory) {
-                sibling.deleteRecursively()
+            if (target.canWrite()) {
+                target.setReadOnly()
             }
+            target
         }
-        if (target.canWrite()) {
-            target.setReadOnly()
-        }
-        target
     }
 
     private fun isComplete(directory: File, names: List<String>): Boolean =
@@ -459,7 +508,8 @@ object GuestDex {
         entries: List<DexEntry>,
         onStage: ((LaunchStage) -> Unit)?,
     ) {
-        val temporary = File(root, ".tmp-${System.nanoTime()}")
+        val names = entries.map { it.name }
+        val temporary = File(root, ".tmp-${Process.myPid()}-${System.nanoTime()}")
         temporary.deleteRecursively()
         if (!temporary.mkdirs()) {
             throw IOException(host.getString(R.string.error_dex_create, temporary.path))
@@ -480,22 +530,32 @@ object GuestDex {
             // The marker is written last: a crash in the middle leaves a
             // directory that the next launch deletes instead of loading.
             File(temporary, CACHE_MARKER).writeText("")
-            directory.deleteRecursively()
-            if (!temporary.renameTo(directory)) {
-                directory.deleteRecursively()
-                if (!temporary.renameTo(directory)) {
-                    throw IOException(host.getString(R.string.error_dex_publish, directory.path))
-                }
-            }
-            root.listFiles()?.forEach { sibling ->
-                if (sibling != directory) {
-                    sibling.deleteRecursively()
-                }
-            }
+            publish(host, temporary, directory, names)
+            sweep(root, directory)
         } catch (error: Throwable) {
             temporary.deleteRecursively()
             throw error
         }
+    }
+
+    /**
+     * Moves a finished build into place, accepting a build another process has
+     * published for the same key in the meantime: it was made from the same
+     * archive and the same inputs, so it is the same cache.
+     */
+    private fun publish(host: Context, temporary: File, directory: File, names: List<String>) {
+        if (isComplete(directory, names)) {
+            temporary.deleteRecursively()
+            return
+        }
+        directory.deleteRecursively()
+        if (temporary.renameTo(directory) || isComplete(directory, names)) {
+            if (temporary.exists()) {
+                temporary.deleteRecursively()
+            }
+            return
+        }
+        throw IOException(host.getString(R.string.error_dex_publish, directory.path))
     }
 	
     /** Register operands carried by an instruction, including output registers. */
