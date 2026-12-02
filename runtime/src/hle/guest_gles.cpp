@@ -451,7 +451,21 @@ std::size_t FixedQueryCount(unsigned pname) {
         case 0x0ba6:  // GL_MODELVIEW_MATRIX
         case 0x0ba7:  // GL_PROJECTION_MATRIX
         case 0x0ba8:  // GL_TEXTURE_MATRIX
+        // Neither of the next four is specified for this entry point:
+        // OES_matrix_get names its three matrices for GetIntegerv, and
+        // GL_PRIMITIVE_BOUNDING_BOX belongs to ES 3.2, which cannot share a
+        // context with an ES1 call. A conformant driver answers INVALID_ENUM
+        // and writes nothing. They are named anyway because everywhere else a
+        // name missing from this table only asks for more room than the answer
+        // needs, which costs nothing, while these four answer with more than
+        // the default four and so asked for less: the one direction that lets
+        // the driver write past the range that was checked.
+        case 0x898d:  // GL_MODELVIEW_MATRIX_FLOAT_AS_INT_BITS_OES
+        case 0x898e:  // GL_PROJECTION_MATRIX_FLOAT_AS_INT_BITS_OES
+        case 0x898f:  // GL_TEXTURE_MATRIX_FLOAT_AS_INT_BITS_OES
             return 16;
+        case 0x92be:  // GL_PRIMITIVE_BOUNDING_BOX
+            return 8;
         // 0x0b70 is GL_DEPTH_RANGE. The table reached it through a 0x0b11
         // labelled GL_DEPTH_RANGE, which is really GL_POINT_SIZE, so the range
         // itself fell to the default and was asked for four.
