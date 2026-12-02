@@ -113,6 +113,30 @@ JNIEnv* HostEnv() {
     return env;
 }
 
+// The archive's own start threshold. A MODE_STREAM track becomes audible only
+// when the queued frames reach the start threshold, which defaults to the whole
+// buffer: a mixer that primes four periods of getMinBufferSize() is short of it
+// whenever the capacity is not a multiple of four frames, so the track never
+// starts, the server drops it on the underrun timeout, and the mixer is never
+// asked for another block. Lowering the threshold by the remainder keeps the
+// buffering the archive asked for and restores the position notifications that
+// refill it.
+//
+// Both the search for the track and the correction live in dev.armbat.GuestAudio:
+// finding a field by type is ordinary reflection there, while a hand-built JNI
+// walk of java.lang.reflect is slower and easy to get wrong. This file only hands
+// the object the guest just called, right after the call returned.
+jclass g_audio_helper = nullptr;
+jmethodID g_audio_adjust = nullptr;
+
+void ApplyAudioTrackFix(JNIEnv* env, jobject receiver) {
+    env->CallStaticVoidMethod(g_audio_helper, g_audio_adjust, receiver);
+    if (env->ExceptionCheck()) {
+        // The helper guards its own walk; a throwable here would otherwise travel
+        // back into the guest call that is already returning.
+        env->ExceptionClear();
+    }
+}
 std::string ArgString(HleCall& call, std::uint32_t address) {
     std::string text;
     call.ReadCString(address, text, 8192);
@@ -3544,6 +3568,12 @@ struct JniBridge::Impl {
         // unknown state, and JNI reads are not allowed with it pending anyway.
         if (!HostEnv()->ExceptionCheck()) {
             RefreshAliases();
+            // The only moment a stream track accepts a start threshold is between
+            // the call that built it and the call that starts it, so every guest
+            // to Java call gets checked while the helper is present.
+            if (!is_static && object != nullptr && g_audio_helper != nullptr) {
+                ApplyAudioTrackFix(HostEnv(), object);
+            }
         }
     }
 
@@ -4773,6 +4803,25 @@ bool JniBridge::Prepare(std::string* error) {
 std::string JniBridge::RegisterExports(JNIEnv* env, jobject loader) {
     if (env == nullptr) {
         return "natives: no JNIEnv\n";
+    }
+    // The start-threshold repair lives in the app's own dex, and this entry point
+    // is the one place where the caller's loader -- the application's, not the
+    // archive's -- can resolve it. A guest thread cannot: its loader sees only the
+    // archive and the framework.
+    jclass helper = env->FindClass("dev/armbat/GuestAudio");
+    if (helper != nullptr) {
+        jmethodID adjust = env->GetStaticMethodID(helper, "adjust", "(Ljava/lang/Object;)V");
+        if (adjust != nullptr) {
+            g_audio_helper = static_cast<jclass>(env->NewGlobalRef(helper));
+            g_audio_adjust = adjust;
+        }
+        env->DeleteLocalRef(helper);
+    }
+    if (env->ExceptionCheck()) {
+        env->ExceptionClear();
+    }
+    if (g_audio_helper == nullptr && LogAllowed("audio-helper", 2)) {
+        ARMBAT_LOG_INFO("Armbat", "audio: start threshold helper unresolved");
     }
     const std::lock_guard lock(impl_->mutex);
     return impl_->RegisterExports(env, loader);
