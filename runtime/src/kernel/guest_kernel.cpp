@@ -730,6 +730,24 @@ std::uint32_t BuildGuestControl(GuestArena& arena, const void* control, std::siz
     return static_cast<std::uint32_t>(written);
 }
 
+// Copies a socket address back to the guest the way the kernel copies it to a
+// process. The length the kernel reports is the address's real size and not
+// what it wrote: ask getsockname for an AF_INET6 name with a sockaddr_in and it
+// answers 28 while filling 16, which is how a guest learns its buffer was too
+// small. Only the capacity the guest offered was range-checked, so that is the
+// most that may be copied here; writing the reported length instead put the
+// whole address into the shorter buffer the guest handed over. The caller still
+// reports the real size in the guest's length word, as the kernel does.
+void CopyGuestSockaddr(GuestArena& arena, std::uint32_t address, std::uint32_t capacity,
+                       const sockaddr_storage& value, socklen_t reported) {
+    if (address == 0 || capacity == 0 || reported == 0) {
+        return;
+    }
+    const std::size_t copied =
+        std::min<std::size_t>(static_cast<std::size_t>(reported), capacity);
+    std::memcpy(arena.Ptr(address), &value, copied);
+}
+
 
 // The machine whose thread is inside a syscall right now. Handlers that act on
 // thread state (clone, TLS, cache flush) must use this one, not the machine the
@@ -3125,7 +3143,7 @@ std::int32_t GuestKernel::Dispatch(std::uint32_t number, const std::uint32_t* ar
         }
         TrackGuestFd(accepted);
         if (length != 0) {
-            std::memcpy(arena_.Ptr(address), &peer, peer_length);
+            CopyGuestSockaddr(arena_, address, length, peer, peer_length);
             std::memcpy(arena_.Ptr(length_address), &peer_length, sizeof(peer_length));
         }
         return accepted;
@@ -3154,7 +3172,7 @@ std::int32_t GuestKernel::Dispatch(std::uint32_t number, const std::uint32_t* ar
         if (result != 0) {
             return -errno;
         }
-        std::memcpy(arena_.Ptr(address), &local, local_length);
+        CopyGuestSockaddr(arena_, address, length, local, local_length);
         std::memcpy(arena_.Ptr(length_address), &local_length, sizeof(local_length));
         return 0;
     }
@@ -3273,6 +3291,7 @@ std::int32_t GuestKernel::Dispatch(std::uint32_t number, const std::uint32_t* ar
             return result < 0 ? -errno : static_cast<std::int32_t>(result);
         }
         const std::uint32_t length_address = args[5];
+        socklen_t peer_capacity = 0;
         if (length_address != 0) {
             if (!arena_.IsMapped(length_address, sizeof(std::uint32_t))) {
                 return -EFAULT;
@@ -3282,6 +3301,9 @@ std::int32_t GuestKernel::Dispatch(std::uint32_t number, const std::uint32_t* ar
                 (peer_length != 0 && address != 0 && !arena_.IsMapped(address, peer_length))) {
                 return -EFAULT;
             }
+            // recvfrom overwrites peer_length with the address's real size, so
+            // the capacity that was just range-checked has to be kept here.
+            peer_capacity = peer_length;
         }
         const ssize_t result =
             ::recvfrom(fd, arena_.Ptr(buffer), length, flags,
@@ -3291,7 +3313,7 @@ std::int32_t GuestKernel::Dispatch(std::uint32_t number, const std::uint32_t* ar
             return -errno;
         }
         if (length_address != 0) {
-            std::memcpy(arena_.Ptr(address), &peer, peer_length);
+            CopyGuestSockaddr(arena_, address, peer_capacity, peer, peer_length);
             std::memcpy(arena_.Ptr(length_address), &peer_length, sizeof(peer_length));
         }
         return static_cast<std::int32_t>(result);

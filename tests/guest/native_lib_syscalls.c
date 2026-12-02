@@ -21,6 +21,8 @@
 #define SYS_mmap2 192
 #define SYS_clock_gettime 263
 #define SYS_getrandom 384
+#define SYS_socket 281
+#define SYS_getsockname 286
 
 #define PROT_READ 1
 #define PROT_WRITE 2
@@ -394,4 +396,43 @@ int lib_mprotect_probe(void) {
     const int result = syscall3(SYS_mprotect, mapping, 4096, PROT_READ);
     syscall2(SYS_munmap, mapping, 4096);
     return result;
+}
+
+// How far past its buffer the container writes a socket address it was asked
+// for in too little room. getsockname on an AF_INET6 socket answers 28 -- the
+// name's real size -- while the kernel fills only the 16 the caller offered,
+// which is how a caller learns its buffer was short. Copying the answered
+// length instead of the offered one put all 28 bytes into the 16 the guest
+// gave, and a sockaddr_in on an IPv6 socket is ordinary code. An unbound
+// socket already has a 28-byte name, so nothing has to be bound to ask.
+//
+// Returns the number of bytes written past the 16: 0 is the kernel's own
+// behaviour, and anything above it is the guest's memory being overwritten.
+// Negative values are the test failing to set itself up.
+int lib_sockaddr_capacity(void) {
+    const int fd = syscall3(SYS_socket, 10 /* AF_INET6 */, 2 /* SOCK_DGRAM */, 0);
+    if (fd < 0) {
+        return -1;
+    }
+    unsigned char name[64];
+    for (int i = 0; i < 64; ++i) {
+        name[i] = 0xAA;
+    }
+    int capacity = 16;  // sizeof(struct sockaddr_in), too small for this name
+    const int result =
+        syscall3(SYS_getsockname, fd, (int)(long)name, (int)(long)&capacity);
+    syscall1(SYS_close, fd);
+    if (result < 0) {
+        return -2;
+    }
+    if (capacity <= 16) {
+        return -3;  // nothing to truncate: the kernel did not report a longer name
+    }
+    int past = 0;
+    for (int i = 16; i < 64; ++i) {
+        if (name[i] != 0xAA) {
+            ++past;
+        }
+    }
+    return past;
 }

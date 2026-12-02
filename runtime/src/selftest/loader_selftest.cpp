@@ -648,6 +648,17 @@ SuiteReport RunLoaderSelftest() {
     report.Check("kernel.mprotect", protect == 0, detail::Format("mprotect returned %d",
                                                                  static_cast<std::int32_t>(protect)));
 
+    // A socket name the kernel reports longer than the room the guest gave for
+    // it. getsockname answers an AF_INET6 name as 28 bytes while filling only
+    // the 16 a sockaddr_in offers, so copying the answered length wrote twelve
+    // bytes past the guest's buffer. The guest counts how far past its own
+    // sixteen the container reached; the kernel itself reaches none.
+    const std::int32_t past =
+        static_cast<std::int32_t>(call_in(*syscalls, "lib_sockaddr_capacity", {}));
+    report.Check("kernel.sockaddr_capacity", past == 0,
+                 past < 0 ? detail::Format("could not ask for a name (%d)", past)
+                          : detail::Format("%d bytes written past the guest's buffer", past));
+
     constexpr std::uint32_t kSharedBytes = 64;
     const std::uint32_t shared = call_in(*syscalls, "lib_mmap_shared_write",
                                          {syscall_path, kSharedBytes});
