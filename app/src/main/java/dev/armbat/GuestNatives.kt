@@ -1,6 +1,7 @@
 package dev.armbat
 
 import android.app.Activity
+import android.content.Intent
 import android.content.res.AssetManager
 import android.view.KeyEvent
 import android.view.MotionEvent
@@ -210,6 +211,28 @@ internal object GuestNatives {
      * how the container keeps both inside the guest.
      */
     external fun setActivityParent(activity: Activity, parent: Activity): Boolean
+
+    /**
+     * Delivers a result the platform would have sent to the guest activity.
+     *
+     * A guest activity is attached by hand and has no ActivityClientRecord, so
+     * ActivityThread never routes a result back to it. A permission request is
+     * one the container answers itself, and its result has to enter the
+     * framework through the activity's own dispatcher, which is what finds the
+     * requesting fragment by who-id and calls its onRequestPermissionsResult.
+     * The dispatcher is hidden from this application by the non-SDK policy, so
+     * native code resolves it without Java frames on the stack and invokes it
+     * from the thread that calls this method, which must be the main one. `who`
+     * is the framework's result target, prefix included, as the instrumentation
+     * received it.
+     */
+    external fun dispatchActivityResult(
+        activity: Activity,
+        who: String,
+        requestCode: Int,
+        resultCode: Int,
+        data: Intent?,
+    ): Boolean
 
     /**
      * Presents this process as the archive's own. The kernel answers

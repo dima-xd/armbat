@@ -1124,6 +1124,41 @@ bool WriteTrustedField(JNIEnv* env, jobject target, const char* name, const char
     return written;
 }
 
+// Resolves a method the non-SDK policy denies to this application.
+//
+// The lookup is made on a thread attached without a Java frame: ART builds the
+// access context from the first frame on the stack and treats the absence of
+// one as trusted, the same way WriteTrustedField reaches its field. The id is
+// then used from the caller's thread, where the policy is no longer consulted.
+jmethodID FindTrustedMethod(JNIEnv* env, jclass target, const char* name,
+                            const char* signature) {
+    JavaVM* vm = nullptr;
+    if (env->GetJavaVM(&vm) != JNI_OK) {
+        return nullptr;
+    }
+    auto target_ref = static_cast<jclass>(env->NewGlobalRef(target));
+    if (target_ref == nullptr) {
+        return nullptr;
+    }
+    std::atomic<jmethodID> found{nullptr};
+    std::thread worker([&] {
+        JNIEnv* worker_env = nullptr;
+        if (vm->AttachCurrentThreadAsDaemon(&worker_env, nullptr) != JNI_OK) {
+            return;
+        }
+        jmethodID method = worker_env->GetMethodID(target_ref, name, signature);
+        if (worker_env->ExceptionCheck()) {
+            worker_env->ExceptionDescribe();
+            worker_env->ExceptionClear();
+        }
+        found = method;
+        vm->DetachCurrentThread();
+    });
+    worker.join();
+    env->DeleteGlobalRef(target_ref);
+    return found;
+}
+
 // Reads the range the kernel reports as this process's argv strings. Fields 48
 // and 49 of /proc/self/stat are arg_start and arg_end; both follow the comm in
 // parentheses and are counted from field 3, the state.
@@ -1222,6 +1257,44 @@ Java_dev_armbat_GuestNatives_setActivityParent(JNIEnv* env, jclass /*self*/, job
     return WriteTrustedField(env, activity, "mParent", "Landroid/app/Activity;", parent)
                ? JNI_TRUE
                : JNI_FALSE;
+}
+
+// Delivers a result the framework would have dispatched itself.
+//
+// A guest activity is attached by hand and has no ActivityClientRecord, so
+// ActivityThread never sends it the result of an activity it started. A
+// permission request is answered by the container (the grants an archive asks
+// for are already held), and its result enters the framework through the
+// activity's own dispatcher: that is what finds the requesting fragment by
+// who-id and calls its onRequestPermissionsResult. The dispatcher is hidden
+// from this application, hence the trusted lookup.
+extern "C" JNIEXPORT jboolean JNICALL
+Java_dev_armbat_GuestNatives_dispatchActivityResult(JNIEnv* env, jclass /*self*/,
+                                                    jobject activity, jstring who,
+                                                    jint request_code, jint result_code,
+                                                    jobject data) {
+    if (activity == nullptr || who == nullptr) {
+        return JNI_FALSE;
+    }
+    jclass activity_class = env->GetObjectClass(activity);
+    if (activity_class == nullptr) {
+        return JNI_FALSE;
+    }
+    jmethodID method = FindTrustedMethod(
+        env, activity_class, "dispatchActivityResult",
+        "(Ljava/lang/String;IILandroid/content/Intent;Ljava/lang/String;)V");
+    env->DeleteLocalRef(activity_class);
+    if (method == nullptr) {
+        return JNI_FALSE;
+    }
+    env->CallVoidMethod(activity, method, who, request_code, result_code, data,
+                        static_cast<jstring>(nullptr));
+    if (env->ExceptionCheck()) {
+        env->ExceptionDescribe();
+        env->ExceptionClear();
+        return JNI_FALSE;
+    }
+    return JNI_TRUE;
 }
 
 // Gives this process the name the archive declared for the component the

@@ -431,6 +431,30 @@ final class GuestPackageManager extends PackageManager {
         }
     }
 
+    /**
+     * The package name the permission request intent is addressed to.
+     *
+     * The base implementation only throws: the platform expects the permission
+     * controller's own package manager to answer it, and every other context is
+     * given a subclass of this wrapper. A guest's permission request
+     * (Fragment.requestPermissions -> buildRequestPermissionsIntent ->
+     * setPackage) reaches this virtual method, so without an override the guest
+     * main thread dies before the archive can start. Ask the platform when the
+     * hidden API is reachable; with no answer the intent simply carries no
+     * package, and the container answers the request itself instead of handing
+     * it to the platform.
+     */
+    public String getPermissionControllerPackageName() {
+        try {
+            java.lang.reflect.Method method = PackageManager.class.getMethod(
+                    "getPermissionControllerPackageName");
+            Object answer = method.invoke(base);
+            return answer instanceof String ? (String) answer : null;
+        } catch (ReflectiveOperationException | RuntimeException unreachable) {
+            return null;
+        }
+    }
+
     @Override
     public int checkSignatures(int arg0, int arg1) {
         return base.checkSignatures(arg0, arg1);

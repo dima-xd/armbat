@@ -1032,6 +1032,98 @@ class GuestLauncher(private val host: Activity) {
             intent: Intent,
             requestCode: Int,
             options: android.os.Bundle?,
+        ): Instrumentation.ActivityResult? = leaveContainer(intent, requestCode, options)
+
+        /**
+         * The overload a fragment's request uses.
+         *
+         * Activity.startActivityForResult(String who, ...) -- the path
+         * Fragment.requestPermissions and Fragment.startActivityForResult take
+         * -- hands the instrumentation a result target instead of an Activity.
+         * A permission request is not a screen: the container already holds the
+         * grants the archive asks for, so the result is built here and
+         * delivered through the activity's own dispatcher (see
+         * [GuestNatives.dispatchActivityResult]), which is what calls the
+         * requesting fragment back. Nothing is shown, and the platform is never
+         * asked for a permission controller the archive is not installed with.
+         */
+        @Suppress("UNUSED_PARAMETER")
+        fun execStartActivity(
+            who: Context,
+            contextThread: IBinder?,
+            token: IBinder?,
+            target: String?,
+            intent: Intent,
+            requestCode: Int,
+            options: android.os.Bundle?,
+        ): Instrumentation.ActivityResult? {
+            if (intent.action == ACTION_REQUEST_PERMISSIONS) {
+                answerPermissionRequest(who, target, intent, requestCode)
+                return null
+            }
+            return leaveContainer(intent, requestCode, options)
+        }
+
+        /**
+         * Answers a permission request from the grants this process holds.
+         *
+         * The archive is not installed, so the platform has no record of it,
+         * and the permission controller's activity is not part of the
+         * container; the request is answered locally instead. The reply is
+         * posted, not delivered here: the platform sends it from ActivityThread
+         * after the caller has returned, and a fragment that removes itself in
+         * the callback must not do that while its onCreate is still running.
+         */
+        private fun answerPermissionRequest(
+            who: Context,
+            target: String?,
+            intent: Intent,
+            requestCode: Int,
+        ) {
+            val activity = who as? Activity
+            val permissions = intent.getStringArrayExtra(EXTRA_REQUEST_PERMISSIONS_NAMES)
+            if (activity == null || target == null || permissions == null) {
+                return
+            }
+            val results = IntArray(permissions.size) { index ->
+                if (who.checkSelfPermission(permissions[index]) ==
+                    PackageManager.PERMISSION_GRANTED
+                ) {
+                    PackageManager.PERMISSION_GRANTED
+                } else {
+                    PackageManager.PERMISSION_DENIED
+                }
+            }
+            val result = Intent()
+                .putExtra(EXTRA_REQUEST_PERMISSIONS_NAMES, permissions)
+                .putExtra(EXTRA_REQUEST_PERMISSIONS_RESULTS, results)
+            android.os.Handler(Looper.getMainLooper()).post {
+                val delivered = GuestNatives.dispatchActivityResult(
+                    activity,
+                    target,
+                    requestCode,
+                    Activity.RESULT_OK,
+                    result,
+                )
+                if (!delivered) {
+                    ArmbatLog.i(TAG, "permission result undeliverable: $target")
+                }
+            }
+        }
+
+        /**
+         * Launches what the archive asked for, or lets the platform have it.
+         *
+         * An archive is not installed, so the platform has no record of its
+         * activities and answers an explicit intent naming one with
+         * ActivityNotFoundException; the container hosts the requested activity
+         * itself. Anything the archive does not own still leaves the process
+         * through the container's own activity, as before.
+         */
+        private fun leaveContainer(
+            intent: Intent,
+            requestCode: Int,
+            options: android.os.Bundle?,
         ): Instrumentation.ActivityResult? {
             if (startGuestActivity(intent, requestCode)) {
                 return null
@@ -3098,6 +3190,15 @@ class GuestLauncher(private val host: Activity) {
         // engine advances its simulation once per presented frame and counts on
         // sixty of them a second.
         const val GUEST_FRAME_RATE = 60f
+        // The intent Fragment.requestPermissions and Activity.requestPermissions
+        // hand to Instrumentation for the permission controller to answer, and
+        // the extras its result carries. They are system API and absent from
+        // the public SDK, so they are spelled out.
+        const val ACTION_REQUEST_PERMISSIONS = "android.content.pm.action.REQUEST_PERMISSIONS"
+        const val EXTRA_REQUEST_PERMISSIONS_NAMES =
+            "android.content.pm.extra.REQUEST_PERMISSIONS_NAMES"
+        const val EXTRA_REQUEST_PERMISSIONS_RESULTS =
+            "android.content.pm.extra.REQUEST_PERMISSIONS_RESULTS"
         // The storage permissions of the Android 4 era, plus the media location
         // one that arrived with scoped storage, which all files access strictly
         // subsumes: the container itself runs from all files access and the
