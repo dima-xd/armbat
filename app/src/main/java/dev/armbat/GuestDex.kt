@@ -78,7 +78,7 @@ import java.util.zip.ZipFile
 object GuestDex {
 
     /** Bump when the rewrite rules or the cache layout change. */
-    private const val CACHE_VERSION = 12
+    private const val CACHE_VERSION = 13
 
     private const val CACHE_MARKER = ".ok"
     private const val DEX_CLASS_LOADER_CLASS = "Ldalvik/system/DexClassLoader;"
@@ -620,8 +620,8 @@ object GuestDex {
             ) {
                 ImmutableInstruction3rc(
                     instruction.opcode,
-                    instruction.registerCount,
                     instruction.startRegister,
+                    instruction.registerCount,
                     target,
                 )
             } else null
@@ -689,8 +689,8 @@ object GuestDex {
             )
             is Instruction3rc -> ImmutableInstruction3rc(
                 instruction.opcode,
-                instruction.registerCount,
                 instruction.startRegister,
+                instruction.registerCount,
                 target,
             )
             else -> null
@@ -748,8 +748,8 @@ object GuestDex {
                 }
                 ImmutableInstruction3rc(
                     Opcode.INVOKE_STATIC_RANGE,
-                    instruction.registerCount,
                     instruction.startRegister,
+                    instruction.registerCount,
                     target,
                 )
             }
@@ -805,8 +805,8 @@ object GuestDex {
                 }
                 ImmutableInstruction3rc(
                     Opcode.INVOKE_STATIC_RANGE,
-                    instruction.registerCount,
                     instruction.startRegister,
+                    instruction.registerCount,
                     target,
                 )
             }
