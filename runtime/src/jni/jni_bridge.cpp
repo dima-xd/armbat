@@ -2606,26 +2606,24 @@ struct JniBridge::Impl {
                 aliases.erase(aliases.begin());
             }
             aliases.push_back(ElementsAlias{global, block, length, bytes, &RefreshElements<T>});
-        }
-        if (evicted != nullptr) {
-            env->DeleteGlobalRef(evicted);
+            // Freed under the same lock that RefreshAliases pins its copy with: a
+            // reference dropped outside it could be released between that copy and
+            // the copies back into the blocks.
+            if (evicted != nullptr) {
+                env->DeleteGlobalRef(evicted);
+            }
         }
     }
 
     void UntrackAlias(std::uint32_t block) {
-        jobject dropped = nullptr;
-        {
-            const std::lock_guard lock(alias_mutex);
-            for (auto it = aliases.begin(); it != aliases.end(); ++it) {
-                if (it->block == block) {
-                    dropped = it->array;
-                    aliases.erase(it);
-                    break;
-                }
+        const std::lock_guard lock(alias_mutex);
+        for (auto it = aliases.begin(); it != aliases.end(); ++it) {
+            if (it->block == block) {
+                jobject dropped = it->array;
+                aliases.erase(it);
+                HostEnv()->DeleteGlobalRef(dropped);
+                break;
             }
-        }
-        if (dropped != nullptr) {
-            HostEnv()->DeleteGlobalRef(dropped);
         }
     }
 
@@ -2636,24 +2634,42 @@ struct JniBridge::Impl {
     void RefreshAliases() {
         std::array<ElementsAlias, kAliasCount> live{};
         std::size_t count = 0;
+        JNIEnv* env = HostEnv();
+        if (env == nullptr) {
+            return;
+        }
         {
             const std::lock_guard lock(alias_mutex);
             count = aliases.size();
             std::copy_n(aliases.begin(), count, live.begin());
-        }
-        if (count == 0) {
-            return;
-        }
-        JNIEnv* env = HostEnv();
-        std::uint64_t budget = kAliasBudget;
-        for (std::size_t i = 0; i < count; ++i) {
-            const ElementsAlias& alias = live[i];
-            if (alias.refresh == nullptr || alias.bytes > budget ||
-                !arena.IsMapped(alias.block, alias.bytes)) {
-                continue;
+            // Pin each entry while the table still owns it. The table is kept
+            // short by evicting its oldest entry, and a guest that releases its
+            // elements drops one too -- on any thread, at any moment, including
+            // between the copy above and the copies below. A global reference
+            // that is deleted there leaves a slot the collector has already
+            // emptied, and the next GetIntArrayRegion dereferences null inside
+            // ART. A local reference made here keeps the array alive for this
+            // pass and costs nothing else.
+            for (std::size_t i = 0; i < count; ++i) {
+                live[i].array = env->NewLocalRef(live[i].array);
             }
-            budget -= alias.bytes;
-            alias.refresh(env, alias.array, alias.length, arena.Ptr(alias.block));
+        }
+        if (count != 0) {
+            std::uint64_t budget = kAliasBudget;
+            for (std::size_t i = 0; i < count; ++i) {
+                const ElementsAlias& alias = live[i];
+                if (alias.array == nullptr || alias.refresh == nullptr ||
+                    alias.bytes > budget || !arena.IsMapped(alias.block, alias.bytes)) {
+                    continue;
+                }
+                budget -= alias.bytes;
+                alias.refresh(env, alias.array, alias.length, arena.Ptr(alias.block));
+            }
+            for (std::size_t i = 0; i < count; ++i) {
+                if (live[i].array != nullptr) {
+                    env->DeleteLocalRef(live[i].array);
+                }
+            }
         }
     }
 
@@ -2843,6 +2859,19 @@ struct JniBridge::Impl {
                             signature.c_str());
     }
 
+    // Names the guest may ask for that the process must answer with its own
+    // class. Kept in one place so a lookup by JNI, by descriptor and by Java
+    // reflection all land on the same implementation.
+    std::string GuestClassName(const std::string& name) {
+        // Descriptors arrive from the registration pass, binary names from
+        // FindClass; both spell the same class.
+        if (name == "dalvik/system/DexClassLoader" || name == "Ldalvik/system/DexClassLoader;") {
+            return name.front() == 'L' ? "Ldev/armbat/GuestDexClassLoader;"
+                                       : "dev/armbat/GuestDexClassLoader";
+        }
+        return name;
+    }
+
     // The class loader that defines the guest's classes, asked for one by the
     // name the guest used. ClassLoader.loadClass cannot resolve array
     // descriptors ([B, [Ljava/lang/String;), while Class.forName can, and it
@@ -2859,6 +2888,16 @@ struct JniBridge::Impl {
         if (env == nullptr || loader == nullptr) {
             return nullptr;
         }
+        // A DEX an archive downloaded into its own cache is writable, and the
+        // framework refuses to open one (Android 14 and later). The container's
+        // subclass stages the bytes read-only first; the dex rewrite points the
+        // archive's own bytecode at it, but a native caller asks for the class
+        // by name through JNI and never runs that rewrite, so the same
+        // substitution has to happen here. Play Games' GameServicesBuilder was
+        // the case that surfaced it: without its jar the SDK answers null for
+        // every service object, and the archive's plugin layer then fails on a
+        // null in its resume path.
+        const std::string class_name = GuestClassName(name);
         jclass class_class = env->FindClass("java/lang/Class");
         if (class_class == nullptr) {
             env->ExceptionClear();
@@ -2871,7 +2910,7 @@ struct JniBridge::Impl {
             env->DeleteLocalRef(class_class);
             return nullptr;
         }
-        jstring text = env->NewStringUTF(BinaryName(name).c_str());
+        jstring text = env->NewStringUTF(BinaryName(class_name).c_str());
         jobject type = env->CallStaticObjectMethod(class_class, for_name, text,
                                                    initialize ? JNI_TRUE : JNI_FALSE, loader);
         env->DeleteLocalRef(text);
