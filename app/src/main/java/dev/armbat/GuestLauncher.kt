@@ -1370,6 +1370,14 @@ class GuestLauncher(private val host: Activity) {
         // the container, so the choice has to be in place before the kernel is
         // built, not when the first request arrives.
         GuestNatives.network(GuestNetwork.bind(host, prepared.packageName))
+        // How the finished frame is treated on its way to the panel. The mode
+        // is read here and nowhere else: the guest's context is created later,
+        // and the native side takes it before that happens. The path is where
+        // the run writes down the GL API it found, for the archive's page.
+        GuestNatives.imageEnhance(
+            if (GuestImage.sharpen(host)) 1 else 0,
+            GuestImage.record(host, prepared.packageName),
+        )
         // Guest code reads /proc/self/cmdline to learn which of its own
         // processes it runs in. A component the archive declares in another
         // process is hosted here, in the container's single one, so that file

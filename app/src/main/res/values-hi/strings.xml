@@ -66,21 +66,30 @@
     <string name="log_level_debug">विस्तृत</string>
     <string name="log_level_trace">सब कुछ</string>
     <string name="widescreen">वाइडस्क्रीन</string>
-    <string name="widescreen_on">चालू — पूरी स्क्रीन भरता है</string>
-    <string name="widescreen_off">बंद — ऐप की मूल स्क्रीन रहती है</string>
+    <string name="widescreen_on">चालू - पूरी स्क्रीन भरता है</string>
+    <string name="widescreen_off">बंद - ऐप की मूल स्क्रीन रहती है</string>
 
     <string name="own_window">अपनी विंडो</string>
-    <string name="own_window_on">चालू — ऐप अपने टास्क में चलता है; बंद करने पर लाइब्रेरी वापस आती है</string>
-    <string name="own_window_off">बंद — ऐप लॉन्चर के अंदर खुलते हैं</string>
+    <string name="own_window_on">चालू - ऐप अपने टास्क में चलता है; बंद करने पर लाइब्रेरी वापस आती है</string>
+    <string name="own_window_off">बंद - ऐप लॉन्चर के अंदर खुलते हैं</string>
     <string name="error_app_running">एक ऐप पहले से चल रहा है। पहले उसे बंद करें।</string>
     <string name="tap_to_close">बंद करने के लिए टैप करें</string>
 
     <string name="screen_size">स्क्रीन का आकार</string>
     <string name="refresh_rate">रिफ़्रेश दर</string>
-    <string name="resolution_auto">स्वतः — ऐप की अपनी स्क्रीन</string>
-    <string name="resolution_native">मूल — %1$d × %2$d</string>
-    <string name="refresh_auto">स्वतः — ऐप की दर (60 Hz)</string>
-    <string name="display_inherit">वैश्विक — %1$s</string>
+    <string name="resolution_auto">स्वतः - ऐप की अपनी स्क्रीन</string>
+    <string name="resolution_native">मूल - %1$d × %2$d</string>
+    <string name="refresh_auto">स्वतः - ऐप की दर (60 Hz)</string>
+    <string name="image_sharpen">छवि तीक्ष्णता (केवल OpenGL ES 2.0)</string>
+    <string name="image_sharpen_on">चालू - बढ़ाने से पहले किनारे तीक्ष्ण होते हैं। ES 1.x ऐप्स अछूते रहते हैं</string>
+    <string name="image_sharpen_off">बंद - चित्र जैसा है वैसा ही जाता है</string>
+    <string name="gl_api_unknown">अज्ञात</string>
+    <string name="gl_api_es1">1.x</string>
+    <string name="gl_api_es2">2.0</string>
+    <string name="gl_api_es3">3.0 -> 2.0</string>
+    <string name="gl_api_mixed">1.x और 2.0</string>
+    <string name="gl_api_archive">%1$s (APK से)</string>
+    <string name="display_inherit">वैश्विक - %1$s</string>
 
     <string name="updates">अपडेट</string>
     <string name="update_channel">अपडेट चैनल</string>

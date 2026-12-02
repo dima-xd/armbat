@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -652,6 +653,22 @@ private fun InfoLine(label: String, value: String) {
     }
 }
 
+/** The archive's GL API for the info line (`GuestImage.detect`). */
+@Composable
+private fun glApiLabel(detection: GuestImage.Detection): String {
+    val label = stringResource(
+        when (detection.api) {
+            GuestImage.Api.UNKNOWN -> R.string.gl_api_unknown
+            GuestImage.Api.ES1 -> R.string.gl_api_es1
+            GuestImage.Api.ES2 -> R.string.gl_api_es2
+            GuestImage.Api.ES3 -> R.string.gl_api_es3
+            GuestImage.Api.MIXED -> R.string.gl_api_mixed
+        },
+    )
+    // The archive says what it was built for; only a run says what it does.
+    return if (detection.fromArchive) stringResource(R.string.gl_api_archive, label) else label
+}
+
 @Composable
 private fun HoloButton(
     label: String,
@@ -715,6 +732,7 @@ fun DetailsScreen(
     onLaunch: () -> Unit,
     onDelete: () -> Unit,
 ) {
+    val context = LocalContext.current
     Box(Modifier.fillMaxSize()) {
         Column(Modifier.fillMaxSize().background(HoloBlack)) {
             PackageHeader(app)
@@ -731,6 +749,14 @@ fun DetailsScreen(
                 InfoLine(stringResource(R.string.file), File(app.path).name)
                 InfoLine(stringResource(R.string.added), addedLabel(app.modifiedMs))
                 InfoLine("SDK", "${app.minSdk} / ${app.targetSdk}")
+                // What this archive draws with. A run's own record wins; without
+                // one the archive is read instead, so the answer is there before
+                // the first launch. Reading a library takes a moment, hence the
+                // off-thread answer and the placeholder.
+                val glApi by produceState<GuestImage.Detection?>(null, app.path, launching) {
+                    value = withContext(Dispatchers.IO) { GuestImage.detect(context, app) }
+                }
+                InfoLine("OpenGL ES", glApi?.let { glApiLabel(it) } ?: "…")
                 InfoLine("ARMv7", app.armV7.size.toString())
                 InfoLine("ARMv6", app.armV6.size.toString())
                 InfoLine("ARM64", app.arm64.size.toString())
@@ -935,6 +961,7 @@ fun SettingsScreen(
     standalone: Boolean,
     resolution: GuestScreen.Resolution,
     refreshRate: Int,
+    sharpen: Boolean,
     channel: String,
     version: String,
     updateStatus: Updates.Status,
@@ -944,6 +971,7 @@ fun SettingsScreen(
     onStandalone: (Boolean) -> Unit,
     onResolution: (GuestScreen.Resolution) -> Unit,
     onRefreshRate: (Int) -> Unit,
+    onSharpen: (Boolean) -> Unit,
     onChannel: (String) -> Unit,
     onCheckUpdates: () -> Unit,
     onAbout: () -> Unit,
@@ -1007,6 +1035,18 @@ fun SettingsScreen(
                     title = stringResource(R.string.refresh_rate),
                     summary = refreshLabel(refreshRate),
                     onClick = { refreshRateOpen = true },
+                )
+                HoloDivider()
+                // The guest draws at its own size and the compositor stretches
+                // the result to the panel, so this is the last point where the
+                // detail that stretch costs can be kept.
+                ToggleRow(
+                    title = stringResource(R.string.image_sharpen),
+                    summary = stringResource(
+                        if (sharpen) R.string.image_sharpen_on else R.string.image_sharpen_off,
+                    ),
+                    checked = sharpen,
+                    onToggle = { onSharpen(!sharpen) },
                 )
                 HoloDivider()
                 // Rows for the updater only exist where it can act: a debug
@@ -1200,12 +1240,15 @@ private fun updateSummary(channel: String, status: Updates.Status): String {
 /** A settings entry: title, current value underneath, chevron to say it opens. */
 @Composable
 private fun SettingsRow(title: String, summary: String, onClick: () -> Unit) {
+    // A floor on the height, not a fixed one: a localized title or a longer
+    // summary wraps, and a row that cannot grow lets its text run into the next
+    // one instead.
     Row(
         Modifier
             .fillMaxWidth()
-            .height(68.dp)
+            .heightIn(min = 68.dp)
             .clickable(onClick = onClick)
-            .padding(horizontal = 16.dp),
+            .padding(horizontal = 16.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(Modifier.weight(1f)) {
@@ -1232,9 +1275,9 @@ private fun ToggleRow(
     Row(
         Modifier
             .fillMaxWidth()
-            .height(68.dp)
+            .heightIn(min = 68.dp)
             .clickable(onClick = onToggle)
-            .padding(horizontal = 16.dp),
+            .padding(horizontal = 16.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(Modifier.weight(1f)) {

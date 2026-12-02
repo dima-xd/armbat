@@ -20,6 +20,7 @@
 #include "armbat/guest_modules.h"
 #include "armbat/hle.h"
 #include "armbat/handles.h"
+#include "armbat/image_enhance.h"
 
 // GLES is forwarded to the host driver. The guest address space is the
 // arena and the arena is ordinary host memory, so a guest pointer is already a
@@ -1322,6 +1323,16 @@ void RegisterGlesFunctions(HleRegistry& registry) {
         // mismatch).
         const int context_version = CurrentContextVersion();
         switch (call.Arg(0)) {
+            case 0x8ca6:  // GL_FRAMEBUFFER_BINDING
+                // The container may serve the window from an offscreen frame.
+                // The guest bound zero and has to keep hearing zero, or the
+                // next engine that asks will treat the window as a foreign
+                // target and stop drawing to it.
+                function(call.Arg(0), out);
+                if (image::IsInternalFramebuffer(static_cast<unsigned>(*out))) {
+                    *out = 0;
+                }
+                return;
             case 0x821b:  // GL_MAJOR_VERSION
                 *out = context_version == 1 ? 1 : 3;
                 return;
@@ -4525,7 +4536,13 @@ void RegisterGlesFunctions(HleRegistry& registry) {
     registry.Add("glBindFramebuffer", [](HleCall& call) {
         static const auto function =
             Gl<void (*)(unsigned int, unsigned int)>("glBindFramebuffer");
-        if (function != nullptr) function(call.Arg(0), call.Arg(1));
+        if (function == nullptr) {
+            return;
+        }
+        // The window may be an offscreen frame the container interposes so the
+        // finished picture can be sharpened on its way to the panel. The guest
+        // asked for its window and gets it; only the id underneath differs.
+        function(call.Arg(0), image::FramebufferFor(call.Arg(1)));
     });
     registry.Add("glFramebufferTexture2D", [](HleCall& call) {
         static const auto function =

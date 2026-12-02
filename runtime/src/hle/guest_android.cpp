@@ -31,6 +31,7 @@
 #include "armbat/guest_modules.h"
 #include "armbat/handles.h"
 #include "armbat/hle.h"
+#include "armbat/image_enhance.h"
 #include "armbat/jni_bridge.h"
 #include "armbat/trace.h"
 
@@ -1842,9 +1843,19 @@ void RegisterAndroidFunctions(HleRegistry& registry) {
         // The container forwards GLES 2.0 only: ask for a 2.0 context even when
         // the guest would prefer a newer one, so the driver never hands back a
         // context whose ES3 entry points we cannot serve.
+        // The version that is actually requested is remembered too: an ES 1.x
+        // context has no shaders and no framebuffer objects, and the pixel pass
+        // must never touch it (its ES 2.0 entry points are empty slots and the
+        // call jumps through null).
+        int client_version = 1;
         for (std::size_t i = 0; i + 1 < attribs.size(); i += 2) {
-            if (attribs[i] == 0x3098 /* EGL_CONTEXT_CLIENT_VERSION */ && attribs[i + 1] > 2) {
-                attribs[i + 1] = 2;
+            if (attribs[i] == 0x3098 /* EGL_CONTEXT_CLIENT_VERSION */) {
+                if (attribs[i + 1] > 2) {
+                    attribs[i + 1] = 2;
+                }
+                if (attribs[i + 1] > client_version) {
+                    client_version = attribs[i + 1];
+                }
             }
         }
         std::string attrib_text;
@@ -1857,6 +1868,9 @@ void RegisterAndroidFunctions(HleRegistry& registry) {
                                        LookupHostHandle(call.Arg(2)), attribs.data())
                             : nullptr;
         const std::uint32_t handle = RegisterHostHandle(context);
+        if (context != nullptr) {
+            image::ContextCreated(context, client_version);
+        }
         Log("eglCreateContext(display=" + std::to_string(call.Arg(0)) + " config=" +
             std::to_string(call.Arg(1)) + " share=" + std::to_string(call.Arg(2)) +
             ") -> " + std::to_string(handle) + " attribs:" + attrib_text);
@@ -1869,12 +1883,17 @@ void RegisterAndroidFunctions(HleRegistry& registry) {
         // The third argument is the guest's ANativeWindow handle, not the host
         // window pointer: the container registered that pointer when the
         // framework created the surface.
+        void* display = LookupHostHandle(call.Arg(0));
+        void* config = LookupHostHandle(call.Arg(1));
         void* surface = function != nullptr
-                            ? function(LookupHostHandle(call.Arg(0)),
-                                       LookupHostHandle(call.Arg(1)),
-                                       LookupHostHandle(call.Arg(2)), attribs.data())
+                            ? function(display, config, LookupHostHandle(call.Arg(2)),
+                                       attribs.data())
                             : nullptr;
         const std::uint32_t handle = RegisterHostHandle(surface);
+        // The offscreen frame the container may interpose takes the depth and
+        // stencil this configuration promises, so it is told before the guest
+        // can draw into the surface.
+        image::SurfaceCreated(display, config, surface);
         Log("eglCreateWindowSurface(display=" + std::to_string(call.Arg(0)) + " config=" +
             std::to_string(call.Arg(1)) + " window=" + std::to_string(call.Arg(2)) + ") -> " +
             std::to_string(handle));
@@ -1893,12 +1912,21 @@ void RegisterAndroidFunctions(HleRegistry& registry) {
     registry.Add("eglMakeCurrent", [](HleCall& call) {
         using Function = int (*)(void*, void*, void*, void*);
         const auto function = reinterpret_cast<Function>(EglSymbol("eglMakeCurrent"));
-        const int result = function != nullptr
-                               ? function(LookupHostHandle(call.Arg(0)),
-                                          LookupHostHandle(call.Arg(1)),
-                                          LookupHostHandle(call.Arg(2)),
-                                          LookupHostHandle(call.Arg(3)))
-                               : 0;
+        void* display = LookupHostHandle(call.Arg(0));
+        // eglMakeCurrent(display, draw, read, context).
+        void* draw = LookupHostHandle(call.Arg(1));
+        void* context = LookupHostHandle(call.Arg(3));
+        const int result =
+            function != nullptr ? function(display, draw, LookupHostHandle(call.Arg(2)), context)
+                                : 0;
+        if (result != 0) {
+            // The offscreen frame only stands in for a surface that is really
+            // being drawn and presented; anything else (a pbuffer, no surface)
+            // stays the guest's own business. The context decides whether the
+            // pass may touch GL at all.
+            image::CurrentSurface(draw);
+            image::CurrentContext(context);
+        }
         Log("eglMakeCurrent(display=" + std::to_string(call.Arg(0)) + " draw=" +
             std::to_string(call.Arg(1)) + " read=" + std::to_string(call.Arg(2)) + " context=" +
             std::to_string(call.Arg(3)) + ") -> " + std::to_string(result));
@@ -1907,10 +1935,12 @@ void RegisterAndroidFunctions(HleRegistry& registry) {
     registry.Add("eglSwapBuffers", [](HleCall& call) {
         using Function = int (*)(void*, void*);
         const auto function = reinterpret_cast<Function>(EglSymbol("eglSwapBuffers"));
-        const int result = function != nullptr
-                               ? function(LookupHostHandle(call.Arg(0)),
-                                          LookupHostHandle(call.Arg(1)))
-                               : 0;
+        void* display = LookupHostHandle(call.Arg(0));
+        void* surface = LookupHostHandle(call.Arg(1));
+        // The frame is finished: what the guest drew into the offscreen target
+        // is sharpened into the real backbuffer now, before it is handed over.
+        image::Present(display, surface);
+        const int result = function != nullptr ? function(display, surface) : 0;
         call.Return(static_cast<std::uint32_t>(result));
     });
     registry.Add("eglSwapInterval", [](HleCall& call) {
@@ -1925,19 +1955,22 @@ void RegisterAndroidFunctions(HleRegistry& registry) {
     registry.Add("eglDestroyContext", [](HleCall& call) {
         using Function = int (*)(void*, void*);
         const auto function = reinterpret_cast<Function>(EglSymbol("eglDestroyContext"));
-        const int result = function != nullptr
-                               ? function(LookupHostHandle(call.Arg(0)),
-                                          LookupHostHandle(call.Arg(1)))
-                               : 0;
+        void* context = LookupHostHandle(call.Arg(1));
+        const int result =
+            function != nullptr ? function(LookupHostHandle(call.Arg(0)), context) : 0;
+        if (result != 0) {
+            // The offscreen frame and the pass lived in that context.
+            image::ContextDestroyed(context);
+        }
         call.Return(static_cast<std::uint32_t>(result));
     });
     registry.Add("eglDestroySurface", [](HleCall& call) {
         using Function = int (*)(void*, void*);
         const auto function = reinterpret_cast<Function>(EglSymbol("eglDestroySurface"));
-        const int result = function != nullptr
-                               ? function(LookupHostHandle(call.Arg(0)),
-                                          LookupHostHandle(call.Arg(1)))
-                               : 0;
+        void* surface = LookupHostHandle(call.Arg(1));
+        const int result =
+            function != nullptr ? function(LookupHostHandle(call.Arg(0)), surface) : 0;
+        image::SurfaceDestroyed(surface);
         call.Return(static_cast<std::uint32_t>(result));
     });
     registry.Add("eglTerminate", [](HleCall& call) {
@@ -1945,6 +1978,9 @@ void RegisterAndroidFunctions(HleRegistry& registry) {
         const auto function = reinterpret_cast<Function>(EglSymbol("eglTerminate"));
         const int result =
             function != nullptr ? function(LookupHostHandle(call.Arg(0))) : 0;
+        if (result != 0) {
+            image::Forget();
+        }
         call.Return(static_cast<std::uint32_t>(result));
     });
     registry.Add("eglGetError", [](HleCall& call) {

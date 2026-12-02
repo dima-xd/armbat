@@ -69,21 +69,30 @@
     <string name="log_level_trace">Всё</string>
 
     <string name="widescreen">Широкий экран</string>
-    <string name="widescreen_on">Вкл. — на весь экран</string>
-    <string name="widescreen_off">Выкл. — экран, под который сделано приложение</string>
+    <string name="widescreen_on">Вкл. - на весь экран</string>
+    <string name="widescreen_off">Выкл. - экран, под который сделано приложение</string>
 
     <string name="own_window">Своё окно</string>
-    <string name="own_window_on">Вкл. — приложение в своей задаче; закрытие возвращает в библиотеку</string>
-    <string name="own_window_off">Выкл. — приложения открываются внутри лаунчера</string>
+    <string name="own_window_on">Вкл. - приложение в своей задаче; закрытие возвращает в библиотеку</string>
+    <string name="own_window_off">Выкл. - приложения открываются внутри лаунчера</string>
     <string name="error_app_running">Приложение уже запущено. Сначала закройте его.</string>
     <string name="tap_to_close">Нажмите, чтобы закрыть</string>
 
     <string name="screen_size">Размер экрана</string>
     <string name="refresh_rate">Частота обновления</string>
-    <string name="resolution_auto">Авто — экран приложения</string>
-    <string name="resolution_native">Собственный — %1$d × %2$d</string>
-    <string name="refresh_auto">Авто — частота приложения (60 Гц)</string>
-    <string name="display_inherit">Общая — %1$s</string>
+    <string name="resolution_auto">Авто - экран приложения</string>
+    <string name="resolution_native">Собственный - %1$d × %2$d</string>
+    <string name="refresh_auto">Авто - частота приложения (60 Гц)</string>
+    <string name="image_sharpen">Повышение резкости (только OpenGL ES 2.0)</string>
+    <string name="image_sharpen_on">Вкл. - кадр обостряется перед растяжением. В приложениях ES 1.x не работает</string>
+    <string name="image_sharpen_off">Выкл. - картинка идёт как есть</string>
+    <string name="gl_api_unknown">неизвестно</string>
+    <string name="gl_api_es1">1.x</string>
+    <string name="gl_api_es2">2.0</string>
+    <string name="gl_api_es3">3.0 -> 2.0</string>
+    <string name="gl_api_mixed">1.x и 2.0</string>
+    <string name="gl_api_archive">%1$s (по APK)</string>
+    <string name="display_inherit">Общая - %1$s</string>
 
     <string name="updates">Обновления</string>
     <string name="update_channel">Канал обновлений</string>
@@ -108,7 +117,7 @@
     <string name="network">Сеть</string>
     <string name="network_on">Интернет</string>
     <string name="network_off">Без интернета</string>
-    <string name="silence_hint">По одной записи на строку. Пусто — выключено.</string>
+    <string name="silence_hint">По одной записи на строку. Пусто - выключено.</string>
     <string name="silence_save">СОХРАНИТЬ</string>
     <string name="silence_reset">СБРОСИТЬ</string>
     <string name="data_unpack_title">Добавить данные игры</string>
@@ -122,7 +131,7 @@
     <string name="data_target_data">Каталог данных игры</string>
     <string name="data_progress_title">Копирование</string>
     <string name="data_progress_percent">%1$d%%</string>
-    <string name="data_unknown">%1$s — не .obb и не .zip</string>
+    <string name="data_unknown">%1$s - не .obb и не .zip</string>
     <string name="data_no_package">%1$s принадлежит %2$s, которого нет в библиотеке</string>
     <string name="data_done_obb">%1$s добавлен</string>
     <string name="data_done_zip">Добавлено файлов: %1$d</string>

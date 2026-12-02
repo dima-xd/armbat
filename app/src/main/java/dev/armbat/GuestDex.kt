@@ -78,7 +78,7 @@ import java.util.zip.ZipFile
 object GuestDex {
 
     /** Bump when the rewrite rules or the cache layout change. */
-    private const val CACHE_VERSION = 13
+    private const val CACHE_VERSION = 14
 
     private const val CACHE_MARKER = ".ok"
     private const val DEX_CLASS_LOADER_CLASS = "Ldalvik/system/DexClassLoader;"
@@ -113,6 +113,15 @@ object GuestDex {
 
     private const val DISPLAY_CLASS = "Landroid/view/Display;"
     private const val GUEST_DISPLAY = "Ldev/armbat/GuestDisplay;"
+
+    private const val EGL10_CLASS = "Ljavax/microedition/khronos/egl/EGL10;"
+    private const val EGL11_CLASS = "Ljavax/microedition/khronos/egl/EGL11;"
+    private const val EGL14_CLASS = "Landroid/opengl/EGL14;"
+    private const val GL_SURFACE_VIEW_CLASS = "Landroid/opengl/GLSurfaceView;"
+    private const val GUEST_PRESENT = "Ldev/armbat/GuestPresent;"
+
+    /** The interfaces that declare the Java `eglSwapBuffers`. */
+    private val EGL_SWAP_CLASSES = setOf(EGL10_CLASS, EGL11_CLASS)
 
     /**
      * The calls that tell an archive which way its screen stands. Both answer
@@ -273,6 +282,10 @@ object GuestDex {
                     DEX_CLASS_LOADER_CLASS,
                     CONNECTIVITY_MANAGER_CLASS,
                     DISPLAY_CLASS,
+                    EGL10_CLASS,
+                    EGL11_CLASS,
+                    EGL14_CLASS,
+                    GL_SURFACE_VIEW_CLASS,
                 ),
             )
         ) {
@@ -358,6 +371,7 @@ object GuestDex {
                                 pendingDexLoaderObjects.clear()
                             }
                         }
+                        presentation(instruction)?.let { return it }
                         connectivityQuery(instruction)?.let { return it }
                         displayRotation(instruction)?.let { return it }
                         redirect(instruction)?.let { return it }
@@ -701,6 +715,106 @@ object GuestDex {
     private fun isSingleString(reference: MethodReference): Boolean =
         reference.parameterTypes.size == 1 &&
             reference.parameterTypes[0].toString() == "Ljava/lang/String;"
+
+    /**
+     * Sends a Java-side presentation through [GuestPresent].
+     *
+     * Some engines -- Marmalade's loader, every GLSurfaceView, anything that
+     * builds its EGL surface in Java -- never call eglCreateWindowSurface or
+     * eglSwapBuffers through this container: the framework's own EGL does it, so
+     * there is no window to redirect before the draw and no swap that reports
+     * the frame. The swap is still a call the archive makes, and the dex is
+     * rewritten anyway, so the call is pointed at [GuestPresent] instead: the
+     * same prototype, the finished frame sharpened on the way through, and the
+     * framework's answer returned unchanged. A GLSurfaceView is reached the same
+     * way at setRenderer, which is the only place its renderer loop is visible.
+     *
+     * An archive that presents from native code has none of these calls and is
+     * left exactly as it was.
+     */
+    private fun presentation(instruction: Instruction): Instruction? {
+        val reference = (instruction as? ReferenceInstruction)?.reference
+            as? MethodReference ?: return null
+        return when {
+            reference.name == "eglSwapBuffers" && reference.definingClass in EGL_SWAP_CLASSES ->
+                asStatic(
+                    instruction,
+                    ImmutableMethodReference(
+                        GUEST_PRESENT,
+                        reference.name,
+                        listOf(EGL10_CLASS) + reference.parameterTypes,
+                        reference.returnType,
+                    ),
+                )
+            reference.name == "eglSwapBuffers" && reference.definingClass == EGL14_CLASS ->
+                asStatic(
+                    instruction,
+                    ImmutableMethodReference(
+                        GUEST_PRESENT,
+                        reference.name,
+                        reference.parameterTypes,
+                        reference.returnType,
+                    ),
+                )
+            reference.name == "setRenderer" &&
+                reference.definingClass == GL_SURFACE_VIEW_CLASS &&
+                reference.parameterTypes.size == 1 ->
+                asStatic(
+                    instruction,
+                    ImmutableMethodReference(
+                        GUEST_PRESENT,
+                        reference.name,
+                        listOf(GL_SURFACE_VIEW_CLASS) + reference.parameterTypes,
+                        reference.returnType,
+                    ),
+                )
+            else -> null
+        }
+    }
+
+    /**
+     * Points a call at [target], keeping its registers.
+     *
+     * A virtual or interface call already carries its receiver as the first
+     * argument, so the static helper takes it as the leading parameter; a static
+     * call only changes its owner. Any other shape is left alone.
+     */
+    private fun asStatic(instruction: Instruction, target: MethodReference): Instruction? =
+        when (instruction) {
+            is Instruction35c -> {
+                val opcode = when (instruction.opcode) {
+                    Opcode.INVOKE_VIRTUAL, Opcode.INVOKE_INTERFACE -> Opcode.INVOKE_STATIC
+                    Opcode.INVOKE_STATIC -> Opcode.INVOKE_STATIC
+                    else -> return null
+                }
+                ImmutableInstruction35c(
+                    opcode,
+                    instruction.registerCount,
+                    instruction.registerC,
+                    instruction.registerD,
+                    instruction.registerE,
+                    instruction.registerF,
+                    instruction.registerG,
+                    target,
+                )
+            }
+            is Instruction3rc -> {
+                val opcode = when (instruction.opcode) {
+                    Opcode.INVOKE_VIRTUAL_RANGE,
+                    Opcode.INVOKE_INTERFACE_RANGE,
+                    -> Opcode.INVOKE_STATIC_RANGE
+                    Opcode.INVOKE_STATIC_RANGE -> Opcode.INVOKE_STATIC_RANGE
+                    else -> return null
+                }
+                ImmutableInstruction3rc(
+                    opcode,
+                    instruction.startRegister,
+                    instruction.registerCount,
+                    target,
+                )
+            }
+            else -> null
+        }
 
     /**
      * Redirects a connectivity question to [GuestConnectivity].

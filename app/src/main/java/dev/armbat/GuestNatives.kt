@@ -251,4 +251,16 @@ internal object GuestNatives {
      * kernel reads the choice when it is built.
      */
     external fun network(enabled: Boolean)
+
+    /**
+     * How the finished frame reaches the panel: zero leaves it exactly as the
+     * guest drew it, one sharpens it in the pass between the guest's last draw
+     * and the swap (see GuestImage). Called before the guest starts, because the
+     * native side reads it when the guest's context is created.
+     *
+     * `probePath` is where the run writes down the GL API the guest asked EGL
+     * for (see GuestImage.record), so the archive's page can say whether the
+     * pass can do anything for it.
+     */
+    external fun imageEnhance(mode: Int, probePath: String)
 }

@@ -68,21 +68,30 @@
     <string name="log_level_trace">全部</string>
 
     <string name="widescreen">宽屏</string>
-    <string name="widescreen_on">开 — 占满整个屏幕</string>
-    <string name="widescreen_off">关 — 保持应用原本的屏幕比例</string>
+    <string name="widescreen_on">开 - 占满整个屏幕</string>
+    <string name="widescreen_off">关 - 保持应用原本的屏幕比例</string>
 
     <string name="own_window">独立窗口</string>
-    <string name="own_window_on">开 — 应用在自己的任务中运行，关闭后返回书库</string>
-    <string name="own_window_off">关 — 应用在启动器内打开</string>
+    <string name="own_window_on">开 - 应用在自己的任务中运行，关闭后返回书库</string>
+    <string name="own_window_off">关 - 应用在启动器内打开</string>
     <string name="error_app_running">已有应用在运行，请先关闭它。</string>
     <string name="tap_to_close">点击关闭</string>
 
     <string name="screen_size">屏幕分辨率</string>
     <string name="refresh_rate">刷新率</string>
-    <string name="resolution_auto">自动 — 应用原本的屏幕</string>
-    <string name="resolution_native">原生 — %1$d × %2$d</string>
-    <string name="refresh_auto">自动 — 应用原本的帧率 (60 Hz)</string>
-    <string name="display_inherit">全局 — %1$s</string>
+    <string name="resolution_auto">自动 - 应用原本的屏幕</string>
+    <string name="resolution_native">原生 - %1$d × %2$d</string>
+    <string name="refresh_auto">自动 - 应用原本的帧率 (60 Hz)</string>
+    <string name="image_sharpen">图像锐化（仅 OpenGL ES 2.0）</string>
+    <string name="image_sharpen_on">开 - 在放大到屏幕前先锐化边缘。ES 1.x 应用不受影响</string>
+    <string name="image_sharpen_off">关 - 画面原样输出</string>
+    <string name="gl_api_unknown">未知</string>
+    <string name="gl_api_es1">1.x</string>
+    <string name="gl_api_es2">2.0</string>
+    <string name="gl_api_es3">3.0 -> 2.0</string>
+    <string name="gl_api_mixed">1.x 和 2.0</string>
+    <string name="gl_api_archive">%1$s（来自 APK）</string>
+    <string name="display_inherit">全局 - %1$s</string>
 
     <string name="updates">更新</string>
     <string name="update_channel">更新通道</string>

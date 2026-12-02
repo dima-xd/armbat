@@ -31,6 +31,7 @@
 #include "armbat/guest_input.h"
 #include "armbat/guest_stdio.h"
 #include "armbat/handles.h"
+#include "armbat/image_enhance.h"
 #include "armbat/jni_bridge.h"
 #include "armbat/trace.h"
 
@@ -1321,5 +1322,26 @@ Java_dev_armbat_GuestNatives_setProcessName(JNIEnv* env, jclass /*self*/, jstrin
 extern "C" JNIEXPORT void JNICALL
 Java_dev_armbat_GuestNatives_network(JNIEnv* /*env*/, jclass /*self*/, jboolean enabled) {
     armbat::SetGuestNetworkEnabled(enabled == JNI_TRUE);
+}
+
+// The picture the guest draws passes through a sharpening pass on its way to
+// the panel. Read here, before the guest's library is mapped and its context
+// exists, so nothing has to change under a half-drawn frame. The path is where
+// this run writes down which GL API the guest asked EGL for; the archive's page
+// shows it, so turning the setting on is not a guess.
+extern "C" JNIEXPORT void JNICALL
+Java_dev_armbat_GuestNatives_imageEnhance(JNIEnv* env, jclass /*self*/, jint mode,
+                                          jstring probe_path) {
+    armbat::image::Configure(mode);
+    armbat::image::ProbeFile(StringOf(env, probe_path).c_str());
+}
+
+// Called from GuestPresent, which the archive's own EGL code reaches through a
+// call injected into its dex. An application that presents from Java has no
+// window this process ever saw, so the finished frame is sharpened here, on the
+// presenting thread, with its context current and one swap away from the panel.
+extern "C" JNIEXPORT void JNICALL
+Java_dev_armbat_GuestPresent_nativePresent(JNIEnv* /*env*/, jobject /*self*/) {
+    armbat::image::PresentNow();
 }
 
