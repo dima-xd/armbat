@@ -402,20 +402,42 @@ std::size_t ImageSize3D(unsigned width, unsigned height, unsigned depth, unsigne
 // query that answers with more than one element.
 std::size_t ValueCount(unsigned pname) {
     switch (pname) {
+        // The fixed-function pipeline answers this query with its matrices, and
+        // a matrix is the longest answer any glGet* gives: sixteen elements
+        // written into a cell checked for one is sixty bytes past the buffer.
+        // glGetFloatv(GL_MODELVIEW_MATRIX) is how an ES 1.x renderer reads its
+        // transform back, so this is the common path and not a corner of it.
+        case 0x0ba6:  // GL_MODELVIEW_MATRIX
+        case 0x0ba7:  // GL_PROJECTION_MATRIX
+        case 0x0ba8:  // GL_TEXTURE_MATRIX
+        case 0x898d:  // GL_MODELVIEW_MATRIX_FLOAT_AS_INT_BITS_OES
+        case 0x898e:  // GL_PROJECTION_MATRIX_FLOAT_AS_INT_BITS_OES
+        case 0x898f:  // GL_TEXTURE_MATRIX_FLOAT_AS_INT_BITS_OES
+            return 16;
+        case 0x92be:  // GL_PRIMITIVE_BOUNDING_BOX
+            return 8;
         case 0x0ba2:  // GL_VIEWPORT
         case 0x0c10:  // GL_SCISSOR_BOX
         case 0x0c22:  // GL_COLOR_CLEAR_VALUE
         case 0x0c23:  // GL_COLOR_WRITEMASK
         case 0x8005:  // GL_BLEND_COLOR
+        case 0x0b00:  // GL_CURRENT_COLOR
+        case 0x0b03:  // GL_CURRENT_TEXTURE_COORDS
+        case 0x0b53:  // GL_LIGHT_MODEL_AMBIENT
+        case 0x0b66:  // GL_FOG_COLOR
             return 4;
+        case 0x0b02:  // GL_CURRENT_NORMAL
+        case 0x8129:  // GL_POINT_DISTANCE_ATTENUATION
+        case 0x91be:  // GL_MAX_COMPUTE_WORK_GROUP_COUNT
+        case 0x91bf:  // GL_MAX_COMPUTE_WORK_GROUP_SIZE
+            return 3;
         case 0x0b70:  // GL_DEPTH_RANGE
+        case 0x0b12:  // GL_SMOOTH_POINT_SIZE_RANGE
+        case 0x0b22:  // GL_SMOOTH_LINE_WIDTH_RANGE
         case 0x0d3a:  // GL_MAX_VIEWPORT_DIMS
         case 0x846d:  // GL_ALIASED_POINT_SIZE_RANGE
         case 0x846e:  // GL_ALIASED_LINE_WIDTH_RANGE
             return 2;
-        case 0x91be:  // GL_MAX_COMPUTE_WORK_GROUP_COUNT
-        case 0x91bf:  // GL_MAX_COMPUTE_WORK_GROUP_SIZE
-            return 3;
         default:
             return 1;
     }
@@ -429,12 +451,28 @@ std::size_t FixedQueryCount(unsigned pname) {
         case 0x0ba6:  // GL_MODELVIEW_MATRIX
         case 0x0ba7:  // GL_PROJECTION_MATRIX
         case 0x0ba8:  // GL_TEXTURE_MATRIX
-        case 0x8840:  // GL_PALETTE_MATRIX_OES
             return 16;
-        case 0x0b11:  // GL_DEPTH_RANGE
+        // 0x0b70 is GL_DEPTH_RANGE. The table reached it through a 0x0b11
+        // labelled GL_DEPTH_RANGE, which is really GL_POINT_SIZE, so the range
+        // itself fell to the default and was asked for four.
+        case 0x0b70:  // GL_DEPTH_RANGE
+        case 0x0b12:  // GL_SMOOTH_POINT_SIZE_RANGE
+        case 0x0b22:  // GL_SMOOTH_LINE_WIDTH_RANGE
         case 0x846d:  // GL_ALIASED_POINT_SIZE_RANGE
         case 0x846e:  // GL_ALIASED_LINE_WIDTH_RANGE
             return 2;
+        case 0x0b02:  // GL_CURRENT_NORMAL
+        case 0x8129:  // GL_POINT_DISTANCE_ATTENUATION
+            return 3;
+        // Both answer with a single element, and both were asked for more:
+        // GL_POINT_SIZE for two, under the comment above, and
+        // GL_MATRIX_PALETTE_OES -- the enable bit of OES_matrix_palette rather
+        // than a matrix -- for sixteen. Over-asking overran nothing here,
+        // because this table's default is longer and not shorter, but a guest
+        // whose cell ends the mapping had the query refused instead of served.
+        case 0x0b11:  // GL_POINT_SIZE
+        case 0x8840:  // GL_MATRIX_PALETTE_OES
+            return 1;
         default:
             return 4;
     }
