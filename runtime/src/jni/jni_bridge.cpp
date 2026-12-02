@@ -451,11 +451,27 @@ struct JniBridge::Impl {
         // Shallow Java size this reference keeps alive, when it is known. Arrays
         // are the ones that matter: a decoded image is a quarter of a megabyte.
         std::uint32_t bytes = 0;
+        // Guest address of a Dalvik-shaped copy of this array: 8-byte header,
+        // length at +8, elements at +16. Native code written for Dalvik reads a
+        // jbyte[] through those offsets instead of calling JNI, so an array the
+        // guest gets as a small integer handle faults on the first element.
+        std::uint32_t mirror = 0;
+        std::uint32_t mirror_length = 0;
+        // Element descriptor of the copy ('B', 'I', ...), 0 when there is none.
+        char mirror_kind = 0;
+        // Set when the guest was handed the copy since Java last saw it. A
+        // clean copy can be refreshed from Java; a dirty one is the newer side
+        // and must reach Java before it is overwritten.
+        bool mirror_dirty = false;
     };
     std::vector<Ref> refs;
     std::vector<std::uint32_t> free_refs;
     std::uint32_t next_generation = 0;
     std::unordered_map<jobject, std::uint32_t> ref_ids;
+    // Guest copies are addresses, and reference indices are small, so every
+    // handle at or above this value is a mirror address rather than a slot.
+    static constexpr std::uint32_t kMirrorBase = 0x01000000;
+    std::unordered_map<std::uint32_t, std::uint32_t> mirror_slots;
 
     // Local references the guest has handed out and not deleted. The platform
     // frees them when the native call that made them returns; the container
@@ -784,8 +800,13 @@ struct JniBridge::Impl {
     // made (and so may delete the local reference ART made for it). A reference
     // ART passes into a native method belongs to the Java frame and is left
     // alone.
+    // `array_kind` is the element descriptor when the caller knows from the
+    // signature that the object is a one-dimensional primitive array. Such an
+    // array gets a guest copy and the guest sees its address, because native
+    // code built against Dalvik reads the payload at +16 instead of calling
+    // Get<Type>ArrayElements.
     std::uint32_t Handle(JNIEnv* env, jobject object, std::size_t bytes = 0,
-                         bool own_local = true) {
+                         bool own_local = true, char array_kind = 0) {
         if (env->ExceptionCheck()) {
             // CheckJNI kills the process when a global ref is made with a pending
             // exception; a device running the same app non-debuggable would just
@@ -834,7 +855,10 @@ struct JniBridge::Impl {
                 if (own_local) {
                     ReleaseIfLocal(env, object);
                 }
-                return known->second;
+                if (array_kind != 0) {
+                    EnsureArrayMirrorLocked(env, known->second, array_kind);
+                }
+                return VisibleLocked(known->second);
             }
             ref_ids.erase(known);
         }
@@ -857,11 +881,14 @@ struct JniBridge::Impl {
             refs[handle - 1].bytes = tracked;
             local_ref_bytes.fetch_add(tracked, std::memory_order_relaxed);
         }
+        if (array_kind != 0) {
+            EnsureArrayMirrorLocked(env, handle, array_kind);
+        }
         TrackLocal(handle);
         if (own_local) {
             ReleaseIfLocal(env, object);
         }
-        return handle;
+        return VisibleLocked(handle);
     }
 
     // A handle the guest keeps for the life of the process. The reference is
@@ -876,7 +903,7 @@ struct JniBridge::Impl {
         const auto known = ref_ids.find(object);
         if (known != ref_ids.end() &&
             env->IsSameObject(refs[known->second - 1].object, object)) {
-            return known->second;
+            return VisibleLocked(known->second);
         }
         jobject kept = env->NewGlobalRef(object);
         if (kept == nullptr) {
@@ -900,6 +927,283 @@ struct JniBridge::Impl {
         return static_cast<std::uint32_t>(refs.size());
     }
 
+    // Width of one element of a primitive array kind, or 0 when the kind is not
+    // a primitive array. `kind` is a JNI descriptor character.
+    static std::size_t ElementWidth(char kind) {
+        switch (kind) {
+            case 'Z':
+            case 'B':
+                return 1;
+            case 'C':
+            case 'S':
+                return 2;
+            case 'I':
+            case 'F':
+                return 4;
+            case 'J':
+            case 'D':
+                return 8;
+            default:
+                return 0;
+        }
+    }
+
+    // JNI descriptor character of the primitive array element type C++ uses.
+    template <typename T>
+    static constexpr char ElementKindOf() {
+        if constexpr (std::is_same_v<T, jboolean>) {
+            return 'Z';
+        } else if constexpr (std::is_same_v<T, jbyte>) {
+            return 'B';
+        } else if constexpr (std::is_same_v<T, jchar>) {
+            return 'C';
+        } else if constexpr (std::is_same_v<T, jshort>) {
+            return 'S';
+        } else if constexpr (std::is_same_v<T, jint>) {
+            return 'I';
+        } else if constexpr (std::is_same_v<T, jlong>) {
+            return 'J';
+        } else if constexpr (std::is_same_v<T, jfloat>) {
+            return 'F';
+        } else {
+            return 'D';
+        }
+    }
+
+    // The element kind of a one-dimensional primitive array signature ("[B",
+    // "[I", ...), or 0 when the signature names anything else. Object and
+    // multi-dimensional arrays stay plain handles: their elements are
+    // references, and a guest-side copy could not keep them meaningful.
+    static char ArrayElementKind(const char* descriptor) {
+        if (descriptor == nullptr || descriptor[0] != '[') {
+            return 0;
+        }
+        return ElementWidth(descriptor[1]) != 0 ? descriptor[1] : 0;
+    }
+
+    template <typename T>
+    static void CopyElements(JNIEnv* env, jobject array, void* data, std::size_t length,
+                             bool to_guest) {
+        const auto start = static_cast<jsize>(0);
+        const auto count = static_cast<jsize>(length);
+        if (to_guest) {
+            HostGetArrayRegion<T>(env, static_cast<jarray>(array), start, count,
+                                  static_cast<T*>(data));
+        } else {
+            HostSetArrayRegion<T>(env, static_cast<jarray>(array), start, count,
+                                  static_cast<const T*>(data));
+        }
+    }
+
+    // Moves a mirrored array between Java and its guest copy. Reading the Java
+    // object fills the copy; writing it back is what makes a guest routine that
+    // filled the array visible to Java.
+    void CopyArrayData(JNIEnv* env, jobject array, char kind, std::uint32_t guest,
+                       std::uint32_t length, bool to_guest) {
+        void* data = arena.Ptr(guest + 16);
+        switch (kind) {
+            case 'Z':
+                CopyElements<jboolean>(env, array, data, length, to_guest);
+                break;
+            case 'B':
+                CopyElements<jbyte>(env, array, data, length, to_guest);
+                break;
+            case 'C':
+                CopyElements<jchar>(env, array, data, length, to_guest);
+                break;
+            case 'S':
+                CopyElements<jshort>(env, array, data, length, to_guest);
+                break;
+            case 'I':
+                CopyElements<jint>(env, array, data, length, to_guest);
+                break;
+            case 'J':
+                CopyElements<jlong>(env, array, data, length, to_guest);
+                break;
+            case 'F':
+                CopyElements<jfloat>(env, array, data, length, to_guest);
+                break;
+            case 'D':
+                CopyElements<jdouble>(env, array, data, length, to_guest);
+                break;
+            default:
+                break;
+        }
+    }
+
+    // The reference slot a guest handle names. An ordinary handle is the slot
+    // itself; anything at or above kMirrorBase is a copy address and is looked
+    // up in its own table.
+    bool IndexLocked(std::uint32_t handle, std::uint32_t* index) const {
+        if (handle >= kMirrorBase) {
+            const auto found = mirror_slots.find(handle);
+            if (found == mirror_slots.end()) {
+                return false;
+            }
+            const std::uint32_t slot = found->second;
+            // The heap hands a freed block to the next copy, so an address that
+            // outlived its reference would otherwise name its successor.
+            if (slot == 0 || slot > refs.size() || refs[slot - 1].mirror != handle) {
+                return false;
+            }
+            *index = slot;
+            return true;
+        }
+        if (handle == 0 || handle > refs.size()) {
+            return false;
+        }
+        *index = handle;
+        return true;
+    }
+
+    // What the guest knows a reference by: the copy address for a mirrored
+    // array, the slot for everything else.
+    std::uint32_t VisibleLocked(std::uint32_t index) const {
+        const Ref& entry = refs[index - 1];
+        return entry.mirror != 0 ? entry.mirror : index;
+    }
+
+    // Caller holds refs_mutex. Builds the guest copy of an array. Dalvik's
+    // ArrayObject is an 8-byte object header, the length at +8 and the payload
+    // at +16, and native code built for it reads a jbyte[] through exactly
+    // those offsets instead of asking JNI for the contents.
+    bool CreateMirrorLocked(JNIEnv* env, std::uint32_t index, char kind) {
+        const std::size_t width = ElementWidth(kind);
+        Ref& entry = refs[index - 1];
+        if (width == 0 || entry.object == nullptr || entry.mirror != 0) {
+            return false;
+        }
+        const jsize length = env->GetArrayLength(static_cast<jarray>(entry.object));
+        if (length < 0) {
+            return false;
+        }
+        const std::uint64_t bytes = 16u + static_cast<std::uint64_t>(length) * width;
+        if (bytes > 0x3FFFFFFFu) {
+            return false;
+        }
+        const std::uint32_t guest = container.Heap().Allocate(static_cast<std::uint32_t>(bytes));
+        if (guest == 0) {
+            if (LogAllowed("jni-mirror-room", 4)) {
+                ARMBAT_LOG_ERROR("Armbat", "jni: no guest room for a %llu-byte array copy",
+                                 static_cast<unsigned long long>(bytes));
+            }
+            return false;
+        }
+        auto* header = reinterpret_cast<std::uint32_t*>(arena.Ptr(guest));
+        header[0] = 0;  // class: the guest never reads it, only the payload
+        header[1] = 0;  // lock word
+        header[2] = static_cast<std::uint32_t>(length);
+        header[3] = 0;  // padding that puts the payload at +16
+        entry.mirror = guest;
+        entry.mirror_length = static_cast<std::uint32_t>(length);
+        entry.mirror_kind = kind;
+        mirror_slots.emplace(guest, index);
+        // The copy starts as whatever Java holds now, and the guest is about to
+        // be handed it; from here on the guest may write into it.
+        CopyArrayData(env, entry.object, kind, guest, entry.mirror_length, true);
+        entry.mirror_dirty = true;
+        return true;
+    }
+
+    // Caller holds refs_mutex. Gives an array the copy the guest expects and
+    // answers with its address, or 0 when the array cannot be mirrored.
+    std::uint32_t EnsureArrayMirrorLocked(JNIEnv* env, std::uint32_t index, char kind) {
+        Ref& entry = refs[index - 1];
+        if (entry.mirror != 0) {
+            if (entry.mirror_kind != kind) {
+                return 0;
+            }
+            // Java may have changed the array since the guest last saw it, but
+            // only while the guest holds no writes of its own.
+            if (!entry.mirror_dirty) {
+                CopyArrayData(env, entry.object, kind, entry.mirror, entry.mirror_length, true);
+            }
+            entry.mirror_dirty = true;
+            return entry.mirror;
+        }
+        if (!CreateMirrorLocked(env, index, kind)) {
+            return 0;
+        }
+        return entry.mirror;
+    }
+
+    // Caller holds refs_mutex. Gives a reference made from another one the same
+    // kind of copy: the guest treats every reference to an array as a Dalvik
+    // object pointer, so one left as an index would fault on first use.
+    void AdoptMirrorLocked(JNIEnv* env, std::uint32_t source, std::uint32_t index) {
+        std::uint32_t from = 0;
+        if (!IndexLocked(source, &from)) {
+            return;
+        }
+        const Ref& parent = refs[from - 1];
+        if (parent.mirror == 0) {
+            return;
+        }
+        CreateMirrorLocked(env, index, parent.mirror_kind);
+    }
+
+    // Hands the guest's writes back to Java before Java sees the object. Only a
+    // copy the guest was given since the last flush can hold anything newer
+    // than Java's object; one nobody touched is left alone.
+    void FlushMirror(std::uint32_t handle) {
+        JNIEnv* env = HostEnv();
+        if (env == nullptr || env->ExceptionCheck()) {
+            return;
+        }
+        const std::lock_guard lock(refs_mutex);
+        std::uint32_t index = 0;
+        if (!IndexLocked(handle, &index)) {
+            return;
+        }
+        Ref& entry = refs[index - 1];
+        if (entry.mirror == 0 || entry.mirror_kind == 0 || !entry.mirror_dirty) {
+            return;
+        }
+        CopyArrayData(env, entry.object, entry.mirror_kind, entry.mirror, entry.mirror_length,
+                      false);
+        entry.mirror_dirty = false;
+    }
+
+    // The arrays a native call was handed live in its frame, and the guest may
+    // have written into their copies instead of going through Set*ArrayRegion.
+    // Java reads those objects as soon as the native returns, so the copies of
+    // this call -- and only this call -- go back before it does.
+    void FlushFrameMirrors(std::size_t base) {
+        JNIEnv* env = HostEnv();
+        if (env == nullptr || env->ExceptionCheck()) {
+            return;
+        }
+        const std::lock_guard lock(refs_mutex);
+        if (base >= g_local_frames.size()) {
+            return;
+        }
+        for (const PendingRef& pending : g_local_frames[base]) {
+            std::uint32_t index = 0;
+            if (!IndexLocked(pending.handle, &index)) {
+                continue;
+            }
+            Ref& entry = refs[index - 1];
+            if (entry.mirror == 0 || entry.mirror_kind == 0 || !entry.mirror_dirty) {
+                continue;
+            }
+            CopyArrayData(env, entry.object, entry.mirror_kind, entry.mirror,
+                          entry.mirror_length, false);
+            entry.mirror_dirty = false;
+        }
+    }
+
+    // Java now holds newer contents than the guest copy: the guest wrote the
+    // array through a JNI call and expects Java's object, not its own copy, to
+    // be the result. A later flush must not undo that write.
+    void MarkMirrorClean(std::uint32_t handle) {
+        const std::lock_guard lock(refs_mutex);
+        std::uint32_t index = 0;
+        if (!IndexLocked(handle, &index)) {
+            return;
+        }
+        refs[index - 1].mirror_dirty = false;
+    }
+
     // Frees one handle. A handle of the other kind was not ours to free: the
     // guest is deleting a reference it never owned. A generation of zero means
     // "whatever occupies the slot now", which is what an explicit
@@ -918,10 +1222,11 @@ struct JniBridge::Impl {
     void ReleaseRefLocked(std::uint32_t handle, bool guest_owned,
                           std::uint32_t generation = 0) {
         JNIEnv* env = HostEnv();
-        if (env == nullptr || handle == 0 || handle > refs.size()) {
+        std::uint32_t index = 0;
+        if (env == nullptr || !IndexLocked(handle, &index)) {
             return;
         }
-        Ref& entry = refs[handle - 1];
+        Ref& entry = refs[index - 1];
         if (entry.object == nullptr || entry.guest_owned != guest_owned) {
             return;
         }
@@ -934,6 +1239,10 @@ struct JniBridge::Impl {
             const std::size_t tracked = local_ref_bytes.load(std::memory_order_relaxed);
             local_ref_bytes.store(tracked >= entry.bytes ? tracked - entry.bytes : 0,
                                   std::memory_order_relaxed);
+        }
+        if (entry.mirror != 0) {
+            mirror_slots.erase(entry.mirror);
+            container.Heap().Release(entry.mirror);
         }
         env->DeleteGlobalRef(entry.object);
         ref_ids.erase(entry.object);
@@ -960,20 +1269,21 @@ struct JniBridge::Impl {
     // to keep the reference alive until the call is over.
     void MarkDeleted(std::uint32_t handle, bool guest_owned) {
         const std::lock_guard lock(refs_mutex);
-        if (handle == 0 || handle > refs.size()) {
+        std::uint32_t index = 0;
+        if (!IndexLocked(handle, &index)) {
             return;
         }
-        Ref& entry = refs[handle - 1];
+        Ref& entry = refs[index - 1];
         if (entry.object == nullptr || entry.guest_owned != guest_owned || entry.deleted) {
             return;
         }
         entry.deleted = true;
         ref_ids.erase(entry.object);
         if (!g_local_frames.empty()) {
-            g_local_frames.back().push_back(PendingRef{handle, entry.generation, guest_owned});
+            g_local_frames.back().push_back(PendingRef{index, entry.generation, guest_owned});
             return;
         }
-        ReleaseRef(handle, guest_owned, entry.generation);
+        ReleaseRefLocked(index, guest_owned, entry.generation);
     }
 
     // Drops the local references the guest stopped using once its list is over
@@ -1119,10 +1429,19 @@ struct JniBridge::Impl {
         if (handle == 0 || g_local_frames.empty()) {
             return;
         }
+        // The frame holds slots, the guest answers with whatever it was given:
+        // a slot for an object, the copy address for a mirrored array.
+        std::uint32_t index = 0;
+        {
+            const std::lock_guard lock(refs_mutex);
+            if (!IndexLocked(handle, &index)) {
+                return;
+            }
+        }
         std::vector<PendingRef>& frame = g_local_frames.back();
         bool found = false;
         for (auto it = frame.begin(); it != frame.end();) {
-            if (it->handle == handle) {
+            if (it->handle == index) {
                 g_deferred_return = *it;
                 it = frame.erase(it);
                 found = true;
@@ -1135,7 +1454,8 @@ struct JniBridge::Impl {
 
     jobject Resolve(std::uint32_t handle) const {
         const std::lock_guard lock(refs_mutex);
-        if (handle == 0 || handle > refs.size()) {
+        std::uint32_t index = 0;
+        if (!IndexLocked(handle, &index)) {
             if (handle != 0) {
                 ARMBAT_LOG_ERROR("Armbat",
                                     "jni: #%zu at 0x%08x has a bad handle %u (refs=%zu)",
@@ -1143,8 +1463,8 @@ struct JniBridge::Impl {
             }
             return nullptr;
         }
-        refs[handle - 1].touched = true;
-        return refs[handle - 1].object;
+        refs[index - 1].touched = true;
+        return refs[index - 1].object;
     }
 
     // The bridge never hands out a pointer into Java's own string: every block
@@ -1163,10 +1483,11 @@ struct JniBridge::Impl {
     // asked for: a global when it made one itself, a local otherwise.
     jint RefType(std::uint32_t handle) const {
         const std::lock_guard lock(refs_mutex);
-        if (handle == 0 || handle > refs.size() || refs[handle - 1].object == nullptr) {
+        std::uint32_t index = 0;
+        if (!IndexLocked(handle, &index) || refs[index - 1].object == nullptr) {
             return JNIInvalidRefType;
         }
-        return refs[handle - 1].guest_owned ? JNIGlobalRefType : JNILocalRefType;
+        return refs[index - 1].guest_owned ? JNIGlobalRefType : JNILocalRefType;
     }
 
     // ---- guest tables -----------------------------------------------------
@@ -1498,7 +1819,8 @@ struct JniBridge::Impl {
             const std::lock_guard lock(refs_mutex);
             const std::uint32_t handle = InsertRef(global, true);
             ref_ids.emplace(global, handle);
-            call.Return(handle);
+            AdoptMirrorLocked(env, call.Arg(1), handle);
+            call.Return(VisibleLocked(handle));
         });
         add(JNI_IDX(NewLocalRef), [this](HleCall& call) {
             // A JNI reference has a lifetime of its own: deleting the one this
@@ -1522,7 +1844,8 @@ struct JniBridge::Impl {
             // handle per host reference, and this entry owns a reference of its
             // own that its own release has to delete.
             TrackLocal(handle);
-            call.Return(handle);
+            AdoptMirrorLocked(env, call.Arg(1), handle);
+            call.Return(VisibleLocked(handle));
         });
         add(JNI_IDX(DeleteGlobalRef), [this](HleCall& call) {
             MarkDeleted(call.Arg(1), true);
@@ -1548,7 +1871,8 @@ struct JniBridge::Impl {
             const std::lock_guard lock(refs_mutex);
             const std::uint32_t handle = InsertRef(global, true);
             ref_ids.emplace(global, handle);
-            call.Return(handle);
+            AdoptMirrorLocked(env, call.Arg(1), handle);
+            call.Return(VisibleLocked(handle));
         });
         add(JNI_IDX(DeleteWeakGlobalRef), [this](HleCall& call) {
             MarkDeleted(call.Arg(1), true);
@@ -1577,6 +1901,17 @@ struct JniBridge::Impl {
             // below, which is where a device puts it too.
             JNIEnv* env = HostEnv();
             jobject kept = Resolve(call.Arg(1));
+            // The array kind is read before the pop: the entry that carries it
+            // is one of the references the pop releases, and the copy made below
+            // belongs to the new entry.
+            char kind = 0;
+            {
+                const std::lock_guard lock(refs_mutex);
+                std::uint32_t source = 0;
+                if (IndexLocked(call.Arg(1), &source)) {
+                    kind = refs[source - 1].mirror_kind;
+                }
+            }
             if (g_local_frames.empty()) {
                 call.Return(call.Arg(1));
                 return;
@@ -1592,8 +1927,11 @@ struct JniBridge::Impl {
             }
             const std::lock_guard lock(refs_mutex);
             const std::uint32_t handle = InsertRef(strong, false);
+            if (kind != 0) {
+                CreateMirrorLocked(env, handle, kind);
+            }
             TrackLocal(handle);
-            call.Return(handle);
+            call.Return(VisibleLocked(handle));
         });
 
         add(JNI_IDX(NewStringUTF), [this](HleCall& call) {
@@ -2174,6 +2512,7 @@ struct JniBridge::Impl {
         });
         add(JNI_IDX(SetObjectArrayElement), [this](HleCall& call) {
             JNIEnv* env = HostEnv();
+            FlushMirror(call.Arg(3));
             env->SetObjectArrayElement(static_cast<jobjectArray>(Resolve(call.Arg(1))),
                                        static_cast<jsize>(call.Arg(2)), Resolve(call.Arg(3)));
         });
@@ -2706,6 +3045,9 @@ struct JniBridge::Impl {
         if (length > 0) {
             HostGetArrayRegion<T>(env, array, 0, length,
                                   reinterpret_cast<T*>(arena.Ptr(block)));
+            // The guest just read Java's contents into a block of its own, so
+            // Java's object is what a later flush must not be overwritten with.
+            MarkMirrorClean(call.Arg(1));
         }
         // The pointer is handed out as a copy, so it has to keep following the
         // array: see ElementsAlias.
@@ -2734,6 +3076,9 @@ struct JniBridge::Impl {
             if (length > 0 && arena.IsMapped(block, bytes)) {
                 HostSetArrayRegion<T>(env, array, 0, length,
                                       reinterpret_cast<const T*>(arena.Ptr(block)));
+                // The guest wrote through the alias block, so Java's copy is
+                // ahead of the Dalvik-shaped mirror made earlier.
+                MarkMirrorClean(call.Arg(1));
             }
         }
         // JNI_COMMIT asks for the contents and keeps the buffer: the caller goes
@@ -2792,6 +3137,9 @@ struct JniBridge::Impl {
         if (elements > 0) {
             HostGetArrayRegion<T>(env, array, start, elements,
                                   reinterpret_cast<T*>(arena.Ptr(block)));
+            // Java's contents are now in the caller's buffer; the copy the
+            // guest may still hold is older and must not be flushed back.
+            MarkMirrorClean(call.Arg(1));
             if (env->ExceptionCheck() && LogAllowed("jni-region-threw", 8)) {
                 ARMBAT_LOG_ERROR("Armbat", "jni: GetArrayRegion of %d elements threw", length);
             }
@@ -2818,6 +3166,9 @@ struct JniBridge::Impl {
         if (elements > 0) {
             HostSetArrayRegion<T>(env, array, start, elements,
                                   reinterpret_cast<const T*>(arena.Ptr(block)));
+            // Java's copy is now the newer one: a flush of the guest-side copy
+            // would undo exactly this write.
+            MarkMirrorClean(call.Arg(1));
         }
     }
 
@@ -2827,7 +3178,7 @@ struct JniBridge::Impl {
         const jsize length = static_cast<jsize>(call.Arg(1));
         const std::size_t bytes =
             length > 0 ? static_cast<std::size_t>(length) * sizeof(T) + 16 : 0;
-        call.Return(Handle(env, HostNewArray<T>(env, length), bytes));
+        call.Return(Handle(env, HostNewArray<T>(env, length), bytes, true, ElementKindOf<T>()));
     }
 
     template <typename T, typename Add>
@@ -3137,7 +3488,12 @@ struct JniBridge::Impl {
             const bool object = signature[start] == 'L' || signature[start] == '[';
             jvalue value{};
             if (object) {
-                value.l = Resolve(in.Word());
+                const std::uint32_t handle = in.Word();
+                // The guest may have written straight into the copy of an array
+                // it is now passing to Java: the copy has to be in Java's object
+                // before the call runs, not after.
+                FlushMirror(handle);
+                value.l = Resolve(handle);
             } else {
                 switch (kind) {
                     case 'Z': value.z = static_cast<jboolean>(in.Word()); break;
@@ -3327,7 +3683,8 @@ struct JniBridge::Impl {
                 } else {
                     value = env->CallObjectMethodA(object, method, args);
                 }
-                call.Return(Handle(env, value, ArrayBytesOf(env, value, result_descriptor)));
+                call.Return(Handle(env, value, ArrayBytesOf(env, value, result_descriptor), true,
+                                   ArrayElementKind(result_descriptor)));
                 return;
             }
         }
@@ -3666,6 +4023,9 @@ struct JniBridge::Impl {
                     break;
                 }
                 default: {
+                    // The guest may have filled the array through its copy;
+                    // Java has to see those bytes, not the ones from before.
+                    FlushMirror(call.Arg(3));
                     jobject v = Resolve(call.Arg(3));
                     if (is_static) env->SetStaticObjectField(cls, ref.field, v);
                     else env->SetObjectField(object, ref.field, v);
@@ -3734,7 +4094,8 @@ struct JniBridge::Impl {
             default: {
                 jobject v = is_static ? env->GetStaticObjectField(cls, ref.field)
                                       : env->GetObjectField(object, ref.field);
-                call.Return(Handle(env, v, ArrayBytesOf(env, v, ref.signature.c_str())));
+                call.Return(Handle(env, v, ArrayBytesOf(env, v, ref.signature.c_str()), true,
+                                   ArrayElementKind(ref.signature.c_str())));
                 break;
             }
         }
@@ -4185,28 +4546,44 @@ std::uint64_t JniBridge::Impl::Dispatch(std::uint64_t* frame, std::uint64_t* sta
             // 32-bit guest can name it. Resolve() here looked up the host pointer
             // as if it were one of our handles and produced null, which is how
             // setUpBreakpad(String) kept receiving a null path.
+            char array_kind = 0;
             if (type == 'L') {
                 while (i < signature.size() && signature[i] != ';') {
                     ++i;
                 }
                 ++i;
             } else {
-                ++i;
-                while (i < signature.size() && signature[i] == '[') {
-                    ++i;
-                }
-                if (i < signature.size() && signature[i] == 'L') {
+                ++i;  // the '[' the switch stopped at
+                if (i < signature.size() && signature[i] == '[') {
+                    // Multi dimensional: the guest sees the outer array only,
+                    // and there is no primitive payload for it.
+                    while (i < signature.size() && signature[i] == '[') {
+                        ++i;
+                    }
+                    if (i < signature.size() && signature[i] == 'L') {
+                        while (i < signature.size() && signature[i] != ';') {
+                            ++i;
+                        }
+                        ++i;
+                    } else if (i < signature.size()) {
+                        ++i;
+                    }
+                } else if (i < signature.size() && signature[i] == 'L') {
                     while (i < signature.size() && signature[i] != ';') {
                         ++i;
                     }
                     ++i;
-                } else if (i < signature.size()) {
-                    ++i;  // primitive element type of an array
+                } else if (i < signature.size() && ElementWidth(signature[i]) != 0) {
+                    // One dimensional primitive array: the guest may read and
+                    // write its payload through the Dalvik object layout.
+                    array_kind = signature[i];
+                    ++i;
                 }
             }
             // ART's own reference from the native method's frame: not ours to
             // delete.
-            args.push_back(Handle(env, reinterpret_cast<jobject>(next_pointer()), 0, false));
+            args.push_back(Handle(env, reinterpret_cast<jobject>(next_pointer()), 0, false,
+                                  array_kind));
             break;
         }
         case 'F':
@@ -4293,6 +4670,10 @@ std::uint64_t JniBridge::Impl::Dispatch(std::uint64_t* frame, std::uint64_t* sta
         r1 = 0;
     }
 
+    // Java reads an array argument as soon as this method returns, so what the
+    // guest wrote into its copy has to be in Java's own object by then.
+    FlushFrameMirrors(frame_base);
+
     // Java reads a direct buffer as soon as this method returns, so anything the
     // guest wrote into the arena copy has to be in Java's own memory by then.
     FlushDirectBuffers();
@@ -4309,6 +4690,9 @@ std::uint64_t JniBridge::Impl::Dispatch(std::uint64_t* frame, std::uint64_t* sta
             return 0;
         case 'L':
         case '[': {
+            // A native that answers with an array may have built or changed it in
+            // the guest copy, and Java reads it as soon as this returns.
+            FlushMirror(r0);
             jobject result = Resolve(r0);
             if (result == nullptr) {
                 static std::atomic<int> reported{0};
