@@ -303,8 +303,14 @@ enum SyscallNumber : std::uint32_t {
     // network thread, for one -- lands here instead of on 252.
     kSysEpollPwait = 346,
     kSysTimerfdCreate = 350,
-    kSysTimerfdSettime = 351,
-    kSysTimerfdGettime = 352,
+    // ARM puts eventfd on 351 and fallocate on 352; timerfd's other two are
+    // 353 and 354. Numbering them straight after timerfd_create left every
+    // guest timerfd_settime and timerfd_gettime answering ENOSYS, so a guest
+    // got a descriptor from timerfd_create that it could never arm or read,
+    // and an eventfd or fallocate call landed in a timerfd handler that read
+    // its own arguments as itimerspec pointers.
+    kSysTimerfdSettime = 353,
+    kSysTimerfdGettime = 354,
     // 335/336 are the ARM numbers for pselect6/ppoll; bionic's select() and
     // poll() wrappers land on exactly these two. Naming pselect6 400 left
     // every guest select() answering ENOSYS.
@@ -4334,6 +4340,9 @@ std::int32_t GuestKernel::Dispatch(std::uint32_t number, const std::uint32_t* ar
 
     case kSysTimerfdCreate: {
         const int fd = ::timerfd_create(static_cast<int>(args[0]), static_cast<int>(args[1]));
+        if (fd >= 0) {
+            TrackGuestFd(fd);
+        }
         return fd < 0 ? -errno : fd;
     }
 
