@@ -7,6 +7,7 @@
 
 #include <atomic>
 #include <sys/mman.h>
+#include <sys/uio.h>
 #include <sys/stat.h>
 
 #include <algorithm>
@@ -253,6 +254,42 @@ constexpr bool NullIsAJavaValue(std::size_t index) {
         // Null from ExceptionOccurred is how it says "no exception".
         return index == JNI_IDX(ExceptionOccurred);
     }
+}
+
+// Moves bytes between the arena and memory this process does not own, with the
+// kernel making the copy, so a range whose owner has not mapped it answers
+// EFAULT instead of killing us.
+//
+// A direct buffer's memory belongs to whoever made it, and MediaCodec maps an
+// input buffer when it hands it over rather than when it lists it, so the
+// address a ByteBuffer carries can be unreadable at the moment the guest asks
+// for it and readable later, or the other way round after a flush or a
+// release. Asking whether a range is mapped and copying after does not help:
+// the owner works on its own thread, so the answer can go stale between the
+// question and the copy. Only a copy the kernel checks as it makes it is safe.
+// process_vm_readv is the one such call an application may use here, since
+// /proc/self/mem is refused to an untrusted app.
+bool CopyForeign(void* here, void* there, std::size_t length, bool from_there) {
+    if (length == 0) {
+        return true;
+    }
+    static const pid_t self = ::getpid();
+    std::size_t done = 0;
+    while (done < length) {
+        ::iovec local{static_cast<std::byte*>(here) + done, length - done};
+        ::iovec remote{static_cast<std::byte*>(there) + done, length - done};
+        const ssize_t moved = from_there
+                                  ? ::process_vm_readv(self, &local, 1, &remote, 1, 0)
+                                  : ::process_vm_writev(self, &local, 1, &remote, 1, 0);
+        if (moved <= 0) {
+            if (moved < 0 && errno == EINTR) {
+                continue;
+            }
+            return false;
+        }
+        done += static_cast<std::size_t>(moved);
+    }
+    return true;
 }
 
 std::string BinaryName(const std::string& descriptor) {
@@ -1567,7 +1604,9 @@ struct JniBridge::Impl {
             }
             mirror.handed_out = true;
             ++mirror_pending;
-            std::memcpy(arena.Ptr(mirror.guest), host, mirror.capacity);
+            if (!CopyForeign(arena.Ptr(mirror.guest), host, mirror.capacity, true)) {
+                NoteMirrorUnreadable(mirror, true);
+            }
             return mirror.guest;
         }
         if (mirrors.size() >= kMirrorLimit) {
@@ -1599,7 +1638,13 @@ struct JniBridge::Impl {
             container.Heap().Release(guest);
             return 0;
         }
-        std::memcpy(arena.Ptr(guest), host, static_cast<std::size_t>(bytes_needed));
+        if (!CopyForeign(arena.Ptr(guest), host, static_cast<std::size_t>(bytes_needed), true)) {
+            // Nothing to copy yet. The guest still needs an address it can use,
+            // and the contents arrive at the next boundary once the owner has
+            // mapped the block, so hand over a zeroed copy rather than null:
+            // null is what the caller dereferences.
+            std::memset(arena.Ptr(guest), 0, static_cast<std::size_t>(bytes_needed));
+        }
         mirrors.push_back(DirectMirror{kept, host, guest, bytes_needed, true, MirrorThread()});
         mirror_count.store(mirrors.size(), std::memory_order_release);
         ++mirror_pending;
@@ -1634,6 +1679,21 @@ struct JniBridge::Impl {
         return elements * width;
     }
 
+    // Says once in a while that a mirror could not be copied. The mirror is
+    // kept either way: a block its owner has not mapped yet is handed over
+    // later, and one that has been released may be handed out again, so the
+    // copy is simply skipped this time rather than given up on for good.
+    void NoteMirrorUnreadable(const DirectMirror& mirror, bool reading) {
+        if (!LogAllowed("jni-mirror-unmapped", 8)) {
+            return;
+        }
+        ARMBAT_LOG_WARN("Armbat",
+                        "jni: a mirrored direct buffer of %llu bytes is not mapped by its "
+                        "owner, skipping the %s",
+                        static_cast<unsigned long long>(mirror.capacity),
+                        reading ? "refresh" : "write back");
+    }
+
     // Writes back the mirrored buffers the guest was handed since the last
     // flush. Called where control passes to Java: at the end of a native method
     // Java called and before a Java method the guest calls. Without a boundary
@@ -1650,7 +1710,9 @@ struct JniBridge::Impl {
             if (!mirror.handed_out || mirror.owner != thread) {
                 continue;
             }
-            std::memcpy(mirror.host, arena.Ptr(mirror.guest), mirror.capacity);
+            if (!CopyForeign(arena.Ptr(mirror.guest), mirror.host, mirror.capacity, false)) {
+                NoteMirrorUnreadable(mirror, false);
+            }
             mirror.handed_out = false;
         }
         mirror_pending = 0;
@@ -1671,7 +1733,9 @@ struct JniBridge::Impl {
             if (mirror.handed_out) {
                 continue;
             }
-            std::memcpy(arena.Ptr(mirror.guest), mirror.host, mirror.capacity);
+            if (!CopyForeign(arena.Ptr(mirror.guest), mirror.host, mirror.capacity, true)) {
+                NoteMirrorUnreadable(mirror, true);
+            }
         }
     }
 
