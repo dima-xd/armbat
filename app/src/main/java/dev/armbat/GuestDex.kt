@@ -133,13 +133,19 @@ object GuestDex {
      * The questions whose answer tells an archive whether the phone is online.
      * A guest that asks any of these is asking about itself, so the answer is
      * the container's switch; see [GuestConnectivity].
+     *
+     * Each name lists the overloads the container implements, receiver aside,
+     * because a redirect is only safe when the matching static method exists.
+     * `getNetworkInfo` is overloaded by the platform (a slot number and a
+     * resolved `Network`), and rewriting a call the helper does not declare
+     * trades a wrong answer for a `NoSuchMethodError` in the guest.
      */
-    private val CONNECTIVITY_QUERIES = setOf(
-        "getActiveNetworkInfo",
-        "getNetworkInfo",
-        "getAllNetworkInfo",
-        "getActiveNetwork",
-        "getNetworkCapabilities",
+    private val CONNECTIVITY_QUERIES: Map<String, Set<List<String>>> = mapOf(
+        "getActiveNetworkInfo" to setOf(emptyList()),
+        "getNetworkInfo" to setOf(listOf("I"), listOf("Landroid/net/Network;")),
+        "getAllNetworkInfo" to setOf(emptyList()),
+        "getActiveNetwork" to setOf(emptyList()),
+        "getNetworkCapabilities" to setOf(listOf("Landroid/net/Network;")),
     )
 
     /** One lock per archive root, so a launch and import prewarm cannot race. */
@@ -843,7 +849,7 @@ object GuestDex {
         val reference = (instruction as? ReferenceInstruction)?.reference
             as? MethodReference ?: return null
         if (reference.definingClass != CONNECTIVITY_MANAGER_CLASS ||
-            reference.name !in CONNECTIVITY_QUERIES
+            reference.parameterTypes !in (CONNECTIVITY_QUERIES[reference.name] ?: emptySet())
         ) {
             return null
         }

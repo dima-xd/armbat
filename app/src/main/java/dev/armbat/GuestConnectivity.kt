@@ -28,6 +28,21 @@ object GuestConnectivity {
     fun getNetworkInfo(manager: ConnectivityManager?, networkType: Int): NetworkInfo? =
         if (GuestNetwork.blocked) null else manager?.getNetworkInfo(networkType)
 
+    /**
+     * The same question asked about a resolved [Network] instead of a slot
+     * number. Both overloads are deprecated, but archives still call either
+     * one, and a redirected call must have a method to land in: without this
+     * the guest dies with `NoSuchMethodError` before it can read the answer.
+     */
+    @JvmStatic
+    @Suppress("DEPRECATION")
+    fun getNetworkInfo(manager: ConnectivityManager?, network: Network?): NetworkInfo? {
+        if (GuestNetwork.blocked || manager == null || network == null) {
+            return null
+        }
+        return manager.getNetworkInfo(network)
+    }
+
     @JvmStatic
     @Suppress("DEPRECATION")
     fun getAllNetworkInfo(manager: ConnectivityManager?): Array<NetworkInfo> =
