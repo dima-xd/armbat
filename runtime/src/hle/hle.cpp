@@ -22,6 +22,7 @@
 
 #include "armbat/a32_machine.h"
 #include "armbat/guest_arena.h"
+#include "armbat/guest_memory.h"
 #include "armbat/trace.h"
 #include "hle_format.h"
 
@@ -320,7 +321,19 @@ std::uint32_t HleRegistry::AllocateData(std::uint32_t size) {
     const std::uint32_t address = data_cursor_;
     const std::uint32_t end = address + size;
     // The data area cannot grow past the heap, and silently handing out zero
-    // turns into a null string in the guest.
+    // turns into a null string in the guest. A block that does not fit is not
+    // necessarily absurd: a 4K screen handed over as a jint[] is 32 MiB, and
+    // the strip here is fourteen. The guest's mmap window is the only region
+    // with room for one; the address-space manager keeps it clear of the
+    // mappings the guest makes itself.
+    if (end > stub_base_ + kDataRegionSize && memory_ != nullptr) {
+        const std::uint32_t mapped = memory_->Anonymous(size);
+        if (mapped != 0) {
+            data_live_[mapped] = size;
+            data_mapped_.insert(mapped);
+            return mapped;
+        }
+    }
     if (end > stub_base_ + kDataRegionSize) {
         ARMBAT_LOG_ERROR("Armbat",
                             "hle data area is exhausted (%u bytes carved, asked %u)",
@@ -349,6 +362,16 @@ void HleRegistry::ReleaseData(std::uint32_t address) {
     }
     const std::uint32_t size = live->second;
     data_live_.erase(live);
+
+    // A block from the mmap window goes back to the address-space manager: it
+    // is a range the guest's own mmap must be able to use again, not a hole in
+    // the data strip.
+    if (data_mapped_.erase(address) != 0) {
+        if (memory_ != nullptr) {
+            memory_->ReleaseAnonymous(address, size);
+        }
+        return;
+    }
 
     std::size_t at = 0;
     while (at < data_free_.size() && data_free_[at].address < address) {

@@ -1233,6 +1233,9 @@ struct GuestContainer::Impl {
         SetGuestHeap(heap.get());
         SetGuestMemory(&kernel->Memory());
 		SetGuestKernel(kernel.get());
+        // A JNI array larger than the HLE data strip -- a whole 4K screen -- is
+        // handed to the guest from the mmap window instead.
+        hle->SetGuestMemory(&kernel->Memory());
         RegisterAndroidFunctions(*hle);
         stamp("android");
         RegisterGlesFunctions(*hle);

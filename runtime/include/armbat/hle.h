@@ -10,6 +10,7 @@
 #include <string>
 #include <string_view>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 namespace armbat {
@@ -99,7 +100,15 @@ public:
 
     // Anonymous guest memory of at least `size` bytes, 16-byte aligned. Pages are
     // mapped on demand, so this can be called before Prepare().
+    //
+    // The data area is a strip between the HLE pages and the guest heap, sized
+    // for strings and small array copies. A block it cannot hold -- a 4K screen
+    // read through GetIntArrayElements is 32 MiB -- comes from the guest's mmap
+    // window, which is wired here once the kernel exists. ReleaseData knows
+    // which allocator owns a block, so the caller does not have to.
     std::uint32_t AllocateData(std::uint32_t size);
+
+    void SetGuestMemory(GuestMemory* memory) { memory_ = memory; }
 
     GuestArena& Arena() { return arena_; }
 
@@ -157,6 +166,9 @@ private:
     A32Machine& machine_;
     GuestArena& arena_;
     std::uint32_t stub_base_;
+    // Where blocks too large for the data area come from. Null until the
+    // container has built the kernel; such a block then answers null as before.
+    GuestMemory* memory_ = nullptr;
     std::uint32_t data_cursor_ = 0;
     std::vector<HleFunction> functions_;
     std::unordered_map<std::string, std::uint32_t> by_name_;
@@ -168,6 +180,9 @@ private:
     std::mutex data_mutex_;
     std::vector<DataBlock> data_free_;
     std::unordered_map<std::uint32_t, std::uint32_t> data_live_;
+    // Blocks that came from the mmap window instead of the data area, so
+    // ReleaseData can hand them back without a second range search.
+    std::unordered_set<std::uint32_t> data_mapped_;
     std::vector<std::string> names_;
     // Prepare() can be called again after more functions are added: the stub
     // page grows with the table, but the SVC handler is installed only once.
