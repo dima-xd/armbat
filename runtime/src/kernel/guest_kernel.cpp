@@ -1593,39 +1593,90 @@ void GuestKernel::ForgetPendingModules(std::uint32_t address, std::uint32_t leng
 }
 
 void GuestKernel::ForwardLogRecord(const void* data, std::size_t size) {
-    if (size < 8) {
+    // One record, as bionic's async-safe logger and liblog both writev() it: a
+    // packed header of u8 buffer id, u16 tid and two u32 timestamp words, then
+    // one priority byte, then the NUL-terminated tag and the message. The shape
+    // is fixed, so it is skipped and not guessed at: reading a header size out
+    // of the leading words left the eleven raw header bytes in front of every
+    // line, glued the tag onto the text, and reported the lot at Error.
+    constexpr std::size_t kHeaderBytes = 11;
+    constexpr std::size_t kTagOffset = kHeaderBytes + 1;
+    constexpr std::size_t kTagMax = 64;
+    const auto* bytes = static_cast<const std::uint8_t*>(data);
+    if (size <= kTagOffset) {
         return;
     }
-    const auto* bytes = static_cast<const std::uint8_t*>(data);
-    // A logd record starts with u16 len and u16 hdr_size, followed by a
-    // logger_entry (28 bytes on this platform). The text is everything after
-    // the header; the exact convention differs between liblog versions, so the
-    // header size only narrows the guess and a non-printable guess is discarded.
-    std::uint16_t header = 0;
-    std::memcpy(&header, bytes + 2, sizeof(header));
-    std::size_t offset = 0;
-    if (header >= 20 && header <= 28) {
-        offset = 28;
-    } else if (header > 28 && static_cast<std::size_t>(header) + 4 <= size) {
-        offset = static_cast<std::size_t>(header) + 4;
+    // The event buffers hold a packed binary payload rather than a tag and a
+    // message, so there is no text in them to forward.
+    if (bytes[0] == 2 || bytes[0] == 5 || bytes[0] == 6) {
+        return;
     }
-    auto collect = [&](std::size_t from) {
-        std::string text;
-        for (std::size_t index = from; index < size; ++index) {
+    // A tag is non-empty, printable and terminated. Anything else means the
+    // record is not the shape above, and the whole of it is scanned for text
+    // instead of dropping a line that may be the only word about a failure.
+    const std::uint8_t priority = bytes[kHeaderBytes];
+    std::size_t tag_end = 0;
+    if (priority <= ANDROID_LOG_SILENT) {
+        const std::size_t limit = std::min(size, kTagOffset + kTagMax);
+        for (std::size_t index = kTagOffset; index < limit; ++index) {
             const std::uint8_t byte = bytes[index];
-            if (byte == '\n' || byte == '\t' || (byte >= 0x20 && byte < 0x7f)) {
-                text.push_back(static_cast<char>(byte));
+            if (byte == 0) {
+                if (index > kTagOffset) {
+                    tag_end = index;
+                }
+                break;
+            }
+            if (byte < 0x20 || byte >= 0x7f) {
+                break;
             }
         }
-        return text;
-    };
-    std::string text = collect(offset);
-    if (text.size() < 4 && offset != 0) {
-        text = collect(0);
     }
-    if (!text.empty()) {
+    const bool decoded = tag_end != 0;
+    std::string text;
+    text.reserve(size - (decoded ? tag_end : 0));
+    for (std::size_t index = decoded ? tag_end + 1 : 0; index < size; ++index) {
+        const std::uint8_t byte = bytes[index];
+        if (byte == 0) {
+            if (decoded) {
+                break;
+            }
+            continue;
+        }
+        if (byte == '\n' || byte == '\t' || (byte >= 0x20 && byte < 0x7f)) {
+            text.push_back(static_cast<char>(byte));
+        }
+    }
+    while (!text.empty() && (text.back() == '\n' || text.back() == ' ')) {
+        text.pop_back();
+    }
+    if (text.empty()) {
+        return;
+    }
+    if (!decoded) {
         ForwardStdio(2, text);
+        return;
     }
+    // The guest's own priority, so a warning from the linker reads as a warning
+    // and the configured level filters these the way it filters everything else.
+    LogLevel level = LogLevel::Info;
+    switch (priority) {
+    case ANDROID_LOG_VERBOSE:
+        level = LogLevel::Trace;
+        break;
+    case ANDROID_LOG_DEBUG:
+        level = LogLevel::Debug;
+        break;
+    case ANDROID_LOG_WARN:
+        level = LogLevel::Warn;
+        break;
+    case ANDROID_LOG_ERROR:
+    case ANDROID_LOG_FATAL:
+        level = LogLevel::Error;
+        break;
+    default:
+        break;
+    }
+    LogText(level, reinterpret_cast<const char*>(bytes) + kTagOffset, text);
 }
 
 std::int32_t GuestKernel::DispatchPrivate(std::uint32_t number, const std::uint32_t* args) {
