@@ -138,6 +138,96 @@ void ApplyAudioTrackFix(JNIEnv* env, jobject receiver) {
         env->ExceptionClear();
     }
 }
+// android.media.MediaFormat keeps each value boxed as whatever put it there,
+// and getFloat and getInteger each cast what they find. The platform has moved
+// keys between Integer and Float over the years -- frame-rate is the one that
+// shows up -- so an engine built against an older platform asks for the type
+// that key used to have and gets a ClassCastException instead of a number.
+// Unity's video path does this on every title of its era: the exception comes
+// back as "AndroidMediaJNI got error", the movie never starts, and the game
+// sits on a black screen behind it.
+//
+// The repair is deliberately narrow. It is reached only by a call that threw,
+// and then only when the method is one of those two getters on a MediaFormat
+// and the throwable is a ClassCastException. Anything else keeps the throwable
+// it had, so a guest that means to catch one still does.
+jclass g_media_format = nullptr;
+jclass g_class_cast = nullptr;
+jmethodID g_format_get_float = nullptr;
+jmethodID g_format_get_int = nullptr;
+
+// Resolved once, from a thread with no throwable in flight, so the comparison
+// at the call site is two pointers and needs no JNI of its own.
+void ResolveMediaFormat(JNIEnv* env) {
+    jclass format = env->FindClass("android/media/MediaFormat");
+    jclass cast = env->FindClass("java/lang/ClassCastException");
+    if (format != nullptr && cast != nullptr) {
+        jmethodID as_float = env->GetMethodID(format, "getFloat", "(Ljava/lang/String;)F");
+        jmethodID as_int = env->GetMethodID(format, "getInteger", "(Ljava/lang/String;)I");
+        if (as_float != nullptr && as_int != nullptr) {
+            g_media_format = static_cast<jclass>(env->NewGlobalRef(format));
+            g_class_cast = static_cast<jclass>(env->NewGlobalRef(cast));
+            g_format_get_float = as_float;
+            g_format_get_int = as_int;
+        }
+    }
+    if (format != nullptr) {
+        env->DeleteLocalRef(format);
+    }
+    if (cast != nullptr) {
+        env->DeleteLocalRef(cast);
+    }
+    if (env->ExceptionCheck()) {
+        env->ExceptionClear();
+    }
+}
+
+// Asks the other getter for the same key. Answers true and fills `answer` with
+// the word the guest expects, or false with the original throwable still
+// pending.
+bool RepairMediaFormatGetter(JNIEnv* env, jobject receiver, jmethodID method, jvalue* args,
+                             std::uint32_t* answer) {
+    if (g_media_format == nullptr || args == nullptr ||
+        (method != g_format_get_float && method != g_format_get_int)) {
+        return false;
+    }
+    jthrowable thrown = env->ExceptionOccurred();
+    if (thrown == nullptr) {
+        return false;
+    }
+    // Cleared so the calls below are ordinary JNI; put back if nothing helps.
+    env->ExceptionClear();
+    bool repaired = false;
+    if (env->IsInstanceOf(thrown, g_class_cast) && env->IsInstanceOf(receiver, g_media_format)) {
+        if (method == g_format_get_float) {
+            const jint value = env->CallIntMethod(receiver, g_format_get_int, args[0].l);
+            if (!env->ExceptionCheck()) {
+                const auto widened = static_cast<jfloat>(value);
+                std::memcpy(answer, &widened, sizeof(*answer));
+                repaired = true;
+            }
+        } else {
+            const jfloat value = env->CallFloatMethod(receiver, g_format_get_float, args[0].l);
+            if (!env->ExceptionCheck()) {
+                *answer = static_cast<std::uint32_t>(static_cast<jint>(value));
+                repaired = true;
+            }
+        }
+        if (env->ExceptionCheck()) {
+            env->ExceptionClear();
+        }
+        if (repaired && LogAllowed("mediaformat-type", 4)) {
+            ARMBAT_LOG_INFO("Armbat", "jni: MediaFormat.%s answered the key's other type",
+                            method == g_format_get_float ? "getFloat" : "getInteger");
+        }
+    }
+    if (!repaired) {
+        env->Throw(thrown);
+    }
+    env->DeleteLocalRef(thrown);
+    return repaired;
+}
+
 std::string ArgString(HleCall& call, std::uint32_t address) {
     std::string text;
     call.ReadCString(address, text, 8192);
@@ -3608,6 +3698,13 @@ struct JniBridge::Impl {
                     const char* result_descriptor = nullptr) {
         InvokeCallRaw(call, result, is_static, nonvirtual, object, type, method, args,
                       result_descriptor);
+        if ((result == 'F' || result == 'I') && !is_static && object != nullptr &&
+            HostEnv()->ExceptionCheck()) {
+            std::uint32_t answer = 0;
+            if (RepairMediaFormatGetter(HostEnv(), object, method, args, &answer)) {
+                call.Return(answer);
+            }
+        }
         // Java may have written into an array whose block the guest is still
         // reading; see ElementsAlias. A call that threw leaves the array in an
         // unknown state, and JNI reads are not allowed with it pending anyway.
@@ -4893,6 +4990,9 @@ std::string JniBridge::RegisterExports(JNIEnv* env, jobject loader) {
     if (g_audio_helper == nullptr && LogAllowed("audio-helper", 2)) {
         ARMBAT_LOG_INFO("Armbat", "audio: start threshold helper unresolved");
     }
+    // Framework classes, so any loader resolves them; this is simply a place
+    // with an env and nothing pending.
+    ResolveMediaFormat(env);
     const std::lock_guard lock(impl_->mutex);
     return impl_->RegisterExports(env, loader);
 }
