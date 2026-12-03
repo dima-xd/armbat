@@ -4520,6 +4520,21 @@ std::uint64_t JniBridge::Impl::Dispatch(std::uint64_t* frame, std::uint64_t* sta
         ~LocalFrame() { self->ReleaseLocalFrame(base); }
     } local_frame{this, frame_base};
 
+    // Java is calling in, so no env call of the guest's is in progress. The
+    // arguments marshalled below are Java's and may be null for perfectly
+    // ordinary reasons, so they must not be reported against whichever entry
+    // point the guest happened to go through last.
+    struct EnvEntry {
+        std::size_t index;
+        std::uint32_t lr;
+        ~EnvEntry() {
+            current_env_index = index;
+            current_env_lr = lr;
+        }
+    } env_entry{current_env_index, current_env_lr};
+    current_env_index = 0;
+    current_env_lr = 0;
+
     std::vector<std::uint32_t> args;
     args.push_back(env_pointer);
     // The first argument is the receiver, a reference the Java frame owns.
