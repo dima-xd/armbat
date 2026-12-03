@@ -1652,6 +1652,44 @@ struct JniBridge::Impl {
 
     // ---- direct buffers ---------------------------------------------------
 
+    // Finds a mirror that has nothing left to mirror, for a new buffer of the
+    // same size to take over.
+    //
+    // A mirror is spent when nobody is in a call with it and its host range is
+    // gone: MediaCodec unmaps the buffers of a decoder it has torn down, and
+    // the engine that failed to set one up builds another and asks for fresh
+    // buffers at fresh addresses, so the old copies would sit in the heap for
+    // the rest of the run. Four attempts at a 7 MiB buffer is 28 MiB of a
+    // 64 MiB heap, and the attempt after that gets nothing.
+    //
+    // The block is handed to the new buffer rather than back to the heap. The
+    // guest may still hold its address, and a later allocation landing there
+    // would be far worse than reading a copy of another buffer of the same
+    // shape. Only reached when the heap has already refused, so a run that
+    // never comes under pressure never pays for any of this.
+    //
+    // Caller holds mirrors_mutex.
+    DirectMirror* SpentMirror(JNIEnv* env, std::uint64_t capacity) {
+        for (DirectMirror& mirror : mirrors) {
+            if (mirror.handed_out || mirror.capacity != capacity || mirror.host == nullptr) {
+                continue;
+            }
+            // One byte at each end rather than the whole block: an owner that
+            // has let go unmaps all of it, and this runs while the guest waits.
+            std::byte probe = {};
+            if (CopyForeign(&probe, mirror.host, 1, true) ||
+                CopyForeign(&probe, mirror.host + mirror.capacity - 1, 1, true)) {
+                continue;
+            }
+            if (mirror.ref != nullptr) {
+                env->DeleteGlobalRef(mirror.ref);
+                mirror.ref = nullptr;
+            }
+            return &mirror;
+        }
+        return nullptr;
+    }
+
     // The arena address of a direct buffer's contents. A buffer that already
     // lives in the arena (one the guest made with NewDirectByteBuffer) answers
     // with its own offset; a buffer Java allocated is copied into an arena block
@@ -1699,23 +1737,42 @@ struct JniBridge::Impl {
             }
             return mirror.guest;
         }
-        if (mirrors.size() >= kMirrorLimit) {
-            if (!mirror_refused) {
-                mirror_refused = true;
-                ARMBAT_LOG_WARN("Armbat",
-                                "jni: %zu direct buffers are mirrored, not adding another",
-                                mirrors.size());
-            }
-            return 0;
-        }
-        const std::uint32_t guest = container.Heap().Allocate(static_cast<std::uint32_t>(bytes_needed));
+        const bool at_limit = mirrors.size() >= kMirrorLimit;
+        const std::uint32_t guest =
+            at_limit ? 0 : container.Heap().Allocate(static_cast<std::uint32_t>(bytes_needed));
         if (guest == 0) {
+            // Nothing left to give. A mirror of this size whose own buffer is
+            // gone is worth more as this one's block than as a copy of
+            // something nobody can read.
+            if (DirectMirror* spent = SpentMirror(env, bytes_needed); spent != nullptr) {
+                jobject held = env->NewGlobalRef(buffer);
+                if (held == nullptr) {
+                    return 0;
+                }
+                if (LogAllowed("mirror-reuse", 8)) {
+                    ARMBAT_LOG_INFO("Armbat",
+                                    "jni: reusing a spent %llu-byte direct buffer mirror",
+                                    static_cast<unsigned long long>(bytes_needed));
+                }
+                spent->ref = held;
+                spent->host = host;
+                spent->handed_out = true;
+                spent->owner = thread;
+                if (!CopyForeign(arena.Ptr(spent->guest), host,
+                                 static_cast<std::size_t>(bytes_needed), true)) {
+                    std::memset(arena.Ptr(spent->guest), 0,
+                                static_cast<std::size_t>(bytes_needed));
+                }
+                ++mirror_pending;
+                return spent->guest;
+            }
             // Answering null is what the old code did for every host buffer, and
             // the guest dereferences it; there is nothing better to hand out.
             if (!mirror_refused) {
                 mirror_refused = true;
                 ARMBAT_LOG_WARN("Armbat",
-                                "jni: no arena room to mirror a %lld-byte direct buffer",
+                                at_limit ? "jni: %lld-byte direct buffer: the mirror table is full"
+                                         : "jni: no arena room to mirror a %lld-byte direct buffer",
                                 static_cast<long long>(bytes_needed));
             }
             return 0;
