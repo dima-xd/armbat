@@ -227,6 +227,34 @@ jarray HostNewArray(JNIEnv* env, jsize length) {
 #define JNI_IDX(name) (offsetof(struct JNINativeInterface, name) / sizeof(void*))
 #define JNI_VM_IDX(name) (offsetof(struct JNIInvokeInterface, name) / sizeof(void*))
 
+// The entry points whose null answer is an ordinary Java value and not a
+// failure. The indices are the dispatch table's own arithmetic, taken at the
+// object-returning member of each family: Call<Object>Method and its two
+// argument forms, the same for the nonvirtual and static families, an object
+// field, a static object field, and an element of an object array. A map that
+// had no previous value for a key, an accessor with nothing set yet and a
+// token that has not been issued all answer null, and none of them is wrong.
+constexpr bool NullIsAJavaValue(std::size_t index) {
+    switch (index) {
+    case 34:   // CallObjectMethod
+    case 35:   // CallObjectMethodV
+    case 36:   // CallObjectMethodA
+    case 64:   // CallNonvirtualObjectMethod
+    case 65:   // CallNonvirtualObjectMethodV
+    case 66:   // CallNonvirtualObjectMethodA
+    case 95:   // GetObjectField
+    case 114:  // CallStaticObjectMethod
+    case 115:  // CallStaticObjectMethodV
+    case 116:  // CallStaticObjectMethodA
+    case 145:  // GetStaticObjectField
+    case 173:  // GetObjectArrayElement
+        return true;
+    default:
+        // Null from ExceptionOccurred is how it says "no exception".
+        return index == JNI_IDX(ExceptionOccurred);
+    }
+}
+
 std::string BinaryName(const std::string& descriptor) {
     std::string name = descriptor;
     if (!name.empty() && name[0] == 'L' && name.back() == ';') {
@@ -661,44 +689,6 @@ struct JniBridge::Impl {
     inline static thread_local std::uint32_t current_env_lr = 0;
     inline static thread_local std::string current_call;
 
-    // Names the throwable the framework left pending, if any. A pending
-    // exception makes every later JNI call return zero, so it has to show up in
-    // the log next to the value it spoiled.
-    static std::string PendingException(JNIEnv* env) {
-        if (!env->ExceptionCheck()) {
-            return std::string();
-        }
-        jthrowable thrown = env->ExceptionOccurred();
-        std::string name = "?";
-        jclass type = thrown != nullptr ? env->GetObjectClass(thrown) : nullptr;
-        if (type != nullptr) {
-            // getName belongs to Class; on the throwable it raises
-            // NoSuchMethodError, which would replace the exception being named.
-            jclass class_class = env->GetObjectClass(type);
-            jmethodID get_name =
-                class_class != nullptr
-                    ? env->GetMethodID(class_class, "getName", "()Ljava/lang/String;")
-                    : nullptr;
-            if (get_name != nullptr) {
-                auto text = static_cast<jstring>(env->CallObjectMethod(type, get_name));
-                if (text != nullptr) {
-                    const char* chars = env->GetStringUTFChars(text, nullptr);
-                    if (chars != nullptr) {
-                        name = chars;
-                        env->ReleaseStringUTFChars(text, chars);
-                    }
-                }
-            }
-            if (class_class != nullptr) {
-                env->DeleteLocalRef(class_class);
-            }
-            env->DeleteLocalRef(type);
-        }
-        // The guest decides what to do with a framework failure, exactly as on a
-        // device: keep the exception pending, only describe it here.
-        return name;
-    }
-
     // Guest native code cannot handle a Java exception: there is no catch block
     // in C, and code of the archive's era almost never checks for one. Left
     // pending, the throwable follows the guest into its next JNI call, where
@@ -845,25 +835,16 @@ struct JniBridge::Impl {
             return 0;
         }
         if (object == nullptr) {
-            // A null from ExceptionOccurred means "no exception", which is the
-            // normal answer, not a failure worth a log line. The rest is a
-            // bounded sample: a guest that reads optional files produces them by
-            // the dozen and each one buries a line that matters.
-            if (current_env_index != 0 && current_env_index != JNI_IDX(ExceptionOccurred) &&
+            // Only a lookup that could not find its target is worth a line, and
+            // a bounded sample of those: a guest that reads optional files
+            // produces them by the dozen and each one buries a line that
+            // matters. An exception cannot be pending here, the check above
+            // already handed one back to the guest, so there is nothing to name.
+            if (current_env_index != 0 && !NullIsAJavaValue(current_env_index) &&
                 LogAllowed("jni-null", 40)) {
-                const std::string thrown = PendingException(env);
-                if (thrown.empty()) {
-                    ARMBAT_LOG_ERROR("Armbat",
-                                        "jni: #%zu at 0x%08x produced a null object%s%s",
-                                        current_env_index, current_env_lr,
-                                        current_call.empty() ? "" : " from ", current_call.c_str());
-                } else {
-                    ARMBAT_LOG_ERROR("Armbat",
-                                        "jni: #%zu at 0x%08x produced a null object%s%s with %s",
-                                        current_env_index, current_env_lr,
-                                        current_call.empty() ? "" : " from ", current_call.c_str(),
-                                        thrown.c_str());
-                }
+                ARMBAT_LOG_ERROR("Armbat", "jni: #%zu at 0x%08x produced a null object%s%s",
+                                 current_env_index, current_env_lr,
+                                 current_call.empty() ? "" : " from ", current_call.c_str());
             }
             return 0;
         }
@@ -4167,6 +4148,14 @@ struct JniBridge::Impl {
             std::snprintf(context, sizeof(context), "before call #%zu", index);
             DropPendingException(HostEnv(), context);
         }
+        // The entry the guest is inside, for the reference bookkeeping to name
+        // if it has to. A call into Java can come back into the guest and make
+        // env calls of its own, so the entry that was running is put back on the
+        // way out. Without that the innermost index outlives its own call and is
+        // reported against whatever runs next, and 0 -- no env call in progress
+        // -- never comes back, which is the one value the log line tests for.
+        const std::size_t outer_env_index = current_env_index;
+        const std::uint32_t outer_env_lr = current_env_lr;
         current_env_index = index;
         current_env_lr = machine_ref.Reg(14);
         // Both budgets are checked here. The byte budget is the one an image
@@ -4213,6 +4202,8 @@ struct JniBridge::Impl {
             }
             call.Return(0);
         }
+        current_env_index = outer_env_index;
+        current_env_lr = outer_env_lr;
         return true;
     }
 
@@ -4528,6 +4519,21 @@ std::uint64_t JniBridge::Impl::Dispatch(std::uint64_t* frame, std::uint64_t* sta
         std::size_t base;
         ~LocalFrame() { self->ReleaseLocalFrame(base); }
     } local_frame{this, frame_base};
+
+    // Java is calling in, so no env call of the guest's is in progress. The
+    // arguments marshalled below are Java's and may be null for perfectly
+    // ordinary reasons, so they must not be reported against whichever entry
+    // point the guest happened to go through last.
+    struct EnvEntry {
+        std::size_t index;
+        std::uint32_t lr;
+        ~EnvEntry() {
+            current_env_index = index;
+            current_env_lr = lr;
+        }
+    } env_entry{current_env_index, current_env_lr};
+    current_env_index = 0;
+    current_env_lr = 0;
 
     std::vector<std::uint32_t> args;
     args.push_back(env_pointer);
