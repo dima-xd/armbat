@@ -5,12 +5,24 @@
     <string name="empty_hint">Добавьте APK, чтобы начать.</string>
 
     <string name="settings">Настройки</string>
+    <string name="section_general">ОБЩИЕ</string>
+    <string name="section_display">ЭКРАН</string>
+    <string name="section_app">ЭТО ПРИЛОЖЕНИЕ</string>
+    <string name="section_updates">ОБНОВЛЕНИЯ</string>
+    <string name="section_about">О ПРОГРАММЕ</string>
     <string name="language">Язык</string>
     <string name="language_system">Как в системе</string>
     <string name="apps">Приложения</string>
     <string name="about">О программе</string>
     <string name="version_label">Версия</string>
     <string name="about_description">Запускает 32-битные ARM-приложения на 64-битном Android.</string>
+    <string name="section_links">ССЫЛКИ</string>
+    <string name="section_support">ПОДДЕРЖАТЬ</string>
+    <string name="link_website">Сайт</string>
+    <string name="link_github">GitHub</string>
+    <string name="link_discord">Discord</string>
+    <string name="link_sponsor">Стать спонсором</string>
+    <string name="about_license">Открытый код · Apache-2.0</string>
     <string name="cancel">ОТМЕНА</string>
 
     <string name="launch">ЗАПУСТИТЬ</string>
@@ -96,6 +108,7 @@
     <string name="display_inherit">Общая - %1$s</string>
 
     <string name="updates">Обновления</string>
+    <string name="update_check_now">Проверить обновления</string>
     <string name="update_channel">Канал обновлений</string>
     <string name="update_channel_release">Релиз</string>
     <string name="update_channel_nightly">Nightly</string>

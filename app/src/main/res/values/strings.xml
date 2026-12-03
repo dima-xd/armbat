@@ -7,12 +7,24 @@
     <string name="empty_hint">Add an APK to start.</string>
 
     <string name="settings">Settings</string>
+    <string name="section_general">GENERAL</string>
+    <string name="section_display">DISPLAY</string>
+    <string name="section_app">THIS APP</string>
+    <string name="section_updates">UPDATES</string>
+    <string name="section_about">ABOUT</string>
     <string name="language">Language</string>
     <string name="language_system">System default</string>
     <string name="apps">Apps</string>
     <string name="about">About</string>
     <string name="version_label">Version</string>
     <string name="about_description">Runs 32-bit ARM applications on 64-bit Android.</string>
+    <string name="section_links">LINKS</string>
+    <string name="section_support">SUPPORT</string>
+    <string name="link_website">Website</string>
+    <string name="link_github">GitHub</string>
+    <string name="link_discord">Discord</string>
+    <string name="link_sponsor">Sponsor</string>
+    <string name="about_license">Open source · Apache-2.0</string>
     <string name="cancel">CANCEL</string>
 
     <string name="launch">LAUNCH</string>
@@ -96,6 +108,7 @@
     <string name="display_inherit">Global - %1$s</string>
 
     <string name="updates">Updates</string>
+    <string name="update_check_now">Check for updates</string>
     <string name="update_channel">Update channel</string>
     <string name="update_channel_release">Release</string>
     <string name="update_channel_nightly">Nightly</string>

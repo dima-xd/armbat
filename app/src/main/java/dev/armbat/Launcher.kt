@@ -1,6 +1,8 @@
 package dev.armbat
 
+import android.content.Intent
 import android.graphics.BitmapFactory
+import android.net.Uri
 import androidx.annotation.StringRes
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -62,6 +64,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.TextStyle
@@ -844,6 +847,7 @@ fun PackageSettingsScreen(app: ApkInfo, onSilence: () -> Unit) {
             PackageHeader(app)
             Box(Modifier.fillMaxWidth().height(1.dp).background(HoloBlue.copy(alpha = 0.7f)))
             Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
+                SectionLabel(stringResource(R.string.section_display))
                 // An engine that renders into its window draws what the window
                 // is worth, so the size belongs next to the archive that uses
                 // it. A package without a choice follows Settings.
@@ -866,7 +870,7 @@ fun PackageSettingsScreen(app: ApkInfo, onSilence: () -> Unit) {
                     },
                     onClick = { refreshRateOpen = true },
                 )
-                HoloDivider()
+                SectionLabel(stringResource(R.string.section_app))
                 // The entries that keep this archive's own protection SDK out
                 // of the way are its data, so they are edited here and not for
                 // every app at once.
@@ -892,7 +896,6 @@ fun PackageSettingsScreen(app: ApkInfo, onSilence: () -> Unit) {
                     ),
                     onClick = { networkOpen = true },
                 )
-                HoloDivider()
             }
         }
 
@@ -987,19 +990,11 @@ fun SettingsScreen(
         Column(Modifier.fillMaxSize().background(HoloBlack)) {
             HoloHeader(stringResource(R.string.settings))
             Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
+                SectionLabel(stringResource(R.string.section_general))
                 SettingsRow(
                     title = stringResource(R.string.language),
                     summary = languageName(localeTag),
                     onClick = { languageOpen = true },
-                )
-                HoloDivider()
-                // The log is the only diagnostic channel there is, so how much
-                // of it is kept belongs next to the language, not behind a
-                // developer property that needs adb.
-                SettingsRow(
-                    title = stringResource(R.string.log_level),
-                    summary = stringResource(logLevelLabel(logLevel)),
-                    onClick = { logLevelOpen = true },
                 )
                 HoloDivider()
                 // The container decides where the archive's window lives
@@ -1014,6 +1009,16 @@ fun SettingsScreen(
                     onToggle = { onStandalone(!standalone) },
                 )
                 HoloDivider()
+                // The log is the only diagnostic channel there is, so how much
+                // of it is kept is a general choice, not behind a developer
+                // property that needs adb.
+                SettingsRow(
+                    title = stringResource(R.string.log_level),
+                    summary = stringResource(logLevelLabel(logLevel)),
+                    onClick = { logLevelOpen = true },
+                )
+
+                SectionLabel(stringResource(R.string.section_display))
                 ToggleRow(
                     title = stringResource(R.string.widescreen),
                     summary = stringResource(
@@ -1047,10 +1052,10 @@ fun SettingsScreen(
                     summary = imageModeLabel(imageMode),
                     onClick = { imageModeOpen = true },
                 )
-                HoloDivider()
                 // Rows for the updater only exist where it can act: a debug
                 // package cannot replace the release one, see Updates.enabled.
                 if (Updates.enabled) {
+                    SectionLabel(stringResource(R.string.section_updates))
                     SettingsRow(
                         title = stringResource(R.string.update_channel),
                         summary = channelName(channel),
@@ -1061,14 +1066,14 @@ fun SettingsScreen(
                     // the last check, so a tap that finds nothing new still
                     // says so.
                     SettingsRow(
-                        title = stringResource(R.string.updates),
+                        title = stringResource(R.string.update_check_now),
                         summary = updateSummary(channel, updateStatus),
                         onClick = onCheckUpdates,
                     )
-                    HoloDivider()
                 }
+                SectionLabel(stringResource(R.string.section_about))
                 SettingsRow(
-                    title = stringResource(R.string.about),
+                    title = stringResource(R.string.app_name),
                     summary = "${stringResource(R.string.version_label)} $version",
                     onClick = onAbout,
                 )
@@ -2047,63 +2052,156 @@ fun UpdateDialog(
 
 @Composable
 fun AboutScreen(appCount: Int, version: String) {
+    val context = LocalContext.current
+    val openLink = { url: String ->
+        runCatching {
+            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+        }
+        Unit
+    }
     Column(Modifier.fillMaxSize().background(HoloBlack)) {
         HoloHeader(stringResource(R.string.about))
         Column(
             Modifier
                 .weight(1f)
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 28.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
+                .verticalScroll(rememberScrollState()),
         ) {
-            Spacer(Modifier.height(34.dp))
-            AppMark()
-            Spacer(Modifier.height(18.dp))
-            Text("Armbat", color = HoloText, fontSize = 22.sp, fontWeight = FontWeight.Bold)
-            Spacer(Modifier.height(5.dp))
-            Text(
-                "${stringResource(R.string.version_label)} $version",
-                color = HoloDim,
-                fontSize = 13.sp,
-            )
-            Spacer(Modifier.height(3.dp))
-            Text(
-                pluralStringResource(R.plurals.app_count, appCount, appCount),
-                color = HoloDim,
-                fontSize = 13.sp,
-            )
-            Spacer(Modifier.height(30.dp))
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 28.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                Spacer(Modifier.height(30.dp))
+                AppMark()
+                Spacer(Modifier.height(16.dp))
+                Text(
+                    "Armbat",
+                    color = HoloText,
+                    fontSize = 24.sp,
+                    fontWeight = FontWeight.Bold,
+                    letterSpacing = 1.sp,
+                )
+                Spacer(Modifier.height(5.dp))
+                Text(
+                    "${stringResource(R.string.version_label)} $version",
+                    color = HoloDim,
+                    fontSize = 13.sp,
+                )
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    pluralStringResource(R.plurals.app_count, appCount, appCount),
+                    color = HoloDim,
+                    fontSize = 13.sp,
+                )
+                Spacer(Modifier.height(26.dp))
+                Text(
+                    stringResource(R.string.about_description),
+                    color = HoloDim,
+                    fontSize = 14.sp,
+                    lineHeight = 21.sp,
+                    textAlign = TextAlign.Center,
+                )
+                Spacer(Modifier.height(14.dp))
+            }
+
+            SectionLabel(stringResource(R.string.section_links))
+            AboutLinkRow(stringResource(R.string.link_website), "armbat.arcueid.space") {
+                openLink("https://armbat.arcueid.space")
+            }
             HoloDivider()
-            Spacer(Modifier.height(22.dp))
-            Text(
-                stringResource(R.string.about_description),
-                color = HoloDim,
-                fontSize = 14.sp,
-                lineHeight = 21.sp,
-                textAlign = TextAlign.Center,
-            )
-            Spacer(Modifier.height(30.dp))
+            AboutLinkRow(stringResource(R.string.link_github), "github.com/dima-xd/armbat") {
+                openLink("https://github.com/dima-xd/armbat")
+            }
+            HoloDivider()
+            AboutLinkRow(stringResource(R.string.link_discord), "discord.gg/dSpQ7XamWT") {
+                openLink("https://discord.gg/dSpQ7XamWT")
+            }
+
+            SectionLabel(stringResource(R.string.section_support))
+            AboutLinkRow(
+                title = stringResource(R.string.link_sponsor),
+                value = "abuchi.lol/support",
+                highlight = true,
+            ) {
+                openLink("https://abuchi.lol/support")
+            }
+
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                Spacer(Modifier.height(24.dp))
+                HoloDivider()
+                Spacer(Modifier.height(14.dp))
+                Text(
+                    stringResource(R.string.about_license),
+                    color = HoloDim.copy(alpha = 0.7f),
+                    fontSize = 11.sp,
+                    letterSpacing = 0.5.sp,
+                )
+                Spacer(Modifier.height(28.dp))
+            }
         }
     }
 }
 
+/**
+ * The real launcher mark: the vector foreground on its white adaptive-icon
+ * background, so the icon in the launcher and the one here are the same art.
+ */
 @Composable
 private fun AppMark() {
     Box(
         Modifier
-            .size(76.dp)
-            .clip(RoundedCornerShape(14.dp))
-            .background(
-                Brush.linearGradient(
-                    colors = listOf(Color(0xFF5A6873), Color(0xFF1B2227)),
-                    start = Offset(0f, 0f),
-                    end = Offset(300f, 300f),
-                ),
-            )
-            .border(1.dp, Color(0xFF75828D), RoundedCornerShape(14.dp)),
+            .size(88.dp)
+            .clip(RoundedCornerShape(20.dp))
+            .background(Color.White)
+            .border(1.dp, Color(0xFFB9B9C6), RoundedCornerShape(20.dp)),
         contentAlignment = Alignment.Center,
     ) {
-        Text("A", color = HoloText, fontSize = 38.sp, fontWeight = FontWeight.Bold)
+        Image(
+            painter = painterResource(R.drawable.ic_launcher_foreground),
+            contentDescription = null,
+            modifier = Modifier.fillMaxSize(),
+        )
+    }
+}
+
+@Composable
+private fun AboutLinkRow(
+    title: String,
+    value: String,
+    highlight: Boolean = false,
+    onClick: () -> Unit,
+) {
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text(
+                title,
+                color = if (highlight) HoloBlue else HoloText,
+                fontSize = 15.sp,
+                fontWeight = if (highlight) FontWeight.Bold else FontWeight.Normal,
+            )
+            Spacer(Modifier.height(3.dp))
+            Text(
+                value,
+                color = HoloDim,
+                fontSize = 12.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        Spacer(Modifier.width(12.dp))
+        Chevron()
     }
 }
 

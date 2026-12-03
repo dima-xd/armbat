@@ -5,12 +5,24 @@
     <string name="empty_hint">शुरू करने के लिए APK जोड़ें।</string>
 
     <string name="settings">सेटिंग्स</string>
+    <string name="section_general">सामान्य</string>
+    <string name="section_display">प्रदर्शन</string>
+    <string name="section_app">यह ऐप</string>
+    <string name="section_updates">अपडेट</string>
+    <string name="section_about">परिचय</string>
     <string name="language">भाषा</string>
     <string name="language_system">सिस्टम डिफ़ॉल्ट</string>
     <string name="apps">ऐप्स</string>
     <string name="about">परिचय</string>
     <string name="version_label">संस्करण</string>
     <string name="about_description">64-बिट Android पर 32-बिट ARM ऐप्स चलाता है।</string>
+    <string name="section_links">लिंक</string>
+    <string name="section_support">सहयोग</string>
+    <string name="link_website">वेबसाइट</string>
+    <string name="link_github">GitHub</string>
+    <string name="link_discord">Discord</string>
+    <string name="link_sponsor">प्रायोजित करें</string>
+    <string name="about_license">ओपन सोर्स · Apache-2.0</string>
     <string name="cancel">रद्द करें</string>
 
     <string name="launch">चलाएँ</string>
@@ -93,6 +105,7 @@
     <string name="display_inherit">वैश्विक - %1$s</string>
 
     <string name="updates">अपडेट</string>
+    <string name="update_check_now">अपडेट जाँचें</string>
     <string name="update_channel">अपडेट चैनल</string>
     <string name="update_channel_release">रिलीज़</string>
     <string name="update_channel_nightly">Nightly</string>

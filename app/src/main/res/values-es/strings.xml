@@ -5,12 +5,24 @@
     <string name="empty_hint">Añade un APK para empezar.</string>
 
     <string name="settings">Ajustes</string>
+    <string name="section_general">GENERAL</string>
+    <string name="section_display">PANTALLA</string>
+    <string name="section_app">ESTA APLICACIÓN</string>
+    <string name="section_updates">ACTUALIZACIONES</string>
+    <string name="section_about">ACERCA DE</string>
     <string name="language">Idioma</string>
     <string name="language_system">Predeterminado del sistema</string>
     <string name="apps">Apps</string>
     <string name="about">Acerca de</string>
     <string name="version_label">Versión</string>
     <string name="about_description">Ejecuta aplicaciones ARM de 32 bits en Android de 64 bits.</string>
+    <string name="section_links">ENLACES</string>
+    <string name="section_support">APOYO</string>
+    <string name="link_website">Sitio web</string>
+    <string name="link_github">GitHub</string>
+    <string name="link_discord">Discord</string>
+    <string name="link_sponsor">Patrocinar</string>
+    <string name="about_license">Código abierto · Apache-2.0</string>
     <string name="cancel">CANCELAR</string>
 
     <string name="launch">INICIAR</string>
@@ -94,6 +106,7 @@
     <string name="display_inherit">Global: %1$s</string>
 
     <string name="updates">Actualizaciones</string>
+    <string name="update_check_now">Buscar actualizaciones</string>
     <string name="update_channel">Canal de actualizaciones</string>
     <string name="update_channel_release">Versión estable</string>
     <string name="update_channel_nightly">Nightly</string>
