@@ -70,7 +70,12 @@ constexpr unsigned kTextureBinding2D = 0x8069;
 constexpr unsigned kArrayBuffer = 0x8892;
 constexpr unsigned kArrayBufferBinding = 0x8894;
 constexpr unsigned kElementArrayBuffer = 0x8893;
-constexpr unsigned kRenderbufferBinding = 0x8caa;
+// The query enum is not the target enum: asking for GL_ELEMENT_ARRAY_BUFFER
+// instead of GL_ELEMENT_ARRAY_BUFFER_BINDING raises GL_INVALID_ENUM and leaves
+// the out-parameter untouched, so the snapshot records zero and the restore
+// unbinds the guest's index buffer.
+constexpr unsigned kElementArrayBufferBinding = 0x8895;
+constexpr unsigned kRenderbufferBinding = 0x8ca7;
 constexpr unsigned kFramebufferBinding = 0x8ca6;
 constexpr unsigned kCurrentProgram = 0x8b8d;
 constexpr unsigned kViewport = 0x0ba2;
@@ -826,7 +831,7 @@ void Capture(Gl& gl, DrawState& state, int units = 1) {
     gl.GetIntegerv(kCurrentProgram, &state.program);
     gl.GetIntegerv(kActiveTexture, &state.active_texture);
     gl.GetIntegerv(kArrayBufferBinding, &state.array_buffer);
-    gl.GetIntegerv(kElementArrayBuffer, &state.element_array_buffer);
+    gl.GetIntegerv(kElementArrayBufferBinding, &state.element_array_buffer);
     gl.GetIntegerv(kRenderbufferBinding, &state.renderbuffer);
     gl.GetVertexAttribiv(0, kVertexAttribArrayEnabled, &state.attrib_enabled);
     gl.GetVertexAttribiv(0, kVertexAttribArraySize, &state.attrib_size);
