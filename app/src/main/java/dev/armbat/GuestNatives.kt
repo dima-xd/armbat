@@ -254,9 +254,9 @@ internal object GuestNatives {
 
     /**
      * How the finished frame reaches the panel: zero leaves it exactly as the
-     * guest drew it, one sharpens it in the pass between the guest's last draw
-     * and the swap (see GuestImage). Called before the guest starts, because the
-     * native side reads it when the guest's context is created.
+     * guest drew it, one sharpens it, two runs SMAA over it (see GuestImage).
+     * Called before the guest starts, because the native side reads it when the
+     * guest's context is created.
      *
      * `probePath` is where the run writes down the GL API the guest asked EGL
      * for (see GuestImage.record), so the archive's page can say whether the

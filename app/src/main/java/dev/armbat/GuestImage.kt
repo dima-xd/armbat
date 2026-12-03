@@ -10,19 +10,34 @@ import java.util.zip.ZipFile
  *
  * A guest draws at the size the container laid it out for and the compositor
  * stretches that buffer to the panel with plain bilinear filtering, which is
- * where the detail it actually drew is lost. Turning this on puts a sharpening
- * pass between the guest's last draw and the swap: it cannot add pixels, but it
- * keeps an edge from turning into a two-pixel ramp on the panel.
+ * where the detail it actually drew is lost, and where an edge rasterised
+ * without multisampling turns into a visible staircase. One pass between the
+ * guest's last draw and the swap acts on the finished frame:
+ *
+ *  * sharpening keeps an edge from turning into a two-pixel ramp through the
+ *    stretch;
+ *  * SMAA finds the edges and blends across them, which is the only way to
+ *    smooth geometry the guest drew without multisampling.
  *
  * One setting for every archive, like the rest of the container's choices: the
- * pass is a property of the container's output path, not of one application.
+ * effect is a property of the container's output path, not of one application.
  * A change takes effect on the next launch.
  */
 object GuestImage {
     private const val PREFS = "armbat.image"
+    private const val KEY_MODE = "mode"
     private const val KEY_SHARPEN = "sharpen"
     private const val KEY_ARCHIVE = "glApi"
     private const val KEY_STAMP = "glStamp"
+
+    /** Leave the frame exactly as the guest drew it. */
+    const val MODE_OFF = 0
+
+    /** AMD FidelityFX CAS, one pass. */
+    const val MODE_SHARPEN = 1
+
+    /** SMAA 1x, three passes. */
+    const val MODE_SMAA = 2
 
     private const val GL_ES_1 = 0x00010000
     private const val GL_ES_2 = 0x00020000
@@ -55,11 +70,17 @@ object GuestImage {
     /** An answer and where it came from. */
     data class Detection(val api: Api, val fromArchive: Boolean)
 
-    fun sharpen(context: Context): Boolean =
-        prefs(context).getBoolean(KEY_SHARPEN, false)
+    fun mode(context: Context): Int {
+        val prefs = prefs(context)
+        val stored = prefs.getInt(KEY_MODE, -1)
+        if (stored in MODE_OFF..MODE_SMAA) return stored
+        // A choice made while the setting was a single switch: it was either
+        // on, which meant sharpening, or off.
+        return if (prefs.getBoolean(KEY_SHARPEN, false)) MODE_SHARPEN else MODE_OFF
+    }
 
-    fun setSharpen(context: Context, on: Boolean) {
-        prefs(context).edit().putBoolean(KEY_SHARPEN, on).apply()
+    fun setMode(context: Context, mode: Int) {
+        prefs(context).edit().putInt(KEY_MODE, mode).apply()
     }
 
     /**

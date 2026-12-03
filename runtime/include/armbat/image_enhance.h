@@ -12,11 +12,22 @@
 //
 // The frame is redirected into an offscreen target with the colour, depth and
 // stencil the guest asked for, the guest's framebuffer 0 is that target, and
-// one full-screen pass sharpens it into the real backbuffer before the swap.
-// Nothing here adds pixels -- the buffer still has the guest's resolution --
-// it only keeps a high-contrast edge from turning into a two-pixel ramp on the
-// way to the panel. That is what AMD's FidelityFX CAS (Contrast Adaptive
-// Sharpening, MIT) does, and it is the whole of this module.
+// one of two output passes draws it into the real backbuffer before the swap.
+// Nothing here adds pixels -- the buffer still has the guest's resolution.
+//
+//   * Sharpen runs AMD's FidelityFX CAS (Contrast Adaptive Sharpening, MIT) in
+//     one full-screen pass: it keeps a high-contrast edge from turning into a
+//     two-pixel ramp on the way to the panel. It costs one tap per neighbouring
+//     pixel and never touches an edge it did not find.
+//   * Smaa runs SMAA 1x (Enhanced Subpixel Morphological Antialiasing, MIT,
+//     Jimenez et al.), the same morphology the original article describes
+//     without any temporal component: an edge mask, blend weights looked up in
+//     two tables, and a neighbourhood blend. It smooths geometry the guest
+//     rasterised without multisampling, which sharpening cannot do anything
+//     about. Three passes, six extra taps at worst.
+//
+// Both effects see the finished frame and nothing else, so they work for any
+// engine, including the ones that never bind framebuffer zero themselves.
 //
 // Every call comes from the thread that owns the context, which is the thread
 // the guest draws on. There is no lock on purpose: a lock here would be taken
@@ -26,6 +37,7 @@ namespace armbat::image {
 enum class Mode : int {
     Off = 0,
     Sharpen = 1,
+    Smaa = 2,
 };
 
 // The mode the container was launched with. A change takes effect on the next

@@ -83,9 +83,10 @@
     <string name="resolution_auto">Авто - экран приложения</string>
     <string name="resolution_native">Собственный - %1$d × %2$d</string>
     <string name="refresh_auto">Авто - частота приложения (60 Гц)</string>
-    <string name="image_sharpen">Повышение резкости (только OpenGL ES 2.0)</string>
-    <string name="image_sharpen_on">Вкл. - кадр обостряется перед растяжением. В приложениях ES 1.x не работает</string>
-    <string name="image_sharpen_off">Выкл. - картинка идёт как есть</string>
+    <string name="image_effect">Постообработка (ES 2.0+)</string>
+    <string name="image_effect_sharpen">Резкость</string>
+    <string name="image_effect_off">Выкл.</string>
+    <string name="image_effect_smaa">SMAA</string>
     <string name="gl_api_unknown">неизвестно</string>
     <string name="gl_api_es1">1.x</string>
     <string name="gl_api_es2">2.0</string>

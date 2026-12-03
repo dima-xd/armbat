@@ -82,9 +82,10 @@
     <string name="resolution_auto">自动 - 应用原本的屏幕</string>
     <string name="resolution_native">原生 - %1$d × %2$d</string>
     <string name="refresh_auto">自动 - 应用原本的帧率 (60 Hz)</string>
-    <string name="image_sharpen">图像锐化（仅 OpenGL ES 2.0）</string>
-    <string name="image_sharpen_on">开 - 在放大到屏幕前先锐化边缘。ES 1.x 应用不受影响</string>
-    <string name="image_sharpen_off">关 - 画面原样输出</string>
+    <string name="image_effect">后期处理 (ES 2.0+)</string>
+    <string name="image_effect_sharpen">锐化</string>
+    <string name="image_effect_off">关闭</string>
+    <string name="image_effect_smaa">SMAA</string>
     <string name="gl_api_unknown">未知</string>
     <string name="gl_api_es1">1.x</string>
     <string name="gl_api_es2">2.0</string>

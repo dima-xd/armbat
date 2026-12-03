@@ -1375,7 +1375,7 @@ class GuestLauncher(private val host: Activity) {
         // and the native side takes it before that happens. The path is where
         // the run writes down the GL API it found, for the archive's page.
         GuestNatives.imageEnhance(
-            if (GuestImage.sharpen(host)) 1 else 0,
+            GuestImage.mode(host),
             GuestImage.record(host, prepared.packageName),
         )
         // Guest code reads /proc/self/cmdline to learn which of its own
@@ -2672,6 +2672,8 @@ class GuestLauncher(private val host: Activity) {
         val (short, long) = when (resolution) {
             GuestScreen.Resolution.P720 -> 720 to 1280
             GuestScreen.Resolution.P1080 -> 1080 to 1920
+            GuestScreen.Resolution.P1440 -> 1440 to 2560
+            GuestScreen.Resolution.P2160 -> 2160 to 3840
             else -> when {
                 targetSdk <= Build.VERSION_CODES.KITKAT -> 480 to 800
                 targetSdk <= Build.VERSION_CODES.LOLLIPOP_MR1 -> 720 to 1280

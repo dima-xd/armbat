@@ -961,7 +961,7 @@ fun SettingsScreen(
     standalone: Boolean,
     resolution: GuestScreen.Resolution,
     refreshRate: Int,
-    sharpen: Boolean,
+    imageMode: Int,
     channel: String,
     version: String,
     updateStatus: Updates.Status,
@@ -971,7 +971,7 @@ fun SettingsScreen(
     onStandalone: (Boolean) -> Unit,
     onResolution: (GuestScreen.Resolution) -> Unit,
     onRefreshRate: (Int) -> Unit,
-    onSharpen: (Boolean) -> Unit,
+    onImageMode: (Int) -> Unit,
     onChannel: (String) -> Unit,
     onCheckUpdates: () -> Unit,
     onAbout: () -> Unit,
@@ -980,6 +980,7 @@ fun SettingsScreen(
     var logLevelOpen by remember { mutableStateOf(false) }
     var resolutionOpen by remember { mutableStateOf(false) }
     var refreshRateOpen by remember { mutableStateOf(false) }
+    var imageModeOpen by remember { mutableStateOf(false) }
     var channelOpen by remember { mutableStateOf(false) }
 
     Box(Modifier.fillMaxSize()) {
@@ -1039,14 +1040,12 @@ fun SettingsScreen(
                 HoloDivider()
                 // The guest draws at its own size and the compositor stretches
                 // the result to the panel, so this is the last point where the
-                // detail that stretch costs can be kept.
-                ToggleRow(
-                    title = stringResource(R.string.image_sharpen),
-                    summary = stringResource(
-                        if (sharpen) R.string.image_sharpen_on else R.string.image_sharpen_off,
-                    ),
-                    checked = sharpen,
-                    onToggle = { onSharpen(!sharpen) },
+                // detail that stretch costs can be kept, and the last one where
+                // an edge rasterised without multisampling can be smoothed.
+                SettingsRow(
+                    title = stringResource(R.string.image_effect),
+                    summary = imageModeLabel(imageMode),
+                    onClick = { imageModeOpen = true },
                 )
                 HoloDivider()
                 // Rows for the updater only exist where it can act: a debug
@@ -1118,6 +1117,17 @@ fun SettingsScreen(
                     onRefreshRate(it)
                 },
                 onDismiss = { refreshRateOpen = false },
+            )
+        }
+
+        if (imageModeOpen) {
+            ImageModeDialog(
+                selected = imageMode,
+                onPick = {
+                    imageModeOpen = false
+                    onImageMode(it)
+                },
+                onDismiss = { imageModeOpen = false },
             )
         }
 
@@ -1389,6 +1399,8 @@ private fun resolutionLabel(resolution: GuestScreen.Resolution): String = when (
     GuestScreen.Resolution.AUTO -> stringResource(R.string.resolution_auto)
     GuestScreen.Resolution.P720 -> "1280 × 720"
     GuestScreen.Resolution.P1080 -> "1920 × 1080"
+    GuestScreen.Resolution.P1440 -> "2560 × 1440"
+    GuestScreen.Resolution.P2160 -> "3840 × 2160"
     GuestScreen.Resolution.NATIVE -> {
         val (short, long) = GuestScreen.panelSize(LocalContext.current)
         stringResource(R.string.resolution_native, long, short)
@@ -1403,6 +1415,34 @@ private fun refreshLabel(hz: Int): String =
     } else {
         "$hz Hz"
     }
+
+/** What the output effect does with the finished frame (see GuestImage). */
+@Composable
+private fun imageModeLabel(mode: Int): String = when (mode) {
+    GuestImage.MODE_SHARPEN -> stringResource(R.string.image_effect_sharpen)
+    GuestImage.MODE_SMAA -> stringResource(R.string.image_effect_smaa)
+    else -> stringResource(R.string.image_effect_off)
+}
+
+/** The effect applied to the finished frame, one for every archive. */
+@Composable
+private fun ImageModeDialog(
+    selected: Int,
+    onPick: (Int) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    ChoiceDialog(
+        title = stringResource(R.string.image_effect),
+        options = listOf(
+            GuestImage.MODE_OFF to imageModeLabel(GuestImage.MODE_OFF),
+            GuestImage.MODE_SHARPEN to imageModeLabel(GuestImage.MODE_SHARPEN),
+            GuestImage.MODE_SMAA to imageModeLabel(GuestImage.MODE_SMAA),
+        ),
+        selected = selected,
+        onPick = onPick,
+        onDismiss = onDismiss,
+    )
+}
 
 /** The sizes offered for every archive that has no entry of its own. */
 @Composable

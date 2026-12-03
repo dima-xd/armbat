@@ -83,9 +83,10 @@
     <string name="resolution_auto">Auto - the app\'s own screen</string>
     <string name="resolution_native">Native - %1$d × %2$d</string>
     <string name="refresh_auto">Auto - the app\'s rate (60 Hz)</string>
-    <string name="image_sharpen">Image sharpening (OpenGL ES 2.0 only)</string>
-    <string name="image_sharpen_on">On - edges are sharpened before the frame is scaled. ES 1.x apps are not touched</string>
-    <string name="image_sharpen_off">Off - the picture is passed through untouched</string>
+    <string name="image_effect">Post-processing (ES 2.0+)</string>
+    <string name="image_effect_sharpen">Sharpen</string>
+    <string name="image_effect_off">Off</string>
+    <string name="image_effect_smaa">SMAA</string>
     <string name="gl_api_unknown">unknown</string>
     <string name="gl_api_es1">1.x</string>
     <string name="gl_api_es2">2.0</string>

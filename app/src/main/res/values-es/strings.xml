@@ -81,9 +81,10 @@
     <string name="resolution_auto">Automático: la pantalla de la app</string>
     <string name="resolution_native">Nativa: %1$d × %2$d</string>
     <string name="refresh_auto">Automática: la tasa de la app (60 Hz)</string>
-    <string name="image_sharpen">Nitidez de imagen (solo OpenGL ES 2.0)</string>
-    <string name="image_sharpen_on">Activada: los bordes se realzan antes de escalar. Las apps ES 1.x no se tocan</string>
-    <string name="image_sharpen_off">Desactivada: la imagen pasa tal cual</string>
+    <string name="image_effect">Posprocesado (ES 2.0+)</string>
+    <string name="image_effect_sharpen">Nitidez</string>
+    <string name="image_effect_off">Desactivado</string>
+    <string name="image_effect_smaa">SMAA</string>
     <string name="gl_api_unknown">desconocido</string>
     <string name="gl_api_es1">1.x</string>
     <string name="gl_api_es2">2.0</string>

@@ -78,7 +78,7 @@ import java.util.zip.ZipFile
 object GuestDex {
 
     /** Bump when the rewrite rules or the cache layout change. */
-    private const val CACHE_VERSION = 14
+    private const val CACHE_VERSION = 15
 
     private const val CACHE_MARKER = ".ok"
     private const val DEX_CLASS_LOADER_CLASS = "Ldalvik/system/DexClassLoader;"
@@ -777,13 +777,25 @@ object GuestDex {
      *
      * A virtual or interface call already carries its receiver as the first
      * argument, so the static helper takes it as the leading parameter; a static
-     * call only changes its owner. Any other shape is left alone.
+     * call only changes its owner.
+     *
+     * A super call is the same shape: `this` is the receiver and it is an
+     * instance of the superclass. This is how an archive that declares its own
+     * `setRenderer` overload reaches the framework's one -- the subclass method
+     * takes a renderer type of its own, so it is not an override, and the call
+     * inside it is `invoke-super GLSurfaceView.setRenderer`. The helper's
+     * virtual call lands on the framework method for the same reason: the
+     * subclass overload has a different descriptor and cannot intercept it.
+     * Any other shape is left alone.
      */
     private fun asStatic(instruction: Instruction, target: MethodReference): Instruction? =
         when (instruction) {
             is Instruction35c -> {
                 val opcode = when (instruction.opcode) {
-                    Opcode.INVOKE_VIRTUAL, Opcode.INVOKE_INTERFACE -> Opcode.INVOKE_STATIC
+                    Opcode.INVOKE_VIRTUAL,
+                    Opcode.INVOKE_INTERFACE,
+                    Opcode.INVOKE_SUPER,
+                    -> Opcode.INVOKE_STATIC
                     Opcode.INVOKE_STATIC -> Opcode.INVOKE_STATIC
                     else -> return null
                 }
@@ -802,6 +814,7 @@ object GuestDex {
                 val opcode = when (instruction.opcode) {
                     Opcode.INVOKE_VIRTUAL_RANGE,
                     Opcode.INVOKE_INTERFACE_RANGE,
+                    Opcode.INVOKE_SUPER_RANGE,
                     -> Opcode.INVOKE_STATIC_RANGE
                     Opcode.INVOKE_STATIC_RANGE -> Opcode.INVOKE_STATIC_RANGE
                     else -> return null

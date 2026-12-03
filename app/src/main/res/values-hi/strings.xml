@@ -80,9 +80,10 @@
     <string name="resolution_auto">स्वतः - ऐप की अपनी स्क्रीन</string>
     <string name="resolution_native">मूल - %1$d × %2$d</string>
     <string name="refresh_auto">स्वतः - ऐप की दर (60 Hz)</string>
-    <string name="image_sharpen">छवि तीक्ष्णता (केवल OpenGL ES 2.0)</string>
-    <string name="image_sharpen_on">चालू - बढ़ाने से पहले किनारे तीक्ष्ण होते हैं। ES 1.x ऐप्स अछूते रहते हैं</string>
-    <string name="image_sharpen_off">बंद - चित्र जैसा है वैसा ही जाता है</string>
+    <string name="image_effect">पोस्ट-प्रोसेसिंग (ES 2.0+)</string>
+    <string name="image_effect_sharpen">शार्पन</string>
+    <string name="image_effect_off">बंद</string>
+    <string name="image_effect_smaa">SMAA</string>
     <string name="gl_api_unknown">अज्ञात</string>
     <string name="gl_api_es1">1.x</string>
     <string name="gl_api_es2">2.0</string>

@@ -391,7 +391,7 @@ class MainActivity : ComponentActivity() {
         var standalone by remember { mutableStateOf(LaunchMode.standalone(context)) }
         var resolution by remember { mutableStateOf(GuestScreen.resolution(context, null)) }
         var screenRate by remember { mutableStateOf(GuestScreen.refreshRate(context, null)) }
-        var sharpen by remember { mutableStateOf(GuestImage.sharpen(context)) }
+        var imageMode by remember { mutableStateOf(GuestImage.mode(context)) }
         // Data import: the two files a game needs besides its own archive, which
         // a current platform no longer lets a file manager place by hand.
         var zipQueue by remember { mutableStateOf<List<Pair<Uri, String>>>(emptyList()) }
@@ -973,7 +973,7 @@ class MainActivity : ComponentActivity() {
                             standalone = standalone,
                             resolution = resolution,
                             refreshRate = screenRate,
-                            sharpen = sharpen,
+                            imageMode = imageMode,
                             channel = channel,
                             version = version,
                             updateStatus = updateStatus,
@@ -1001,9 +1001,9 @@ class MainActivity : ComponentActivity() {
                                 screenRate = hz
                                 GuestScreen.setRefreshRate(this@MainActivity, null, hz)
                             },
-                            onSharpen = { on ->
-                                sharpen = on
-                                GuestImage.setSharpen(this@MainActivity, on)
+                            onImageMode = { picked ->
+                                imageMode = picked
+                                GuestImage.setMode(this@MainActivity, picked)
                             },
                             onChannel = { picked ->
                                 channel = picked
