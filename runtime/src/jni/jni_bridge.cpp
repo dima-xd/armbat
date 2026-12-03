@@ -250,8 +250,7 @@ constexpr bool NullIsAJavaValue(std::size_t index) {
     case 173:  // GetObjectArrayElement
         return true;
     default:
-        // Null from ExceptionOccurred is how it says "no exception".
-        return index == JNI_IDX(ExceptionOccurred);
+        return false;
     }
 }
 
@@ -835,16 +834,27 @@ struct JniBridge::Impl {
             return 0;
         }
         if (object == nullptr) {
-            // Only a lookup that could not find its target is worth a line, and
-            // a bounded sample of those: a guest that reads optional files
+            // A lookup that could not find its target is a failure and is said
+            // so, as a bounded sample: a guest that reads optional files
             // produces them by the dozen and each one buries a line that
             // matters. An exception cannot be pending here, the check above
             // already handed one back to the guest, so there is nothing to name.
-            if (current_env_index != 0 && !NullIsAJavaValue(current_env_index) &&
+            //
+            // The entry points that answer with a Java object are a different
+            // matter. Null is a value there and saying "failure" about it is
+            // wrong, but which call returned one and where it came from is
+            // worth having: an engine that dereferences a null it did not
+            // expect is found by reading exactly these. So they are said at
+            // Debug, out of the way of a default log and still there for
+            // anyone who turns the level down to look.
+            // A null from ExceptionOccurred means "no exception", which is the
+            // normal answer and never worth a line at any level.
+            if (current_env_index != 0 && current_env_index != JNI_IDX(ExceptionOccurred) &&
                 LogAllowed("jni-null", 40)) {
-                ARMBAT_LOG_ERROR("Armbat", "jni: #%zu at 0x%08x produced a null object%s%s",
-                                 current_env_index, current_env_lr,
-                                 current_call.empty() ? "" : " from ", current_call.c_str());
+                LogWrite(NullIsAJavaValue(current_env_index) ? LogLevel::Debug : LogLevel::Error,
+                         "Armbat", "jni: #%zu at 0x%08x produced a null object%s%s",
+                         current_env_index, current_env_lr,
+                         current_call.empty() ? "" : " from ", current_call.c_str());
             }
             return 0;
         }
