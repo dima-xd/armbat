@@ -7,11 +7,13 @@
 
 #include <atomic>
 #include <sys/mman.h>
+#include <sys/uio.h>
 #include <sys/stat.h>
 
 #include <algorithm>
 #include <array>
 #include <cerrno>
+#include <cmath>
 #include <cstddef>
 #include <cstdio>
 #include <cstdlib>
@@ -22,6 +24,7 @@
 #include <mutex>
 #include <set>
 #include <string>
+#include <string_view>
 #include <type_traits>
 #include <unordered_map>
 #include <vector>
@@ -137,6 +140,167 @@ void ApplyAudioTrackFix(JNIEnv* env, jobject receiver) {
         env->ExceptionClear();
     }
 }
+// android.media.MediaFormat keeps each value boxed as whatever put it there,
+// and getFloat and getInteger each cast what they find. The platform has moved
+// keys between Integer and Float over the years -- frame-rate is the one that
+// shows up -- so an engine built against an older platform asks for the type
+// that key used to have and gets a ClassCastException instead of a number.
+// Unity's video path does this on every title of its era: the exception comes
+// back as "AndroidMediaJNI got error", the movie never starts, and the game
+// sits on a black screen behind it.
+//
+// The repair is deliberately narrow. It is reached only by a call that threw,
+// and then only when the method is one of those two getters on a MediaFormat
+// and the throwable is a ClassCastException. Anything else keeps the throwable
+// it had, so a guest that means to catch one still does.
+struct MediaFormatGetters {
+    jclass format = nullptr;
+    jclass class_cast = nullptr;
+    jmethodID get_float = nullptr;
+    jmethodID get_int = nullptr;
+};
+
+// Published once and never replaced. Both classes belong to the framework and
+// are never unloaded, so one lookup serves every guest world the process
+// starts. Replacing them would not be safe either: RegisterExports also runs
+// when the archive loads a library at run time, with its threads live, and one
+// of them can be inside the repair holding the references being replaced.
+std::atomic<const MediaFormatGetters*> g_media_format{nullptr};
+
+MediaFormatGetters LookUpMediaFormat(JNIEnv* env) {
+    MediaFormatGetters found;
+    jclass format = env->FindClass("android/media/MediaFormat");
+    jclass cast = env->FindClass("java/lang/ClassCastException");
+    if (format != nullptr && cast != nullptr) {
+        jmethodID as_float = env->GetMethodID(format, "getFloat", "(Ljava/lang/String;)F");
+        jmethodID as_int = env->GetMethodID(format, "getInteger", "(Ljava/lang/String;)I");
+        if (as_float != nullptr && as_int != nullptr) {
+            jclass held_format = static_cast<jclass>(env->NewGlobalRef(format));
+            jclass held_cast = static_cast<jclass>(env->NewGlobalRef(cast));
+            // Either reference failing leaves the shim off rather than half on.
+            if (held_format != nullptr && held_cast != nullptr) {
+                found = {held_format, held_cast, as_float, as_int};
+            } else {
+                if (held_format != nullptr) { env->DeleteGlobalRef(held_format); }
+                if (held_cast != nullptr) { env->DeleteGlobalRef(held_cast); }
+            }
+        }
+    }
+    if (format != nullptr) {
+        env->DeleteLocalRef(format);
+    }
+    if (cast != nullptr) {
+        env->DeleteLocalRef(cast);
+    }
+    if (env->ExceptionCheck()) {
+        env->ExceptionClear();
+    }
+    return found;
+}
+
+// Called from a thread with no throwable in flight, so the comparison at the
+// call site is two pointers and needs no JNI of its own. A relaunch, or a
+// library the archive loads later, finds the lookup already made: a static's
+// initialiser runs once even when two callers arrive together, which they can,
+// since the run-time System.load path does not take the launch's lock.
+void ResolveMediaFormat(JNIEnv* env) {
+    static const MediaFormatGetters getters = LookUpMediaFormat(env);
+    if (getters.format != nullptr) {
+        g_media_format.store(&getters, std::memory_order_release);
+    }
+}
+
+// The keys MediaFormat's own documentation gives as an integer or a float, so
+// a getter of one type throws on a format built by code that used the other.
+// Keeping the list to these means a key whose
+// ClassCastException says something real still says it: a format that holds a
+// string under a key the archive reads as a number is a bug in the archive,
+// and answering it with a number would hide that instead of reporting it.
+bool KeyDriftsBetweenTypes(JNIEnv* env, jobject key) {
+    if (key == nullptr) {
+        return false;
+    }
+    static constexpr std::array<std::string_view, 4> kDrifting{
+        "frame-rate",        // KEY_FRAME_RATE: Integer from MediaExtractor, configure takes either
+        "capture-rate",      // KEY_CAPTURE_RATE
+        "i-frame-interval",  // KEY_I_FRAME_INTERVAL: Float accepted since 7.1
+        "operating-rate",    // KEY_OPERATING_RATE
+    };
+    const char* text = env->GetStringUTFChars(static_cast<jstring>(key), nullptr);
+    if (text == nullptr) {
+        if (env->ExceptionCheck()) {
+            env->ExceptionClear();
+        }
+        return false;
+    }
+    const std::string_view name{text};
+    const bool drifts = std::find(kDrifting.begin(), kDrifting.end(), name) != kDrifting.end();
+    env->ReleaseStringUTFChars(static_cast<jstring>(key), text);
+    return drifts;
+}
+
+// A float the platform stored for one of those keys has to become the int the
+// archive asked for. A cast alone is undefined for a NaN or for anything the
+// int cannot hold, so the value is checked first and the original
+// ClassCastException is left to stand when it does not fit: a wrong number
+// read as a frame rate is worse than the exception the archive already
+// handles. The bounds are the two powers of two either side of the range,
+// both exactly representable as a float. Inside them the cast truncates
+// toward zero, as Java's own Float.intValue() does.
+bool FloatFitsInt(jfloat value) {
+    constexpr jfloat kBelowMin = -2147483648.0f;  // -2^31, the lowest jint
+    constexpr jfloat kAboveMax = 2147483648.0f;   // 2^31, one past the highest
+    return std::isfinite(value) && value >= kBelowMin && value < kAboveMax;
+}
+
+// Asks the other getter for the same key. Answers true and fills `answer` with
+// the word the guest expects, or false with the original throwable still
+// pending.
+bool RepairMediaFormatGetter(JNIEnv* env, jobject receiver, jmethodID method, jvalue* args,
+                             std::uint32_t* answer) {
+    const MediaFormatGetters* getters = g_media_format.load(std::memory_order_acquire);
+    if (getters == nullptr || args == nullptr ||
+        (method != getters->get_float && method != getters->get_int)) {
+        return false;
+    }
+    jthrowable thrown = env->ExceptionOccurred();
+    if (thrown == nullptr) {
+        return false;
+    }
+    // Cleared so the calls below are ordinary JNI; put back if nothing helps.
+    env->ExceptionClear();
+    bool repaired = false;
+    if (env->IsInstanceOf(thrown, getters->class_cast) &&
+        env->IsInstanceOf(receiver, getters->format) && KeyDriftsBetweenTypes(env, args[0].l)) {
+        if (method == getters->get_float) {
+            const jint value = env->CallIntMethod(receiver, getters->get_int, args[0].l);
+            if (!env->ExceptionCheck()) {
+                const auto widened = static_cast<jfloat>(value);
+                std::memcpy(answer, &widened, sizeof(*answer));
+                repaired = true;
+            }
+        } else {
+            const jfloat value = env->CallFloatMethod(receiver, getters->get_float, args[0].l);
+            if (!env->ExceptionCheck() && FloatFitsInt(value)) {
+                *answer = static_cast<std::uint32_t>(static_cast<jint>(value));
+                repaired = true;
+            }
+        }
+        if (env->ExceptionCheck()) {
+            env->ExceptionClear();
+        }
+        if (repaired && LogAllowed("mediaformat-type", 4)) {
+            ARMBAT_LOG_INFO("Armbat", "jni: MediaFormat.%s answered the key's other type",
+                            method == getters->get_float ? "getFloat" : "getInteger");
+        }
+    }
+    if (!repaired) {
+        env->Throw(thrown);
+    }
+    env->DeleteLocalRef(thrown);
+    return repaired;
+}
+
 std::string ArgString(HleCall& call, std::uint32_t address) {
     std::string text;
     call.ReadCString(address, text, 8192);
@@ -250,9 +414,92 @@ constexpr bool NullIsAJavaValue(std::size_t index) {
     case 173:  // GetObjectArrayElement
         return true;
     default:
-        // Null from ExceptionOccurred is how it says "no exception".
-        return index == JNI_IDX(ExceptionOccurred);
+        return false;
     }
+}
+
+// Moves bytes between the arena and memory this process does not own, with the
+// kernel making the copy, so a range whose owner has not mapped it answers
+// EFAULT instead of killing us.
+//
+// A direct buffer's memory belongs to whoever made it, and MediaCodec maps an
+// input buffer when it hands it over rather than when it lists it, so the
+// address a ByteBuffer carries can be unreadable at the moment the guest asks
+// for it and readable later, or the other way round after a flush or a
+// release. Asking whether a range is mapped and copying after does not help:
+// the owner works on its own thread, so the answer can go stale between the
+// question and the copy. Only a copy the kernel checks as it makes it is safe.
+// process_vm_readv is the one such call an application may use here, since
+// /proc/self/mem is refused to an untrusted app.
+//
+// Both calls copy up to the first page they cannot reach and report that
+// much, so a short answer means "this many bytes are good", not "nothing
+// happened". It speaks only for the page it stopped at: the pages after that
+// one may still be there, and a caller that needs to know has to ask them.
+//
+// EFAULT is the stop this design expects. The kernel answers it for any page
+// it cannot pin: one that is not mapped, or not mapped for this direction, as
+// a read-only page is for a write. Any other errno (ENOSYS where the calls are
+// not built in, ENOMEM) means the copy did not happen for a reason that says
+// nothing about the range, and a caller must not act on it as though the
+// owner had let go.
+struct ForeignCopy {
+    std::size_t moved = 0;
+    bool unreachable = false;  // stopped with EFAULT at byte `moved`
+};
+
+ForeignCopy CopyForeign(void* here, void* there, std::size_t length, bool from_there) {
+    ForeignCopy result;
+    if (length == 0) {
+        return result;
+    }
+    static const pid_t self = ::getpid();
+    while (result.moved < length) {
+        ::iovec local{static_cast<std::byte*>(here) + result.moved, length - result.moved};
+        ::iovec remote{static_cast<std::byte*>(there) + result.moved, length - result.moved};
+        const ssize_t moved = from_there
+                                  ? ::process_vm_readv(self, &local, 1, &remote, 1, 0)
+                                  : ::process_vm_writev(self, &local, 1, &remote, 1, 0);
+        if (moved > 0) {
+            result.moved += static_cast<std::size_t>(moved);
+            continue;
+        }
+        if (moved < 0 && errno == EINTR) {
+            continue;
+        }
+        // Neither call answers 0 with bytes left to move; one that did would
+        // say nothing about the range, and is read that way.
+        const int failure = moved < 0 ? errno : 0;
+        result.unreachable = failure == EFAULT;
+        if (!result.unreachable && LogAllowed("jni-foreign-copy", 4)) {
+            LogWrite(LogLevel::Error, "Armbat",
+                     "jni: %s of %zu bytes stopped after %zu with errno %d, which says "
+                     "nothing about whether the range is mapped",
+                     from_there ? "read" : "write", length, result.moved, failure);
+        }
+        break;
+    }
+    return result;
+}
+
+// Bytes from `at` to the start of the next page.
+std::size_t ToNextPage(const std::byte* at) {
+    static const auto page = static_cast<std::uintptr_t>(::sysconf(_SC_PAGESIZE));
+    return static_cast<std::size_t>(page - reinterpret_cast<std::uintptr_t>(at) % page);
+}
+
+// Whether no page of a foreign range can be read. Each page is asked in turn,
+// one byte apiece, since a copy that stops speaks only for the page it stopped
+// at. A byte that arrives, or any failure but EFAULT, answers no. A call per
+// page, so it is only asked once a copy has already stopped.
+bool NothingReachable(std::byte* there, std::size_t length) {
+    std::byte probe{};
+    for (std::size_t at = 0; at < length; at += ToNextPage(there + at)) {
+        if (!CopyForeign(&probe, there + at, 1, true).unreachable) {
+            return false;
+        }
+    }
+    return true;
 }
 
 std::string BinaryName(const std::string& descriptor) {
@@ -621,7 +868,8 @@ struct JniBridge::Impl {
         std::byte* host = nullptr;
         std::uint32_t guest = 0;
         std::uint64_t capacity = 0;
-        // Handed to the guest since the last flush. Only these are written back.
+        // Handed to the guest and not yet fully written back. Only these are
+        // written back.
         // A mirror the guest did not ask for holds whatever Java had when it was
         // last read, and Java refills a buffer between two native calls: writing
         // that copy back would restore bytes Java has already replaced.
@@ -638,7 +886,20 @@ struct JniBridge::Impl {
         // and the audio thread's block was being replaced by the previous one
         // whenever the render thread reached a boundary first.
         std::uintptr_t owner = 0;
+        // How much of this hand-out the write back has settled, from the
+        // start. One that stops short resumes here rather than from zero, as
+        // Java may since have changed the part it already has; that part is
+        // Java's again, so a refresh may copy it in. Zero whenever the mirror
+        // is not handed out.
+        std::uint64_t written = 0;
     };
+    // The part of a mirror whose newest bytes are Java's: all of it, unless the
+    // guest was handed it, and then only what the write back has settled. A
+    // refresh copies this much and no more, so it never lands on bytes the
+    // guest wrote that have not been delivered.
+    static std::size_t JavaOwned(const DirectMirror& mirror) {
+        return static_cast<std::size_t>(mirror.handed_out ? mirror.written : mirror.capacity);
+    }
     // Identity of the calling thread for the mirror table. A buffer is mirrored
     // per thread, so two threads filling the same Java buffer do not write into
     // each other's copy.
@@ -835,16 +1096,27 @@ struct JniBridge::Impl {
             return 0;
         }
         if (object == nullptr) {
-            // Only a lookup that could not find its target is worth a line, and
-            // a bounded sample of those: a guest that reads optional files
+            // A lookup that could not find its target is a failure and is said
+            // so, as a bounded sample: a guest that reads optional files
             // produces them by the dozen and each one buries a line that
             // matters. An exception cannot be pending here, the check above
             // already handed one back to the guest, so there is nothing to name.
-            if (current_env_index != 0 && !NullIsAJavaValue(current_env_index) &&
+            //
+            // The entry points that answer with a Java object are a different
+            // matter. Null is a value there and saying "failure" about it is
+            // wrong, but which call returned one and where it came from is
+            // worth having: an engine that dereferences a null it did not
+            // expect is found by reading exactly these. So they are said at
+            // Debug, out of the way of a default log and still there for
+            // anyone who turns the level down to look.
+            // A null from ExceptionOccurred means "no exception", which is the
+            // normal answer and never worth a line at any level.
+            if (current_env_index != 0 && current_env_index != JNI_IDX(ExceptionOccurred) &&
                 LogAllowed("jni-null", 40)) {
-                ARMBAT_LOG_ERROR("Armbat", "jni: #%zu at 0x%08x produced a null object%s%s",
-                                 current_env_index, current_env_lr,
-                                 current_call.empty() ? "" : " from ", current_call.c_str());
+                LogWrite(NullIsAJavaValue(current_env_index) ? LogLevel::Debug : LogLevel::Error,
+                         "Armbat", "jni: #%zu at 0x%08x produced a null object%s%s",
+                         current_env_index, current_env_lr,
+                         current_call.empty() ? "" : " from ", current_call.c_str());
             }
             return 0;
         }
@@ -1525,6 +1797,45 @@ struct JniBridge::Impl {
 
     // ---- direct buffers ---------------------------------------------------
 
+    // Finds a mirror that has nothing left to mirror, for a new buffer of the
+    // same size to take over.
+    //
+    // A mirror is spent when nobody is in a call with it and its host range is
+    // gone: MediaCodec unmaps the buffers of a decoder it has torn down, and
+    // the engine that failed to set one up builds another and asks for fresh
+    // buffers at fresh addresses, so the old copies would sit in the heap for
+    // the rest of the run. Four attempts at a 7 MiB buffer is 28 MiB of a
+    // 64 MiB heap, and the attempt after that gets nothing.
+    //
+    // The block is handed to the new buffer rather than back to the heap. The
+    // guest may still hold its address, and a later allocation landing there
+    // would be far worse than reading a copy of another buffer of the same
+    // shape. Only reached when the heap has already refused, so a run that
+    // never comes under pressure never pays for any of this.
+    //
+    // Caller holds mirrors_mutex.
+    DirectMirror* SpentMirror(JNIEnv* env, std::uint64_t capacity) {
+        for (DirectMirror& mirror : mirrors) {
+            if (mirror.handed_out || mirror.capacity != capacity || mirror.host == nullptr) {
+                continue;
+            }
+            // Every page is asked, not just the ends: a copy that stops speaks
+            // only for the page it stopped at, and one the kernel refused says
+            // nothing at all, so neither makes a mirror spent. A buffer that is
+            // still mapped answers on its first page, and this runs only once
+            // the heap has refused.
+            if (!NothingReachable(mirror.host, static_cast<std::size_t>(mirror.capacity))) {
+                continue;
+            }
+            if (mirror.ref != nullptr) {
+                env->DeleteGlobalRef(mirror.ref);
+                mirror.ref = nullptr;
+            }
+            return &mirror;
+        }
+        return nullptr;
+    }
+
     // The arena address of a direct buffer's contents. A buffer that already
     // lives in the arena (one the guest made with NewDirectByteBuffer) answers
     // with its own offset; a buffer Java allocated is copied into an arena block
@@ -1565,28 +1876,60 @@ struct JniBridge::Impl {
             if (mirror.host != host || mirror.capacity != bytes_needed || mirror.owner != thread) {
                 continue;
             }
+            // One the last boundary could not finish writing back is still
+            // handed out, and its undelivered bytes are the guest's.
+            const std::size_t java_owned = JavaOwned(mirror);
             mirror.handed_out = true;
+            mirror.written = 0;
             ++mirror_pending;
-            std::memcpy(arena.Ptr(mirror.guest), host, mirror.capacity);
+            if (const ForeignCopy copied =
+                    CopyForeign(arena.Ptr(mirror.guest), host, java_owned, true);
+                copied.moved < java_owned) {
+                NoteRefreshShort(mirror, copied.moved, java_owned);
+            }
             return mirror.guest;
         }
-        if (mirrors.size() >= kMirrorLimit) {
-            if (!mirror_refused) {
-                mirror_refused = true;
-                ARMBAT_LOG_WARN("Armbat",
-                                "jni: %zu direct buffers are mirrored, not adding another",
-                                mirrors.size());
-            }
-            return 0;
-        }
-        const std::uint32_t guest = container.Heap().Allocate(static_cast<std::uint32_t>(bytes_needed));
+        const bool at_limit = mirrors.size() >= kMirrorLimit;
+        const std::uint32_t guest =
+            at_limit ? 0 : container.Heap().Allocate(static_cast<std::uint32_t>(bytes_needed));
         if (guest == 0) {
+            // Nothing left to give. A mirror of this size whose own buffer is
+            // gone is worth more as this one's block than as a copy of
+            // something nobody can read.
+            if (DirectMirror* spent = SpentMirror(env, bytes_needed); spent != nullptr) {
+                jobject held = env->NewGlobalRef(buffer);
+                if (held == nullptr) {
+                    return 0;
+                }
+                if (LogAllowed("mirror-reuse", 8)) {
+                    ARMBAT_LOG_INFO("Armbat",
+                                    "jni: reusing a spent %llu-byte direct buffer mirror",
+                                    static_cast<unsigned long long>(bytes_needed));
+                }
+                spent->ref = held;
+                spent->host = host;
+                spent->handed_out = true;
+                spent->owner = thread;
+                const std::size_t moved =
+                    CopyForeign(arena.Ptr(spent->guest), host,
+                                static_cast<std::size_t>(bytes_needed), true).moved;
+                if (moved < bytes_needed) {
+                    // Only the part that was not there: what did arrive is this
+                    // buffer's own bytes and is worth keeping, and the rest has
+                    // to stop being the last buffer's.
+                    std::memset(arena.Ptr(spent->guest) + moved, 0,
+                                static_cast<std::size_t>(bytes_needed) - moved);
+                }
+                ++mirror_pending;
+                return spent->guest;
+            }
             // Answering null is what the old code did for every host buffer, and
             // the guest dereferences it; there is nothing better to hand out.
             if (!mirror_refused) {
                 mirror_refused = true;
                 ARMBAT_LOG_WARN("Armbat",
-                                "jni: no arena room to mirror a %lld-byte direct buffer",
+                                at_limit ? "jni: %lld-byte direct buffer: the mirror table is full"
+                                         : "jni: no arena room to mirror a %lld-byte direct buffer",
                                 static_cast<long long>(bytes_needed));
             }
             return 0;
@@ -1599,7 +1942,18 @@ struct JniBridge::Impl {
             container.Heap().Release(guest);
             return 0;
         }
-        std::memcpy(arena.Ptr(guest), host, static_cast<std::size_t>(bytes_needed));
+        const std::size_t moved =
+            CopyForeign(arena.Ptr(guest), host, static_cast<std::size_t>(bytes_needed), true)
+                .moved;
+        if (moved < bytes_needed) {
+            // Whatever could not be read is zeroed rather than left as the
+            // heap found it, and is read again by the first refresh after this
+            // hand-out is written back. The guest still needs an address it
+            // can use, so this hands over a whole copy rather than null: null
+            // is what the caller dereferences.
+            std::memset(arena.Ptr(guest) + moved, 0,
+                        static_cast<std::size_t>(bytes_needed) - moved);
+        }
         mirrors.push_back(DirectMirror{kept, host, guest, bytes_needed, true, MirrorThread()});
         mirror_count.store(mirrors.size(), std::memory_order_release);
         ++mirror_pending;
@@ -1634,44 +1988,117 @@ struct JniBridge::Impl {
         return elements * width;
     }
 
-    // Writes back the mirrored buffers the guest was handed since the last
-    // flush. Called where control passes to Java: at the end of a native method
-    // Java called and before a Java method the guest calls. Without a boundary
-    // the guest's writes would stay in the arena copy and Java would read the
-    // data from before them; a buffer nobody asked for since the last boundary
-    // is left alone, because Java may have refilled it in the meantime.
+    // Says once in a while that a refresh stopped short. The arena keeps what
+    // it had past that point, and the next refresh asks again.
+    void NoteRefreshShort(const DirectMirror& mirror, std::size_t moved, std::size_t wanted) {
+        if (LogAllowed("jni-mirror-short", 8)) {
+            ARMBAT_LOG_WARN("Armbat",
+                            "jni: refresh of a %llu-byte direct buffer mirror stopped at %zu "
+                            "of %zu",
+                            static_cast<unsigned long long>(mirror.capacity), moved, wanted);
+        }
+    }
+
+    // Delivers what the guest was handed, from where the last attempt stopped.
+    // Answers true once nothing is left to deliver, or nowhere is left to
+    // deliver it, and false to keep the mirror handed out for the next boundary.
+    //
+    // A page that stops the write is asked whether it can be read. One that
+    // can is taken as mapped without write access: native code could not have
+    // written it either, so it is Java's as it stands and the write carries on
+    // past it, where holding it would stop every later refresh of that part.
+    // One that cannot be read says nothing about the rest of the range. The
+    // mirror is released only once no page of it can be reached: the buffer is
+    // gone and the guest's bytes have nowhere left to go. While any of it is
+    // still there the buffer is alive and the rest may come back, so it is
+    // held, as it is when the kernel refused the copy, since neither says the
+    // owner has let go.
+    bool WriteBack(DirectMirror& mirror) {
+        const auto capacity = static_cast<std::size_t>(mirror.capacity);
+        while (mirror.written < capacity) {
+            const auto from = static_cast<std::size_t>(mirror.written);
+            const std::size_t left = capacity - from;
+            const ForeignCopy copied =
+                CopyForeign(arena.Ptr(mirror.guest) + from, mirror.host + from, left, false);
+            mirror.written += copied.moved;
+            if (copied.moved == left) {
+                return true;
+            }
+            if (!copied.unreachable) {
+                return false;
+            }
+            std::byte* const stop = mirror.host + mirror.written;
+            const std::size_t rest = left - copied.moved;
+            const std::size_t page = std::min(ToNextPage(stop), rest);
+            std::byte probe{};
+            const ForeignCopy look = CopyForeign(&probe, stop, 1, true);
+            if (look.moved == 1) {
+                mirror.written += page;
+                continue;
+            }
+            const bool gone = look.unreachable && NothingReachable(mirror.host, capacity);
+            if (LogAllowed("jni-mirror-short", 8)) {
+                ARMBAT_LOG_WARN("Armbat",
+                                "jni: write back of a %llu-byte direct buffer mirror stopped at "
+                                "%llu, %s",
+                                static_cast<unsigned long long>(mirror.capacity),
+                                static_cast<unsigned long long>(mirror.written),
+                                gone ? "no page of it can be reached, released"
+                                     : "held for the next boundary");
+            }
+            return gone;
+        }
+        return true;
+    }
+
+    // Writes back the mirrored buffers the guest was handed that are not yet
+    // fully delivered. Called where control passes to Java: at the end of a
+    // native method Java called and before a Java method the guest calls.
+    // Without a boundary the guest's writes would stay in the arena copy and
+    // Java would read the data from before them; a buffer nobody asked for
+    // since the last boundary is left alone, because Java may have refilled it
+    // in the meantime.
     void FlushDirectBuffers() {
         if (mirror_pending == 0) {
             return;
         }
         const std::uintptr_t thread = MirrorThread();
         const std::lock_guard lock(mirrors_mutex);
+        std::size_t still_held = 0;
         for (DirectMirror& mirror : mirrors) {
             if (!mirror.handed_out || mirror.owner != thread) {
                 continue;
             }
-            std::memcpy(mirror.host, arena.Ptr(mirror.guest), mirror.capacity);
+            // A mirror held back stays handed out, so no refresh lands on the
+            // bytes that did not get through.
+            if (!WriteBack(mirror)) {
+                ++still_held;
+                continue;
+            }
             mirror.handed_out = false;
+            mirror.written = 0;
         }
-        mirror_pending = 0;
+        mirror_pending = still_held;
     }
 
     // Refreshes the arena copies from Java's memory. Called where control passes
     // back to the guest: Java refills a direct buffer between two native calls,
     // and a guest that cached the address of a mirror would otherwise keep
-    // reading the bytes from before the refill forever. A mirror the guest wrote
-    // into since the last flush is left alone -- its contents are newer than
-    // Java's -- so this only ever costs a copy of what Java changed.
+    // reading the bytes from before the refill forever. Only the part whose
+    // newest bytes are Java's is copied: a mirror the guest was handed since the
+    // last flush keeps what the guest wrote until it has been delivered.
     void RefreshDirectBuffers() {
         if (mirror_count.load(std::memory_order_acquire) == 0) {
             return;
         }
         const std::lock_guard lock(mirrors_mutex);
         for (DirectMirror& mirror : mirrors) {
-            if (mirror.handed_out) {
-                continue;
+            const std::size_t java_owned = JavaOwned(mirror);
+            if (const ForeignCopy copied =
+                    CopyForeign(arena.Ptr(mirror.guest), mirror.host, java_owned, true);
+                copied.moved < java_owned) {
+                NoteRefreshShort(mirror, copied.moved, java_owned);
             }
-            std::memcpy(arena.Ptr(mirror.guest), mirror.host, mirror.capacity);
         }
     }
 
@@ -3544,6 +3971,13 @@ struct JniBridge::Impl {
                     const char* result_descriptor = nullptr) {
         InvokeCallRaw(call, result, is_static, nonvirtual, object, type, method, args,
                       result_descriptor);
+        if ((result == 'F' || result == 'I') && !is_static && object != nullptr &&
+            HostEnv()->ExceptionCheck()) {
+            std::uint32_t answer = 0;
+            if (RepairMediaFormatGetter(HostEnv(), object, method, args, &answer)) {
+                call.Return(answer);
+            }
+        }
         // Java may have written into an array whose block the guest is still
         // reading; see ElementsAlias. A call that threw leaves the array in an
         // unknown state, and JNI reads are not allowed with it pending anyway.
@@ -4829,6 +5263,9 @@ std::string JniBridge::RegisterExports(JNIEnv* env, jobject loader) {
     if (g_audio_helper == nullptr && LogAllowed("audio-helper", 2)) {
         ARMBAT_LOG_INFO("Armbat", "audio: start threshold helper unresolved");
     }
+    // Framework classes, so any loader resolves them; this is simply a place
+    // with an env and nothing pending.
+    ResolveMediaFormat(env);
     const std::lock_guard lock(impl_->mutex);
     return impl_->RegisterExports(env, loader);
 }
