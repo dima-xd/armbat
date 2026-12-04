@@ -153,30 +153,22 @@ void ApplyAudioTrackFix(JNIEnv* env, jobject receiver) {
 // and then only when the method is one of those two getters on a MediaFormat
 // and the throwable is a ClassCastException. Anything else keeps the throwable
 // it had, so a guest that means to catch one still does.
-jclass g_media_format = nullptr;
-jclass g_class_cast = nullptr;
-jmethodID g_format_get_float = nullptr;
-jmethodID g_format_get_int = nullptr;
+struct MediaFormatGetters {
+    jclass format = nullptr;
+    jclass class_cast = nullptr;
+    jmethodID get_float = nullptr;
+    jmethodID get_int = nullptr;
+};
 
-// Resolved once, from a thread with no throwable in flight, so the comparison
-// at the call site is two pointers and needs no JNI of its own.
-// A guest world is started and torn down repeatedly in one process, and this
-// runs for each one. Whatever a previous world left is released first, so
-// running it a second time costs the same as running it once: holding the old
-// global references would leak a class pair per relaunch, and the method ids
-// belong to the class they were looked up on.
-void ResolveMediaFormat(JNIEnv* env) {
-    if (g_media_format != nullptr) {
-        env->DeleteGlobalRef(g_media_format);
-        g_media_format = nullptr;
-    }
-    if (g_class_cast != nullptr) {
-        env->DeleteGlobalRef(g_class_cast);
-        g_class_cast = nullptr;
-    }
-    g_format_get_float = nullptr;
-    g_format_get_int = nullptr;
+// Published once and never replaced. Both classes belong to the framework and
+// are never unloaded, so one lookup serves every guest world the process
+// starts. Replacing them would not be safe either: RegisterExports also runs
+// when the archive loads a library at run time, with its threads live, and one
+// of them can be inside the repair holding the references being replaced.
+std::atomic<const MediaFormatGetters*> g_media_format{nullptr};
 
+MediaFormatGetters LookUpMediaFormat(JNIEnv* env) {
+    MediaFormatGetters found;
     jclass format = env->FindClass("android/media/MediaFormat");
     jclass cast = env->FindClass("java/lang/ClassCastException");
     if (format != nullptr && cast != nullptr) {
@@ -187,10 +179,7 @@ void ResolveMediaFormat(JNIEnv* env) {
             jclass held_cast = static_cast<jclass>(env->NewGlobalRef(cast));
             // Either reference failing leaves the shim off rather than half on.
             if (held_format != nullptr && held_cast != nullptr) {
-                g_media_format = held_format;
-                g_class_cast = held_cast;
-                g_format_get_float = as_float;
-                g_format_get_int = as_int;
+                found = {held_format, held_cast, as_float, as_int};
             } else {
                 if (held_format != nullptr) { env->DeleteGlobalRef(held_format); }
                 if (held_cast != nullptr) { env->DeleteGlobalRef(held_cast); }
@@ -206,11 +195,24 @@ void ResolveMediaFormat(JNIEnv* env) {
     if (env->ExceptionCheck()) {
         env->ExceptionClear();
     }
+    return found;
 }
 
-// The MediaFormat keys the platform itself has stored as both an integer and a
-// float over the years, so a getter of one type throws on a format built by
-// code that expected the other. Keeping the list to these means a key whose
+// Called from a thread with no throwable in flight, so the comparison at the
+// call site is two pointers and needs no JNI of its own. A relaunch, or a
+// library the archive loads later, finds the lookup already made: a static's
+// initialiser runs once even when two callers arrive together, which they can,
+// since the run-time System.load path does not take the launch's lock.
+void ResolveMediaFormat(JNIEnv* env) {
+    static const MediaFormatGetters getters = LookUpMediaFormat(env);
+    if (getters.format != nullptr) {
+        g_media_format.store(&getters, std::memory_order_release);
+    }
+}
+
+// The keys MediaFormat's own documentation gives as an integer or a float, so
+// a getter of one type throws on a format built by code that used the other.
+// Keeping the list to these means a key whose
 // ClassCastException says something real still says it: a format that holds a
 // string under a key the archive reads as a number is a bug in the archive,
 // and answering it with a number would hide that instead of reporting it.
@@ -218,10 +220,11 @@ bool KeyDriftsBetweenTypes(JNIEnv* env, jobject key) {
     if (key == nullptr) {
         return false;
     }
-    static constexpr std::array<std::string_view, 3> kDrifting{
-        "frame-rate",         // KEY_FRAME_RATE, Integer in createVideoFormat
-        "i-frame-interval",   // KEY_I_FRAME_INTERVAL, float since Lollipop
-        "capture-rate",       // KEY_CAPTURE_RATE, follows frame-rate
+    static constexpr std::array<std::string_view, 4> kDrifting{
+        "frame-rate",        // KEY_FRAME_RATE: Integer from MediaExtractor, configure takes either
+        "capture-rate",      // KEY_CAPTURE_RATE
+        "i-frame-interval",  // KEY_I_FRAME_INTERVAL: Float accepted since 7.1
+        "operating-rate",    // KEY_OPERATING_RATE
     };
     const char* text = env->GetStringUTFChars(static_cast<jstring>(key), nullptr);
     if (text == nullptr) {
@@ -242,7 +245,8 @@ bool KeyDriftsBetweenTypes(JNIEnv* env, jobject key) {
 // ClassCastException is left to stand when it does not fit: a wrong number
 // read as a frame rate is worse than the exception the archive already
 // handles. The bounds are the two powers of two either side of the range,
-// both exactly representable as a float.
+// both exactly representable as a float. Inside them the cast truncates
+// toward zero, as Java's own Float.intValue() does.
 bool FloatFitsInt(jfloat value) {
     constexpr jfloat kBelowMin = -2147483648.0f;  // -2^31, the lowest jint
     constexpr jfloat kAboveMax = 2147483648.0f;   // 2^31, one past the highest
@@ -254,8 +258,9 @@ bool FloatFitsInt(jfloat value) {
 // pending.
 bool RepairMediaFormatGetter(JNIEnv* env, jobject receiver, jmethodID method, jvalue* args,
                              std::uint32_t* answer) {
-    if (g_media_format == nullptr || args == nullptr ||
-        (method != g_format_get_float && method != g_format_get_int)) {
+    const MediaFormatGetters* getters = g_media_format.load(std::memory_order_acquire);
+    if (getters == nullptr || args == nullptr ||
+        (method != getters->get_float && method != getters->get_int)) {
         return false;
     }
     jthrowable thrown = env->ExceptionOccurred();
@@ -265,17 +270,17 @@ bool RepairMediaFormatGetter(JNIEnv* env, jobject receiver, jmethodID method, jv
     // Cleared so the calls below are ordinary JNI; put back if nothing helps.
     env->ExceptionClear();
     bool repaired = false;
-    if (env->IsInstanceOf(thrown, g_class_cast) && env->IsInstanceOf(receiver, g_media_format) &&
-        KeyDriftsBetweenTypes(env, args[0].l)) {
-        if (method == g_format_get_float) {
-            const jint value = env->CallIntMethod(receiver, g_format_get_int, args[0].l);
+    if (env->IsInstanceOf(thrown, getters->class_cast) &&
+        env->IsInstanceOf(receiver, getters->format) && KeyDriftsBetweenTypes(env, args[0].l)) {
+        if (method == getters->get_float) {
+            const jint value = env->CallIntMethod(receiver, getters->get_int, args[0].l);
             if (!env->ExceptionCheck()) {
                 const auto widened = static_cast<jfloat>(value);
                 std::memcpy(answer, &widened, sizeof(*answer));
                 repaired = true;
             }
         } else {
-            const jfloat value = env->CallFloatMethod(receiver, g_format_get_float, args[0].l);
+            const jfloat value = env->CallFloatMethod(receiver, getters->get_float, args[0].l);
             if (!env->ExceptionCheck() && FloatFitsInt(value)) {
                 *answer = static_cast<std::uint32_t>(static_cast<jint>(value));
                 repaired = true;
@@ -286,7 +291,7 @@ bool RepairMediaFormatGetter(JNIEnv* env, jobject receiver, jmethodID method, jv
         }
         if (repaired && LogAllowed("mediaformat-type", 4)) {
             ARMBAT_LOG_INFO("Armbat", "jni: MediaFormat.%s answered the key's other type",
-                            method == g_format_get_float ? "getFloat" : "getInteger");
+                            method == getters->get_float ? "getFloat" : "getInteger");
         }
     }
     if (!repaired) {
