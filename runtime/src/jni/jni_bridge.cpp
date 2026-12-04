@@ -13,6 +13,7 @@
 #include <algorithm>
 #include <array>
 #include <cerrno>
+#include <cmath>
 #include <cstddef>
 #include <cstdio>
 #include <cstdlib>
@@ -23,6 +24,7 @@
 #include <mutex>
 #include <set>
 #include <string>
+#include <string_view>
 #include <type_traits>
 #include <unordered_map>
 #include <vector>
@@ -158,17 +160,41 @@ jmethodID g_format_get_int = nullptr;
 
 // Resolved once, from a thread with no throwable in flight, so the comparison
 // at the call site is two pointers and needs no JNI of its own.
+// A guest world is started and torn down repeatedly in one process, and this
+// runs for each one. Whatever a previous world left is released first, so
+// running it a second time costs the same as running it once: holding the old
+// global references would leak a class pair per relaunch, and the method ids
+// belong to the class they were looked up on.
 void ResolveMediaFormat(JNIEnv* env) {
+    if (g_media_format != nullptr) {
+        env->DeleteGlobalRef(g_media_format);
+        g_media_format = nullptr;
+    }
+    if (g_class_cast != nullptr) {
+        env->DeleteGlobalRef(g_class_cast);
+        g_class_cast = nullptr;
+    }
+    g_format_get_float = nullptr;
+    g_format_get_int = nullptr;
+
     jclass format = env->FindClass("android/media/MediaFormat");
     jclass cast = env->FindClass("java/lang/ClassCastException");
     if (format != nullptr && cast != nullptr) {
         jmethodID as_float = env->GetMethodID(format, "getFloat", "(Ljava/lang/String;)F");
         jmethodID as_int = env->GetMethodID(format, "getInteger", "(Ljava/lang/String;)I");
         if (as_float != nullptr && as_int != nullptr) {
-            g_media_format = static_cast<jclass>(env->NewGlobalRef(format));
-            g_class_cast = static_cast<jclass>(env->NewGlobalRef(cast));
-            g_format_get_float = as_float;
-            g_format_get_int = as_int;
+            jclass held_format = static_cast<jclass>(env->NewGlobalRef(format));
+            jclass held_cast = static_cast<jclass>(env->NewGlobalRef(cast));
+            // Either reference failing leaves the shim off rather than half on.
+            if (held_format != nullptr && held_cast != nullptr) {
+                g_media_format = held_format;
+                g_class_cast = held_cast;
+                g_format_get_float = as_float;
+                g_format_get_int = as_int;
+            } else {
+                if (held_format != nullptr) { env->DeleteGlobalRef(held_format); }
+                if (held_cast != nullptr) { env->DeleteGlobalRef(held_cast); }
+            }
         }
     }
     if (format != nullptr) {
@@ -180,6 +206,47 @@ void ResolveMediaFormat(JNIEnv* env) {
     if (env->ExceptionCheck()) {
         env->ExceptionClear();
     }
+}
+
+// The MediaFormat keys the platform itself has stored as both an integer and a
+// float over the years, so a getter of one type throws on a format built by
+// code that expected the other. Keeping the list to these means a key whose
+// ClassCastException says something real still says it: a format that holds a
+// string under a key the archive reads as a number is a bug in the archive,
+// and answering it with a number would hide that instead of reporting it.
+bool KeyDriftsBetweenTypes(JNIEnv* env, jobject key) {
+    if (key == nullptr) {
+        return false;
+    }
+    static constexpr std::array<std::string_view, 3> kDrifting{
+        "frame-rate",         // KEY_FRAME_RATE, Integer in createVideoFormat
+        "i-frame-interval",   // KEY_I_FRAME_INTERVAL, float since Lollipop
+        "capture-rate",       // KEY_CAPTURE_RATE, follows frame-rate
+    };
+    const char* text = env->GetStringUTFChars(static_cast<jstring>(key), nullptr);
+    if (text == nullptr) {
+        if (env->ExceptionCheck()) {
+            env->ExceptionClear();
+        }
+        return false;
+    }
+    const std::string_view name{text};
+    const bool drifts = std::find(kDrifting.begin(), kDrifting.end(), name) != kDrifting.end();
+    env->ReleaseStringUTFChars(static_cast<jstring>(key), text);
+    return drifts;
+}
+
+// A float the platform stored for one of those keys has to become the int the
+// archive asked for. A cast alone is undefined for a NaN or for anything the
+// int cannot hold, so the value is checked first and the original
+// ClassCastException is left to stand when it does not fit: a wrong number
+// read as a frame rate is worse than the exception the archive already
+// handles. The bounds are the two powers of two either side of the range,
+// both exactly representable as a float.
+bool FloatFitsInt(jfloat value) {
+    constexpr jfloat kBelowMin = -2147483648.0f;  // -2^31, the lowest jint
+    constexpr jfloat kAboveMax = 2147483648.0f;   // 2^31, one past the highest
+    return std::isfinite(value) && value >= kBelowMin && value < kAboveMax;
 }
 
 // Asks the other getter for the same key. Answers true and fills `answer` with
@@ -198,7 +265,8 @@ bool RepairMediaFormatGetter(JNIEnv* env, jobject receiver, jmethodID method, jv
     // Cleared so the calls below are ordinary JNI; put back if nothing helps.
     env->ExceptionClear();
     bool repaired = false;
-    if (env->IsInstanceOf(thrown, g_class_cast) && env->IsInstanceOf(receiver, g_media_format)) {
+    if (env->IsInstanceOf(thrown, g_class_cast) && env->IsInstanceOf(receiver, g_media_format) &&
+        KeyDriftsBetweenTypes(env, args[0].l)) {
         if (method == g_format_get_float) {
             const jint value = env->CallIntMethod(receiver, g_format_get_int, args[0].l);
             if (!env->ExceptionCheck()) {
@@ -208,7 +276,7 @@ bool RepairMediaFormatGetter(JNIEnv* env, jobject receiver, jmethodID method, jv
             }
         } else {
             const jfloat value = env->CallFloatMethod(receiver, g_format_get_float, args[0].l);
-            if (!env->ExceptionCheck()) {
+            if (!env->ExceptionCheck() && FloatFitsInt(value)) {
                 *answer = static_cast<std::uint32_t>(static_cast<jint>(value));
                 repaired = true;
             }
@@ -365,27 +433,50 @@ constexpr bool NullIsAJavaValue(std::size_t index) {
 // good", not "nothing happened", and a caller that treated it as the latter
 // would throw away bytes it has, or leave a block half old and half new
 // without knowing.
-std::size_t CopyForeign(void* here, void* there, std::size_t length, bool from_there) {
+// Answers how many bytes moved, and whether the call stopped for the reason
+// this design expects. EFAULT is that reason: the owner does not have the rest
+// of the range mapped, which is the case a mirror has to cope with. Any other
+// errno is the kernel refusing the mechanism itself, and a caller that read it
+// as "not mapped" would quietly treat a broken container as an ordinary short
+// copy. EPERM arrives when ptrace access is denied, ENOSYS when the calls are
+// not built in at all; both mean every later copy fails the same way.
+struct ForeignCopy {
+    std::size_t moved = 0;
+    bool unmapped = false;  // stopped at an address the owner does not hold
+};
+
+ForeignCopy CopyForeign(void* here, void* there, std::size_t length, bool from_there) {
+    ForeignCopy result;
     if (length == 0) {
-        return 0;
+        return result;
     }
     static const pid_t self = ::getpid();
-    std::size_t done = 0;
-    while (done < length) {
-        ::iovec local{static_cast<std::byte*>(here) + done, length - done};
-        ::iovec remote{static_cast<std::byte*>(there) + done, length - done};
+    while (result.moved < length) {
+        ::iovec local{static_cast<std::byte*>(here) + result.moved, length - result.moved};
+        ::iovec remote{static_cast<std::byte*>(there) + result.moved, length - result.moved};
         const ssize_t moved = from_there
                                   ? ::process_vm_readv(self, &local, 1, &remote, 1, 0)
                                   : ::process_vm_writev(self, &local, 1, &remote, 1, 0);
-        if (moved <= 0) {
-            if (moved < 0 && errno == EINTR) {
-                continue;
-            }
-            break;
+        if (moved > 0) {
+            result.moved += static_cast<std::size_t>(moved);
+            continue;
         }
-        done += static_cast<std::size_t>(moved);
+        if (moved < 0 && errno == EINTR) {
+            continue;
+        }
+        // A zero return with bytes still to move is the same statement as
+        // EFAULT: the kernel found nothing it could copy at that address.
+        const int failure = moved < 0 ? errno : EFAULT;
+        result.unmapped = failure == EFAULT;
+        if (!result.unmapped && LogAllowed("jni-foreign-copy", 4)) {
+            LogWrite(LogLevel::Error, "Armbat",
+                     "jni: %s of %zu bytes stopped after %zu with errno %d, which is not a "
+                     "range the owner failed to map",
+                     from_there ? "read" : "write", length, result.moved, failure);
+        }
+        break;
     }
-    return done;
+    return result;
 }
 
 std::string BinaryName(const std::string& descriptor) {
@@ -1694,8 +1785,8 @@ struct JniBridge::Impl {
             // One byte at each end rather than the whole block: an owner that
             // has let go unmaps all of it, and this runs while the guest waits.
             std::byte probe = {};
-            if (CopyForeign(&probe, mirror.host, 1, true) != 0 ||
-                CopyForeign(&probe, mirror.host + mirror.capacity - 1, 1, true) != 0) {
+            if (CopyForeign(&probe, mirror.host, 1, true).moved != 0 ||
+                CopyForeign(&probe, mirror.host + mirror.capacity - 1, 1, true).moved != 0) {
                 continue;
             }
             if (mirror.ref != nullptr) {
@@ -1749,10 +1840,10 @@ struct JniBridge::Impl {
             }
             mirror.handed_out = true;
             ++mirror_pending;
-            if (const std::size_t moved =
+            if (const ForeignCopy copied =
                     CopyForeign(arena.Ptr(mirror.guest), host, mirror.capacity, true);
-                moved < mirror.capacity) {
-                NoteMirrorShort(mirror, moved, true);
+                copied.moved < mirror.capacity) {
+                NoteMirrorShort(mirror, copied.moved, true);
             }
             return mirror.guest;
         }
@@ -1777,8 +1868,9 @@ struct JniBridge::Impl {
                 spent->host = host;
                 spent->handed_out = true;
                 spent->owner = thread;
-                const std::size_t moved = CopyForeign(
-                    arena.Ptr(spent->guest), host, static_cast<std::size_t>(bytes_needed), true);
+                const std::size_t moved =
+                    CopyForeign(arena.Ptr(spent->guest), host,
+                                static_cast<std::size_t>(bytes_needed), true).moved;
                 if (moved < bytes_needed) {
                     // Only the part that was not there: what did arrive is this
                     // buffer's own bytes and is worth keeping, and the rest has
@@ -1809,7 +1901,8 @@ struct JniBridge::Impl {
             return 0;
         }
         const std::size_t moved =
-            CopyForeign(arena.Ptr(guest), host, static_cast<std::size_t>(bytes_needed), true);
+            CopyForeign(arena.Ptr(guest), host, static_cast<std::size_t>(bytes_needed), true)
+                .moved;
         if (moved < bytes_needed) {
             // Whatever was not reachable yet is zeroed rather than left as the
             // heap found it. The guest still needs an address it can use, and
@@ -1889,18 +1982,36 @@ struct JniBridge::Impl {
         }
         const std::uintptr_t thread = MirrorThread();
         const std::lock_guard lock(mirrors_mutex);
+        std::size_t still_held = 0;
         for (DirectMirror& mirror : mirrors) {
             if (!mirror.handed_out || mirror.owner != thread) {
                 continue;
             }
-            if (const std::size_t moved =
-                    CopyForeign(arena.Ptr(mirror.guest), mirror.host, mirror.capacity, false);
-                moved < mirror.capacity) {
-                NoteMirrorShort(mirror, moved, false);
+            const ForeignCopy copied =
+                CopyForeign(arena.Ptr(mirror.guest), mirror.host, mirror.capacity, false);
+            if (copied.moved > 0 && copied.moved < mirror.capacity) {
+                NoteMirrorShort(mirror, copied.moved, false);
+                // Part of the guest's writes reached Java and the rest exists
+                // only in the arena, so the copy there is still the newer one
+                // and the mirror stays handed out: RefreshDirectBuffers skips a
+                // mirror in that state, and clearing the flag here would let
+                // the next refresh copy Java's older memory over the bytes that
+                // did not get through. The next boundary tries the rest.
+                ++still_held;
+                continue;
+            }
+            if (copied.moved == 0 && mirror.capacity != 0) {
+                // Nothing at all moved: the owner has unmapped the whole
+                // buffer, so there is no memory left for the guest's writes to
+                // reach and nothing to protect them from. Holding the mirror
+                // would pin its block against SpentMirror for the rest of the
+                // run, which is how an archive that drops buffers quickly runs
+                // the guest heap out.
+                NoteMirrorShort(mirror, 0, false);
             }
             mirror.handed_out = false;
         }
-        mirror_pending = 0;
+        mirror_pending = still_held;
     }
 
     // Refreshes the arena copies from Java's memory. Called where control passes
@@ -1918,10 +2029,10 @@ struct JniBridge::Impl {
             if (mirror.handed_out) {
                 continue;
             }
-            if (const std::size_t moved =
+            if (const ForeignCopy copied =
                     CopyForeign(arena.Ptr(mirror.guest), mirror.host, mirror.capacity, true);
-                moved < mirror.capacity) {
-                NoteMirrorShort(mirror, moved, true);
+                copied.moved < mirror.capacity) {
+                NoteMirrorShort(mirror, copied.moved, true);
             }
         }
     }
