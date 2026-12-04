@@ -432,22 +432,20 @@ constexpr bool NullIsAJavaValue(std::size_t index) {
 // process_vm_readv is the one such call an application may use here, since
 // /proc/self/mem is refused to an untrusted app.
 //
-// It answers how many bytes it moved, which is the whole length or the part
-// that was reachable: both calls copy up to the first page they cannot reach
-// and report that much. A short answer therefore means "this many bytes are
-// good", not "nothing happened", and a caller that treated it as the latter
-// would throw away bytes it has, or leave a block half old and half new
-// without knowing.
-// Answers how many bytes moved, and whether the call stopped for the reason
-// this design expects. EFAULT is that reason: the owner does not have the rest
-// of the range mapped, which is the case a mirror has to cope with. Any other
-// errno is the kernel refusing the mechanism itself, and a caller that read it
-// as "not mapped" would quietly treat a broken container as an ordinary short
-// copy. EPERM arrives when ptrace access is denied, ENOSYS when the calls are
-// not built in at all; both mean every later copy fails the same way.
+// Both calls copy up to the first page they cannot reach and report that
+// much, so a short answer means "this many bytes are good", not "nothing
+// happened". It speaks only for the page it stopped at: the pages after that
+// one may still be there, and a caller that needs to know has to ask them.
+//
+// EFAULT is the stop this design expects. The kernel answers it for any page
+// it cannot pin: one that is not mapped, or not mapped for this direction, as
+// a read-only page is for a write. Any other errno (ENOSYS where the calls are
+// not built in, ENOMEM) means the copy did not happen for a reason that says
+// nothing about the range, and a caller must not act on it as though the
+// owner had let go.
 struct ForeignCopy {
     std::size_t moved = 0;
-    bool unmapped = false;  // stopped at an address the owner does not hold
+    bool unreachable = false;  // stopped with EFAULT at byte `moved`
 };
 
 ForeignCopy CopyForeign(void* here, void* there, std::size_t length, bool from_there) {
@@ -469,19 +467,39 @@ ForeignCopy CopyForeign(void* here, void* there, std::size_t length, bool from_t
         if (moved < 0 && errno == EINTR) {
             continue;
         }
-        // A zero return with bytes still to move is the same statement as
-        // EFAULT: the kernel found nothing it could copy at that address.
-        const int failure = moved < 0 ? errno : EFAULT;
-        result.unmapped = failure == EFAULT;
-        if (!result.unmapped && LogAllowed("jni-foreign-copy", 4)) {
+        // Neither call answers 0 with bytes left to move; one that did would
+        // say nothing about the range, and is read that way.
+        const int failure = moved < 0 ? errno : 0;
+        result.unreachable = failure == EFAULT;
+        if (!result.unreachable && LogAllowed("jni-foreign-copy", 4)) {
             LogWrite(LogLevel::Error, "Armbat",
-                     "jni: %s of %zu bytes stopped after %zu with errno %d, which is not a "
-                     "range the owner failed to map",
+                     "jni: %s of %zu bytes stopped after %zu with errno %d, which says "
+                     "nothing about whether the range is mapped",
                      from_there ? "read" : "write", length, result.moved, failure);
         }
         break;
     }
     return result;
+}
+
+// Bytes from `at` to the start of the next page.
+std::size_t ToNextPage(const std::byte* at) {
+    static const auto page = static_cast<std::uintptr_t>(::sysconf(_SC_PAGESIZE));
+    return static_cast<std::size_t>(page - reinterpret_cast<std::uintptr_t>(at) % page);
+}
+
+// Whether no page of a foreign range can be read. Each page is asked in turn,
+// one byte apiece, since a copy that stops speaks only for the page it stopped
+// at. A byte that arrives, or any failure but EFAULT, answers no. A call per
+// page, so it is only asked once a copy has already stopped.
+bool NothingReachable(std::byte* there, std::size_t length) {
+    std::byte probe{};
+    for (std::size_t at = 0; at < length; at += ToNextPage(there + at)) {
+        if (!CopyForeign(&probe, there + at, 1, true).unreachable) {
+            return false;
+        }
+    }
+    return true;
 }
 
 std::string BinaryName(const std::string& descriptor) {
@@ -850,7 +868,8 @@ struct JniBridge::Impl {
         std::byte* host = nullptr;
         std::uint32_t guest = 0;
         std::uint64_t capacity = 0;
-        // Handed to the guest since the last flush. Only these are written back.
+        // Handed to the guest and not yet fully written back. Only these are
+        // written back.
         // A mirror the guest did not ask for holds whatever Java had when it was
         // last read, and Java refills a buffer between two native calls: writing
         // that copy back would restore bytes Java has already replaced.
@@ -867,7 +886,20 @@ struct JniBridge::Impl {
         // and the audio thread's block was being replaced by the previous one
         // whenever the render thread reached a boundary first.
         std::uintptr_t owner = 0;
+        // How much of this hand-out the write back has settled, from the
+        // start. One that stops short resumes here rather than from zero, as
+        // Java may since have changed the part it already has; that part is
+        // Java's again, so a refresh may copy it in. Zero whenever the mirror
+        // is not handed out.
+        std::uint64_t written = 0;
     };
+    // The part of a mirror whose newest bytes are Java's: all of it, unless the
+    // guest was handed it, and then only what the write back has settled. A
+    // refresh copies this much and no more, so it never lands on bytes the
+    // guest wrote that have not been delivered.
+    static std::size_t JavaOwned(const DirectMirror& mirror) {
+        return static_cast<std::size_t>(mirror.handed_out ? mirror.written : mirror.capacity);
+    }
     // Identity of the calling thread for the mirror table. A buffer is mirrored
     // per thread, so two threads filling the same Java buffer do not write into
     // each other's copy.
@@ -1787,11 +1819,12 @@ struct JniBridge::Impl {
             if (mirror.handed_out || mirror.capacity != capacity || mirror.host == nullptr) {
                 continue;
             }
-            // One byte at each end rather than the whole block: an owner that
-            // has let go unmaps all of it, and this runs while the guest waits.
-            std::byte probe = {};
-            if (CopyForeign(&probe, mirror.host, 1, true).moved != 0 ||
-                CopyForeign(&probe, mirror.host + mirror.capacity - 1, 1, true).moved != 0) {
+            // Every page is asked, not just the ends: a copy that stops speaks
+            // only for the page it stopped at, and one the kernel refused says
+            // nothing at all, so neither makes a mirror spent. A buffer that is
+            // still mapped answers on its first page, and this runs only once
+            // the heap has refused.
+            if (!NothingReachable(mirror.host, static_cast<std::size_t>(mirror.capacity))) {
                 continue;
             }
             if (mirror.ref != nullptr) {
@@ -1843,12 +1876,16 @@ struct JniBridge::Impl {
             if (mirror.host != host || mirror.capacity != bytes_needed || mirror.owner != thread) {
                 continue;
             }
+            // One the last boundary could not finish writing back is still
+            // handed out, and its undelivered bytes are the guest's.
+            const std::size_t java_owned = JavaOwned(mirror);
             mirror.handed_out = true;
+            mirror.written = 0;
             ++mirror_pending;
             if (const ForeignCopy copied =
-                    CopyForeign(arena.Ptr(mirror.guest), host, mirror.capacity, true);
-                copied.moved < mirror.capacity) {
-                NoteMirrorShort(mirror, copied.moved, true);
+                    CopyForeign(arena.Ptr(mirror.guest), host, java_owned, true);
+                copied.moved < java_owned) {
+                NoteRefreshShort(mirror, copied.moved, java_owned);
             }
             return mirror.guest;
         }
@@ -1909,11 +1946,11 @@ struct JniBridge::Impl {
             CopyForeign(arena.Ptr(guest), host, static_cast<std::size_t>(bytes_needed), true)
                 .moved;
         if (moved < bytes_needed) {
-            // Whatever was not reachable yet is zeroed rather than left as the
-            // heap found it. The guest still needs an address it can use, and
-            // the rest arrives at the next boundary once the owner has mapped
-            // the block, so this hands over a whole copy rather than null:
-            // null is what the caller dereferences.
+            // Whatever could not be read is zeroed rather than left as the
+            // heap found it, and is read again by the first refresh after this
+            // hand-out is written back. The guest still needs an address it
+            // can use, so this hands over a whole copy rather than null: null
+            // is what the caller dereferences.
             std::memset(arena.Ptr(guest) + moved, 0,
                         static_cast<std::size_t>(bytes_needed) - moved);
         }
@@ -1951,36 +1988,76 @@ struct JniBridge::Impl {
         return elements * width;
     }
 
-    // Says once in a while that a mirror could not be copied. The mirror is
-    // kept either way: a block its owner has not mapped yet is handed over
-    // later, and one that has been released may be handed out again, so the
-    // copy is simply skipped this time rather than given up on for good.
-    void NoteMirrorShort(const DirectMirror& mirror, std::size_t moved, bool reading) {
-        if (!LogAllowed("jni-mirror-unmapped", 8)) {
-            return;
-        }
-        if (moved == 0) {
+    // Says once in a while that a refresh stopped short. The arena keeps what
+    // it had past that point, and the next refresh asks again.
+    void NoteRefreshShort(const DirectMirror& mirror, std::size_t moved, std::size_t wanted) {
+        if (LogAllowed("jni-mirror-short", 8)) {
             ARMBAT_LOG_WARN("Armbat",
-                            "jni: a mirrored direct buffer of %llu bytes is not mapped by its "
-                            "owner, nothing to %s",
-                            static_cast<unsigned long long>(mirror.capacity),
-                            reading ? "refresh" : "write back");
-            return;
+                            "jni: refresh of a %llu-byte direct buffer mirror stopped at %zu "
+                            "of %zu",
+                            static_cast<unsigned long long>(mirror.capacity), moved, wanted);
         }
-        ARMBAT_LOG_WARN("Armbat",
-                        "jni: a mirrored direct buffer of %llu bytes is mapped by its owner "
-                        "only as far as %llu, %s that much",
-                        static_cast<unsigned long long>(mirror.capacity),
-                        static_cast<unsigned long long>(moved),
-                        reading ? "refreshed" : "wrote back");
     }
 
-    // Writes back the mirrored buffers the guest was handed since the last
-    // flush. Called where control passes to Java: at the end of a native method
-    // Java called and before a Java method the guest calls. Without a boundary
-    // the guest's writes would stay in the arena copy and Java would read the
-    // data from before them; a buffer nobody asked for since the last boundary
-    // is left alone, because Java may have refilled it in the meantime.
+    // Delivers what the guest was handed, from where the last attempt stopped.
+    // Answers true once nothing is left to deliver, or nowhere is left to
+    // deliver it, and false to keep the mirror handed out for the next boundary.
+    //
+    // A page that stops the write is asked whether it can be read. One that
+    // can is taken as mapped without write access: native code could not have
+    // written it either, so it is Java's as it stands and the write carries on
+    // past it, where holding it would stop every later refresh of that part.
+    // One that cannot be read says nothing about the rest of the range. The
+    // mirror is released only once no page of it can be reached: the buffer is
+    // gone and the guest's bytes have nowhere left to go. While any of it is
+    // still there the buffer is alive and the rest may come back, so it is
+    // held, as it is when the kernel refused the copy, since neither says the
+    // owner has let go.
+    bool WriteBack(DirectMirror& mirror) {
+        const auto capacity = static_cast<std::size_t>(mirror.capacity);
+        while (mirror.written < capacity) {
+            const auto from = static_cast<std::size_t>(mirror.written);
+            const std::size_t left = capacity - from;
+            const ForeignCopy copied =
+                CopyForeign(arena.Ptr(mirror.guest) + from, mirror.host + from, left, false);
+            mirror.written += copied.moved;
+            if (copied.moved == left) {
+                return true;
+            }
+            if (!copied.unreachable) {
+                return false;
+            }
+            std::byte* const stop = mirror.host + mirror.written;
+            const std::size_t rest = left - copied.moved;
+            const std::size_t page = std::min(ToNextPage(stop), rest);
+            std::byte probe{};
+            const ForeignCopy look = CopyForeign(&probe, stop, 1, true);
+            if (look.moved == 1) {
+                mirror.written += page;
+                continue;
+            }
+            const bool gone = look.unreachable && NothingReachable(mirror.host, capacity);
+            if (LogAllowed("jni-mirror-short", 8)) {
+                ARMBAT_LOG_WARN("Armbat",
+                                "jni: write back of a %llu-byte direct buffer mirror stopped at "
+                                "%llu, %s",
+                                static_cast<unsigned long long>(mirror.capacity),
+                                static_cast<unsigned long long>(mirror.written),
+                                gone ? "no page of it can be reached, released"
+                                     : "held for the next boundary");
+            }
+            return gone;
+        }
+        return true;
+    }
+
+    // Writes back the mirrored buffers the guest was handed that are not yet
+    // fully delivered. Called where control passes to Java: at the end of a
+    // native method Java called and before a Java method the guest calls.
+    // Without a boundary the guest's writes would stay in the arena copy and
+    // Java would read the data from before them; a buffer nobody asked for
+    // since the last boundary is left alone, because Java may have refilled it
+    // in the meantime.
     void FlushDirectBuffers() {
         if (mirror_pending == 0) {
             return;
@@ -1992,29 +2069,14 @@ struct JniBridge::Impl {
             if (!mirror.handed_out || mirror.owner != thread) {
                 continue;
             }
-            const ForeignCopy copied =
-                CopyForeign(arena.Ptr(mirror.guest), mirror.host, mirror.capacity, false);
-            if (copied.moved > 0 && copied.moved < mirror.capacity) {
-                NoteMirrorShort(mirror, copied.moved, false);
-                // Part of the guest's writes reached Java and the rest exists
-                // only in the arena, so the copy there is still the newer one
-                // and the mirror stays handed out: RefreshDirectBuffers skips a
-                // mirror in that state, and clearing the flag here would let
-                // the next refresh copy Java's older memory over the bytes that
-                // did not get through. The next boundary tries the rest.
+            // A mirror held back stays handed out, so no refresh lands on the
+            // bytes that did not get through.
+            if (!WriteBack(mirror)) {
                 ++still_held;
                 continue;
             }
-            if (copied.moved == 0 && mirror.capacity != 0) {
-                // Nothing at all moved: the owner has unmapped the whole
-                // buffer, so there is no memory left for the guest's writes to
-                // reach and nothing to protect them from. Holding the mirror
-                // would pin its block against SpentMirror for the rest of the
-                // run, which is how an archive that drops buffers quickly runs
-                // the guest heap out.
-                NoteMirrorShort(mirror, 0, false);
-            }
             mirror.handed_out = false;
+            mirror.written = 0;
         }
         mirror_pending = still_held;
     }
@@ -2022,22 +2084,20 @@ struct JniBridge::Impl {
     // Refreshes the arena copies from Java's memory. Called where control passes
     // back to the guest: Java refills a direct buffer between two native calls,
     // and a guest that cached the address of a mirror would otherwise keep
-    // reading the bytes from before the refill forever. A mirror the guest wrote
-    // into since the last flush is left alone -- its contents are newer than
-    // Java's -- so this only ever costs a copy of what Java changed.
+    // reading the bytes from before the refill forever. Only the part whose
+    // newest bytes are Java's is copied: a mirror the guest was handed since the
+    // last flush keeps what the guest wrote until it has been delivered.
     void RefreshDirectBuffers() {
         if (mirror_count.load(std::memory_order_acquire) == 0) {
             return;
         }
         const std::lock_guard lock(mirrors_mutex);
         for (DirectMirror& mirror : mirrors) {
-            if (mirror.handed_out) {
-                continue;
-            }
+            const std::size_t java_owned = JavaOwned(mirror);
             if (const ForeignCopy copied =
-                    CopyForeign(arena.Ptr(mirror.guest), mirror.host, mirror.capacity, true);
-                copied.moved < mirror.capacity) {
-                NoteMirrorShort(mirror, copied.moved, true);
+                    CopyForeign(arena.Ptr(mirror.guest), mirror.host, java_owned, true);
+                copied.moved < java_owned) {
+                NoteRefreshShort(mirror, copied.moved, java_owned);
             }
         }
     }
