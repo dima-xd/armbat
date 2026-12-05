@@ -392,15 +392,14 @@ jarray HostNewArray(JNIEnv* env, jsize length) {
 #define JNI_VM_IDX(name) (offsetof(struct JNIInvokeInterface, name) / sizeof(void*))
 
 // The calls the JNI spec allows while an exception is pending: the four that
-// inspect it, and the deletes, releases and frame calls that tidy up around it.
-// FatalError too, which ART's CheckJNI lets through as well.
+// inspect it, and the deletes, releases, MonitorExit and frame calls that tidy
+// up around it. FatalError stays out: the drop logs what the guest dies of.
 constexpr bool CallableWithPendingException(std::size_t index) {
     switch (index) {
     case JNI_IDX(ExceptionOccurred):
     case JNI_IDX(ExceptionDescribe):
     case JNI_IDX(ExceptionClear):
     case JNI_IDX(ExceptionCheck):
-    case JNI_IDX(FatalError):
     case JNI_IDX(PushLocalFrame):
     case JNI_IDX(PopLocalFrame):
     case JNI_IDX(DeleteLocalRef):
