@@ -27,10 +27,12 @@
 #include <utility>
 #include <vector>
 
+#include "armbat/guest_arena.h"
 #include "armbat/guest_container.h"
 #include "armbat/guest_input.h"
 #include "armbat/guest_stdio.h"
 #include "armbat/handles.h"
+#include "armbat/hle.h"
 #include "armbat/image_enhance.h"
 #include "armbat/jni_bridge.h"
 #include "armbat/trace.h"
@@ -1343,5 +1345,45 @@ Java_dev_armbat_GuestNatives_imageEnhance(JNIEnv* env, jclass /*self*/, jint mod
 extern "C" JNIEXPORT void JNICALL
 Java_dev_armbat_GuestPresent_nativePresent(JNIEnv* /*env*/, jobject /*self*/) {
     armbat::image::PresentNow();
+}
+
+// Guest dex that asks for a direct buffer gets its bytes from the guest arena.
+// The bridge mirrors a host buffer into the arena, and a mirror only travels
+// back when the guest asks for the address again; an archive that hands the
+// buffer to native code once and keeps writing through that address (a video
+// decoder filling its frame) writes where the framework does not read, and the
+// picture stays black. Memory allocated here has no mirror: the guest writes
+// and the framework reads the same block.
+extern "C" JNIEXPORT jobject JNICALL
+Java_dev_armbat_GuestNatives_nativeAllocateDirect(JNIEnv* env, jclass /*self*/, jint size) {
+    if (g_container == nullptr || !g_container->Started() || size <= 0) {
+        return nullptr;
+    }
+    const std::uint32_t address =
+        g_container->Imports().AllocateData(static_cast<std::uint32_t>(size));
+    if (address == 0) {
+        return nullptr;
+    }
+    return env->NewDirectByteBuffer(static_cast<void*>(g_container->Arena().Ptr(address)), size);
+}
+
+// The address a guest buffer was handed out with, so its release can name it
+// after the Java object is gone. Zero means "not one of ours", which leaves the
+// framework's allocator untouched.
+extern "C" JNIEXPORT jlong JNICALL
+Java_dev_armbat_GuestNatives_nativeAddress(JNIEnv* env, jclass /*self*/, jobject buffer) {
+    if (buffer == nullptr) {
+        return 0;
+    }
+    return reinterpret_cast<jlong>(env->GetDirectBufferAddress(buffer));
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_dev_armbat_GuestNatives_nativeReleaseDirect(JNIEnv* /*env*/, jclass /*self*/,
+                                                 jlong address) {
+    if (g_container == nullptr || !g_container->Started() || address == 0) {
+        return;
+    }
+    g_container->Imports().ReleaseData(static_cast<std::uint32_t>(address));
 }
 

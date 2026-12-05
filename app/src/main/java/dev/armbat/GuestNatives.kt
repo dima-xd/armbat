@@ -7,6 +7,10 @@ import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.Surface
 
+import java.lang.ref.PhantomReference
+import java.lang.ref.ReferenceQueue
+import java.nio.ByteBuffer
+
 /**
  * The container's native world: the JIT, the guest heap and the archive's ARMv7
  * libraries.
@@ -263,4 +267,50 @@ internal object GuestNatives {
      * pass can do anything for it.
      */
     external fun imageEnhance(mode: Int, probePath: String)
+
+    private val directReleases = ReferenceQueue<ByteBuffer>()
+    private val directBlocks = HashMap<PhantomReference<ByteBuffer>, Long>()
+
+    /**
+     * A direct buffer that lives where the guest's own machine code can see it.
+     *
+     * A buffer from the Java heap is mirrored into the guest arena on first use,
+     * and the mirror only travels back when the guest asks for the address
+     * again. An archive that hands the buffer to native code once and keeps
+     * writing through that address -- the way a video decoder fills its frame
+     * buffer -- writes into the mirror while the framework reads the untouched
+     * heap copy: the picture is black although every call succeeded. Allocating
+     * inside the arena removes the mirror, so both sides own one block.
+     *
+     * The release is tied to the buffer's reachability, not to a call the guest
+     * may never make: a phantom reference puts the address back once the Java
+     * object is gone. Falling back to the framework's allocator keeps an archive
+     * working when the arena is full.
+     */
+    @JvmStatic
+    fun allocateDirect(size: Int): ByteBuffer {
+        val buffer = nativeAllocateDirect(size) ?: return ByteBuffer.allocateDirect(size)
+        val address = nativeAddress(buffer)
+        if (address != 0L) {
+            synchronized(directBlocks) {
+                drainDirectReleases()
+                directBlocks[PhantomReference(buffer, directReleases)] = address
+            }
+        }
+        return buffer
+    }
+
+    /** Runs the pending releases; the caller holds [directBlocks]. */
+    private fun drainDirectReleases() {
+        while (true) {
+            val reference = directReleases.poll() ?: return
+            directBlocks.remove(reference)?.let { nativeReleaseDirect(it) }
+        }
+    }
+
+    private external fun nativeAllocateDirect(size: Int): ByteBuffer?
+
+    private external fun nativeAddress(buffer: ByteBuffer): Long
+
+    private external fun nativeReleaseDirect(address: Long)
 }

@@ -78,7 +78,7 @@ import java.util.zip.ZipFile
 object GuestDex {
 
     /** Bump when the rewrite rules or the cache layout change. */
-    private const val CACHE_VERSION = 15
+    private const val CACHE_VERSION = 16
 
     private const val CACHE_MARKER = ".ok"
     private const val DEX_CLASS_LOADER_CLASS = "Ldalvik/system/DexClassLoader;"
@@ -117,6 +117,7 @@ object GuestDex {
     private const val EGL10_CLASS = "Ljavax/microedition/khronos/egl/EGL10;"
     private const val EGL11_CLASS = "Ljavax/microedition/khronos/egl/EGL11;"
     private const val EGL14_CLASS = "Landroid/opengl/EGL14;"
+    private const val BYTE_BUFFER_CLASS = "Ljava/nio/ByteBuffer;"
     private const val GL_SURFACE_VIEW_CLASS = "Landroid/opengl/GLSurfaceView;"
     private const val GUEST_PRESENT = "Ldev/armbat/GuestPresent;"
 
@@ -771,6 +772,18 @@ object GuestDex {
                         GUEST_PRESENT,
                         reference.name,
                         listOf(GL_SURFACE_VIEW_CLASS) + reference.parameterTypes,
+                        reference.returnType,
+                    ),
+                )
+            reference.name == "allocateDirect" &&
+                reference.definingClass == BYTE_BUFFER_CLASS &&
+                reference.parameterTypes == listOf("I") ->
+                asStatic(
+                    instruction,
+                    ImmutableMethodReference(
+                        GUEST_NATIVES,
+                        reference.name,
+                        reference.parameterTypes,
                         reference.returnType,
                     ),
                 )
