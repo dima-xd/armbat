@@ -391,6 +391,45 @@ jarray HostNewArray(JNIEnv* env, jsize length) {
 #define JNI_IDX(name) (offsetof(struct JNINativeInterface, name) / sizeof(void*))
 #define JNI_VM_IDX(name) (offsetof(struct JNIInvokeInterface, name) / sizeof(void*))
 
+// The calls the JNI spec allows while an exception is pending: the four that
+// inspect it, and the deletes, releases, MonitorExit and frame calls that tidy
+// up around it. FatalError stays out: the drop logs what the guest dies of.
+constexpr bool CallableWithPendingException(std::size_t index) {
+    switch (index) {
+    case JNI_IDX(ExceptionOccurred):
+    case JNI_IDX(ExceptionDescribe):
+    case JNI_IDX(ExceptionClear):
+    case JNI_IDX(ExceptionCheck):
+    case JNI_IDX(PushLocalFrame):
+    case JNI_IDX(PopLocalFrame):
+    case JNI_IDX(DeleteLocalRef):
+    case JNI_IDX(DeleteGlobalRef):
+    case JNI_IDX(DeleteWeakGlobalRef):
+    case JNI_IDX(MonitorExit):
+    case JNI_IDX(ReleaseStringChars):
+    case JNI_IDX(ReleaseStringUTFChars):
+    case JNI_IDX(ReleaseStringCritical):
+    case JNI_IDX(ReleaseBooleanArrayElements):
+    case JNI_IDX(ReleaseByteArrayElements):
+    case JNI_IDX(ReleaseCharArrayElements):
+    case JNI_IDX(ReleaseShortArrayElements):
+    case JNI_IDX(ReleaseIntArrayElements):
+    case JNI_IDX(ReleaseLongArrayElements):
+    case JNI_IDX(ReleaseFloatArrayElements):
+    case JNI_IDX(ReleaseDoubleArrayElements):
+    case JNI_IDX(ReleasePrimitiveArrayCritical):
+        return true;
+    default:
+        return false;
+    }
+}
+
+// The four that read or clear the pending exception itself.
+constexpr bool InspectsPendingException(std::size_t index) {
+    return index == JNI_IDX(ExceptionOccurred) || index == JNI_IDX(ExceptionDescribe) ||
+           index == JNI_IDX(ExceptionClear) || index == JNI_IDX(ExceptionCheck);
+}
+
 // The entry points whose null answer is an ordinary Java value and not a
 // failure. The indices are the dispatch table's own arithmetic, taken at the
 // object-returning member of each family: Call<Object>Method and its two
@@ -950,15 +989,34 @@ struct JniBridge::Impl {
     inline static thread_local std::uint32_t current_env_lr = 0;
     inline static thread_local std::string current_call;
 
+    // Takes a pending throwable off the thread so the bridge can make JNI calls
+    // of its own for a call the spec allows with one pending. Null if none.
+    static jthrowable SetAsidePendingException(JNIEnv* env) {
+        if (!env->ExceptionCheck()) {
+            return nullptr;
+        }
+        jthrowable thrown = env->ExceptionOccurred();
+        env->ExceptionClear();
+        return thrown;
+    }
+
+    // Makes it pending again, unless the call raised one of its own.
+    static void RestorePendingException(JNIEnv* env, jthrowable thrown) {
+        if (!env->ExceptionCheck()) {
+            env->Throw(thrown);
+        }
+        env->DeleteLocalRef(thrown);
+    }
+
     // Guest native code cannot handle a Java exception: there is no catch block
     // in C, and code of the archive's era almost never checks for one. Left
     // pending, the throwable follows the guest into its next JNI call, where
     // CheckJNI ends the whole process -- and that next call could not have done
     // anything useful with an exception pending anyway. The framework's refusal
     // is therefore logged and dropped, and the call that follows answers what
-    // the platform of that era answered: null. ExceptionCheck and the other
-    // three inspection entries are exempt, so a guest that looks first still
-    // sees it.
+    // the platform of that era answered: null. The calls the JNI spec allows
+    // with an exception pending are exempt (CallableWithPendingException), so a
+    // guest that tidies up or looks first still sees it.
     //
     // `context` names where the throwable was found: a guest env call, or the
     // return to the Java half of this process, which is the same trap seen from
@@ -4563,14 +4621,17 @@ struct JniBridge::Impl {
             return false;
         }
         const std::size_t index = svc - kJniEnvBase;
-        // A throwable left pending by the previous call cannot cross into this
-        // one: every entry point except the four that inspect the exception
-        // aborts under CheckJNI. See DropPendingException.
-        if (index != JNI_IDX(ExceptionCheck) && index != JNI_IDX(ExceptionOccurred) &&
-            index != JNI_IDX(ExceptionDescribe) && index != JNI_IDX(ExceptionClear)) {
+        // A throwable left pending cannot cross into a call the JNI spec forbids
+        // with one pending: CheckJNI aborts there (see DropPendingException).
+        // The calls it allows keep it, because a guest may tidy up before it
+        // looks; the bridge's own JNI for them runs with it set aside.
+        jthrowable set_aside = nullptr;
+        if (!CallableWithPendingException(index)) {
             char context[48];
             std::snprintf(context, sizeof(context), "before call #%zu", index);
             DropPendingException(HostEnv(), context);
+        } else if (!InspectsPendingException(index)) {
+            set_aside = SetAsidePendingException(HostEnv());
         }
         // The entry the guest is inside, for the reference bookkeeping to name
         // if it has to. A call into Java can come back into the guest and make
@@ -4625,6 +4686,9 @@ struct JniBridge::Impl {
                     " answers 0");
             }
             call.Return(0);
+        }
+        if (set_aside != nullptr) {
+            RestorePendingException(HostEnv(), set_aside);
         }
         current_env_index = outer_env_index;
         current_env_lr = outer_env_lr;
