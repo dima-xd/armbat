@@ -1096,27 +1096,17 @@ struct JniBridge::Impl {
             return 0;
         }
         if (object == nullptr) {
-            // A lookup that could not find its target is a failure and is said
-            // so, as a bounded sample: a guest that reads optional files
-            // produces them by the dozen and each one buries a line that
-            // matters. An exception cannot be pending here, the check above
-            // already handed one back to the guest, so there is nothing to name.
-            //
-            // The entry points that answer with a Java object are a different
-            // matter. Null is a value there and saying "failure" about it is
-            // wrong, but which call returned one and where it came from is
-            // worth having: an engine that dereferences a null it did not
-            // expect is found by reading exactly these. So they are said at
-            // Debug, out of the way of a default log and still there for
-            // anyone who turns the level down to look.
-            // A null from ExceptionOccurred means "no exception", which is the
-            // normal answer and never worth a line at any level.
-            if (current_env_index != 0 && current_env_index != JNI_IDX(ExceptionOccurred) &&
-                LogAllowed("jni-null", 40)) {
-                LogWrite(NullIsAJavaValue(current_env_index) ? LogLevel::Debug : LogLevel::Error,
-                         "Armbat", "jni: #%zu at 0x%08x produced a null object%s%s",
-                         current_env_index, current_env_lr,
-                         current_call.empty() ? "" : " from ", current_call.c_str());
+            // A failed lookup is an Error; a null that is a legal Java answer goes
+            // to Debug. Each has its own sample budget, so frequent legal nulls
+            // cannot crowd out errors. ExceptionOccurred's null means "no exception".
+            if (current_env_index != 0 && current_env_index != JNI_IDX(ExceptionOccurred)) {
+                const bool legal = NullIsAJavaValue(current_env_index);
+                if (LogAllowed(legal ? "jni-null-value" : "jni-null", 40)) {
+                    LogWrite(legal ? LogLevel::Debug : LogLevel::Error, "Armbat",
+                             "jni: #%zu at 0x%08x produced a null object%s%s",
+                             current_env_index, current_env_lr,
+                             current_call.empty() ? "" : " from ", current_call.c_str());
+                }
             }
             return 0;
         }
@@ -1991,7 +1981,7 @@ struct JniBridge::Impl {
     // Says once in a while that a refresh stopped short. The arena keeps what
     // it had past that point, and the next refresh asks again.
     void NoteRefreshShort(const DirectMirror& mirror, std::size_t moved, std::size_t wanted) {
-        if (LogAllowed("jni-mirror-short", 8)) {
+        if (LogAllowed("jni-mirror-refresh", 8)) {
             ARMBAT_LOG_WARN("Armbat",
                             "jni: refresh of a %llu-byte direct buffer mirror stopped at %zu "
                             "of %zu",
@@ -2037,7 +2027,7 @@ struct JniBridge::Impl {
                 continue;
             }
             const bool gone = look.unreachable && NothingReachable(mirror.host, capacity);
-            if (LogAllowed("jni-mirror-short", 8)) {
+            if (LogAllowed("jni-mirror-writeback", 8)) {
                 ARMBAT_LOG_WARN("Armbat",
                                 "jni: write back of a %llu-byte direct buffer mirror stopped at "
                                 "%llu, %s",
