@@ -20,6 +20,7 @@
 #include <cstring>
 #include <deque>
 #include <functional>
+#include <limits>
 #include <memory>
 #include <mutex>
 #include <set>
@@ -301,9 +302,11 @@ bool RepairMediaFormatGetter(JNIEnv* env, jobject receiver, jmethodID method, jv
     return repaired;
 }
 
+// Read to the terminator: JNI sets no length limit, and a string cut short
+// is silent data loss (a saved Base64 blob that no longer decrypts).
 std::string ArgString(HleCall& call, std::uint32_t address) {
     std::string text;
-    call.ReadCString(address, text, 8192);
+    call.ReadCString(address, text, std::numeric_limits<std::size_t>::max());
     return text;
 }
 
