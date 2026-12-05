@@ -723,11 +723,9 @@ struct GuestContainer::Impl {
             growing = true;
         }
         SpawnLenders(machine.get(), kWorkerSlots, kLenderReadyWait);
-        {
-            const std::lock_guard lock(context_mutex);
-            growing = false;
-        }
-        context_cv.notify_all();
+        // Threads that took slots while boot waited never claimed growth, so boot
+        // tops the pool up itself; this also ends its claim.
+        GrowContexts(machine.get());
         ARMBAT_LOG_INFO("Armbat", "contexts: %d guest threads at 0x%08x, up to %u",
                             context_count.load(), contexts_addr, kWorkerSlotLimit);
     }
@@ -755,7 +753,7 @@ struct GuestContainer::Impl {
             ++adopted;
         }
         if (adopted != 0) {
-            context_count.fetch_add(adopted, std::memory_order_release);
+            context_count.fetch_add(adopted, std::memory_order_relaxed);
             context_cv.notify_all();
         }
     }
@@ -810,31 +808,30 @@ struct GuestContainer::Impl {
                                            slot_adopted.begin() + created, true));
     }
 
-    // Grows the pool until a quarter is free again, on the machine this thread
-    // has just attached: only a guest thread can create one. Called by the
-    // thread that set `growing`; a round that adds nothing ends it.
+    // Grows the pool until a quarter is free again. Lenders are created on `on`,
+    // boot's machine or the one a borrower has just attached, since only a
+    // guest thread can create one. Called by the thread that set `growing`; a
+    // round that adds nothing ends it.
     void GrowContexts(A32Machine* on) {
         const auto started = std::chrono::steady_clock::now();
         const int before = context_count.load(std::memory_order_relaxed);
+        bool stalled = false;
         for (;;) {
             std::uint32_t step = 0;
             {
                 const std::lock_guard lock(context_mutex);
                 AdoptReadyLenders();
-                if (free_contexts.size() >= WorkerSlotFloor() ||
+                // Stopping and clearing `growing` share one lock, so a thread that
+                // drains the pool after this claims the next round itself.
+                if (stalled || free_contexts.size() >= WorkerSlotFloor() ||
                     slots_created >= static_cast<int>(kWorkerSlotLimit)) {
+                    growing = false;
                     break;
                 }
                 step = std::max<std::uint32_t>(kWorkerSlotStepMin,
                                                static_cast<std::uint32_t>(slots_created));
             }
-            if (SpawnLenders(on, step, kWorkerSlotWait) == 0) {
-                break;
-            }
-        }
-        {
-            const std::lock_guard lock(context_mutex);
-            growing = false;
+            stalled = SpawnLenders(on, step, kWorkerSlotWait) == 0;
         }
         context_cv.notify_all();
         const int now = context_count.load(std::memory_order_relaxed);
@@ -1007,26 +1004,18 @@ struct GuestContainer::Impl {
     // a machine another thread is using.
     A32Machine* AttachHere(int* slot) {
         *slot = -1;
-        // Acquire pairs with the release that published the first slot, so the
-        // lender fields boot set are visible from here on. An empty pool may
-        // only mean boot's lenders all reported after its wait.
-        if (context_count.load(std::memory_order_acquire) == 0) {
-            const std::lock_guard lock(context_mutex);
-            AdoptReadyLenders();
-            if (context_count.load(std::memory_order_acquire) == 0) {
-                return nullptr;
-            }
-        }
-        auto* contexts = reinterpret_cast<WorkerContext*>(arena.Ptr(contexts_addr));
         int index = -1;
         bool grow = false;
         {
             std::unique_lock lock(context_mutex);
-            if (free_contexts.empty()) {
-                AdoptReadyLenders();
+            if (slots_created == 0) {
+                return nullptr;  // no pool: boot has not created a lender
             }
-            // A burst can take every slot before growth adds more: wait for the
-            // slots it adds rather than hand the guest a null JNIEnv.
+            if (free_contexts.empty()) {
+                AdoptReadyLenders();  // including lenders that missed their wait
+            }
+            // A burst, or boot itself, can leave no slot free while lenders are
+            // being added: wait for them rather than hand the guest a null JNIEnv.
             context_cv.wait_for(lock, kWorkerSlotWait,
                                 [this] { return !free_contexts.empty() || !growing; });
             if (!free_contexts.empty()) {
@@ -1047,6 +1036,7 @@ struct GuestContainer::Impl {
                                 context_count.load(std::memory_order_relaxed));
             return nullptr;
         }
+        const auto* contexts = reinterpret_cast<const WorkerContext*>(arena.Ptr(contexts_addr));
         const WorkerContext& context = contexts[index];
         // Published before the machine exists: from here on, this thread is the
         // one a signal addressed to the lender has to reach.
@@ -1487,8 +1477,8 @@ struct GuestContainer::Impl {
     // errno, the allocator's thread cache -- and a thread that swapped contexts
     // would lose it between two calls.
     std::uint32_t contexts_addr = 0;
-    // Slots in the pool. Changed under context_mutex; atomic for the lock-free
-    // check in AttachHere and for logging.
+    // Slots in the pool. Changed under context_mutex; atomic because the log
+    // lines read it outside the lock.
     std::atomic<int> context_count{0};
     // What growth needs to create a lender the way boot did. Set at boot before
     // the first slot is published, read only after.
