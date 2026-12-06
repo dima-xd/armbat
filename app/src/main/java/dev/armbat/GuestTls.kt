@@ -28,19 +28,30 @@ object GuestTls {
             socket.enabledProtocols = protocols
             return
         } catch (rejected: IllegalArgumentException) {
-            if (protocols == null) {
+            // A missing, empty or broken list is the caller's mistake, not
+            // a protocol the platform dropped: it fails as it always has.
+            if (protocols == null || protocols.isEmpty() || hasNullEntry(protocols)) {
                 throw rejected
             }
         }
+
         val supported = socket.supportedProtocols.toSet()
         val kept = protocols.filter { it in supported }
+
+        if (kept.isEmpty()) {
+            ArmbatLog.i("Armbat", "tls: no requested protocols supported; keeping defaults")
+            return
+        }
+
         ArmbatLog.i(
             "Armbat",
-            "tls: ${protocols.joinToString()} not all supported; " +
-                if (kept.isEmpty()) "keeping the socket's defaults" else "enabling ${kept.joinToString()}",
+            "tls: some requested protocols are unsupported; keeping ${kept.joinToString()}",
         )
-        if (kept.isNotEmpty()) {
-            socket.enabledProtocols = kept.toTypedArray()
-        }
+        socket.enabledProtocols = kept.toTypedArray()
     }
+
+    // The array comes from guest Java code, so an element can be null
+    // whatever its Kotlin type says.
+    @Suppress("SENSELESS_COMPARISON")
+    private fun hasNullEntry(protocols: Array<String>): Boolean = protocols.any { it == null }
 }
