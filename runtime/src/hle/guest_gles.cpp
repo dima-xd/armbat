@@ -1705,6 +1705,19 @@ void RegisterGlesFunctions(HleRegistry& registry) {
         }
         if (function != nullptr) function(target, buffer);
     });
+    // The offset and size are GLintptr and GLsizeiptr: 32-bit and signed on the
+    // guest, widened with their sign so the driver checks exactly what was passed.
+    // No guest memory is involved.
+    registry.Add("glBindBufferRange", [](HleCall& call) {
+        static const auto function =
+            Gl<void (*)(unsigned int, unsigned int, unsigned int, std::intptr_t, std::ptrdiff_t)>(
+                "glBindBufferRange");
+        if (function == nullptr) {
+            return;
+        }
+        function(call.Arg(0), call.Arg(1), call.Arg(2), static_cast<std::int32_t>(call.Arg(3)),
+                 static_cast<std::int32_t>(call.Arg(4)));
+    });
     registry.Add("glBufferData", [&registry, state](HleCall& call) {
         static const auto function =
             Gl<void (*)(unsigned int, std::ptrdiff_t, const void*, unsigned int)>("glBufferData");
@@ -4651,6 +4664,79 @@ void RegisterGlesFunctions(HleRegistry& registry) {
         add_name_array("glGenTransformFeedbacks", "glDeleteTransformFeedbacks");
         add_name_array("glGenProgramPipelines", "glDeleteProgramPipelines");
     }
+
+    // Unity 5 skins on ES 3 with transform feedback: a vertex pass writes the
+    // skinned vertices into a buffer that the draws then read. Without the
+    // varyings the program captures nothing, glBeginTransformFeedback fails,
+    // and every skinned mesh is drawn from a buffer nothing wrote.
+    registry.Add("glTransformFeedbackVaryings", [](HleCall& call) {
+        static const auto function =
+            Gl<void (*)(unsigned int, int, const char* const*, unsigned int)>(
+                "glTransformFeedbackVaryings");
+        if (function == nullptr) {
+            return;
+        }
+        // A bound for the copy, not a GL limit: every name takes at least one
+        // capture component, and drivers offer few (the spec minimum, 64, on Mali).
+        const int count = static_cast<int>(call.Arg(1));
+        if (count < 0 || count > 1024) {
+            return;
+        }
+        std::vector<std::uint32_t> pointers(static_cast<std::size_t>(count), 0);
+        const std::size_t pointer_bytes = pointers.size() * sizeof(std::uint32_t);
+        if (count > 0 && !call.CopyIn(call.Arg(2), pointers.data(), pointer_bytes)) {
+            RejectBuffer("glTransformFeedbackVaryings", call.Arg(2), pointer_bytes);
+            return;
+        }
+        std::vector<std::string> names(pointers.size());
+        std::vector<const char*> strings(pointers.size(), nullptr);
+        for (std::size_t i = 0; i < pointers.size(); ++i) {
+            // The cap only stops a read through a name that was never terminated.
+            if (!call.ReadCString(pointers[i], names[i], 1u << 12)) {
+                RejectBuffer("glTransformFeedbackVaryings", pointers[i], 1);
+                return;
+            }
+            strings[i] = names[i].c_str();
+        }
+        function(call.Arg(0), count, strings.data(), call.Arg(3));
+    });
+    registry.Add("glGetTransformFeedbackVarying", [](HleCall& call) {
+        static const auto function =
+            Gl<void (*)(unsigned int, unsigned int, int, int*, int*, unsigned int*, char*)>(
+                "glGetTransformFeedbackVarying");
+        if (function == nullptr) {
+            return;
+        }
+        const int size = static_cast<int>(call.Arg(2));
+        if (size < 0) {
+            return;
+        }
+        int* length = call.Arg(3) != 0 ? reinterpret_cast<int*>(call.Mapped(call.Arg(3), sizeof(int)))
+                                       : nullptr;
+        int* elements =
+            call.Arg(4) != 0 ? reinterpret_cast<int*>(call.Mapped(call.Arg(4), sizeof(int))) : nullptr;
+        unsigned int* type =
+            call.Arg(5) != 0
+                ? reinterpret_cast<unsigned int*>(call.Mapped(call.Arg(5), sizeof(unsigned int)))
+                : nullptr;
+        const Buffer name = GuestBuffer(call, call.Arg(6), static_cast<std::size_t>(size));
+        if ((call.Arg(3) != 0 && length == nullptr) ||
+            (call.Arg(4) != 0 && elements == nullptr) ||
+            (call.Arg(5) != 0 && type == nullptr) ||
+            !CheckBuffer("glGetTransformFeedbackVarying", call.Arg(6), name,
+                         static_cast<std::size_t>(size))) {
+            return;
+        }
+        if (MissingObject(call, call.Arg(0), "glGetTransformFeedbackVarying")) {
+            if (length != nullptr) *length = 0;
+            if (elements != nullptr) *elements = 0;
+            if (type != nullptr) *type = 0;
+            if (name.bytes != nullptr && size > 0) static_cast<char*>(name.bytes)[0] = '\0';
+            return;
+        }
+        function(call.Arg(0), call.Arg(1), size, length, elements, type,
+                 static_cast<char*>(name.bytes));
+    });
     registry.Add("glBindRenderbuffer", [](HleCall& call) {
         static const auto function =
             Gl<void (*)(unsigned int, unsigned int)>("glBindRenderbuffer");
