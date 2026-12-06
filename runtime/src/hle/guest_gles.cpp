@@ -502,10 +502,10 @@ std::size_t ValueCountQuery(unsigned pname) {
         case 0x86a3:  // GL_COMPRESSED_TEXTURE_FORMATS
             count_name = 0x86a2;  // GL_NUM_COMPRESSED_TEXTURE_FORMATS
             break;
-        case 0x8df7:  // GL_PROGRAM_BINARY_FORMATS
+        case 0x87ff:  // GL_PROGRAM_BINARY_FORMATS
             count_name = 0x87fe;  // GL_NUM_PROGRAM_BINARY_FORMATS
             break;
-        case 0x8df6:  // GL_SHADER_BINARY_FORMATS
+        case 0x8df8:  // GL_SHADER_BINARY_FORMATS
             count_name = 0x8df9;  // GL_NUM_SHADER_BINARY_FORMATS
             break;
         default:
@@ -912,7 +912,7 @@ std::uint32_t TrackedBinding(const GlesState& state, unsigned int target) {
             return state.array_buffer;
         case 0x8893:  // GL_ELEMENT_ARRAY_BUFFER
             return state.element_buffer;
-        case 0x88ef:  // GL_PIXEL_UNPACK_BUFFER
+        case 0x88ec:  // GL_PIXEL_UNPACK_BUFFER
             return state.unpack_buffer;
         case 0x88eb:  // GL_PIXEL_PACK_BUFFER
             return state.pack_buffer;
@@ -1675,12 +1675,15 @@ void RegisterGlesFunctions(HleRegistry& registry) {
         }
         if (names.bytes != nullptr) {
             // Deleting a bound buffer unbinds it; the offset/pointer decision for
-            // later vertex calls depends on knowing that.
+            // later vertex and pixel calls depends on knowing that. A stale pixel
+            // binding would hand the driver a guest address as a host pointer.
             const auto* values = reinterpret_cast<const unsigned int*>(names.bytes);
             const std::lock_guard lock(state->mutex);
             for (int i = 0; i < count; ++i) {
                 if (values[i] == state->array_buffer) state->array_buffer = 0;
                 if (values[i] == state->element_buffer) state->element_buffer = 0;
+                if (values[i] == state->unpack_buffer) state->unpack_buffer = 0;
+                if (values[i] == state->pack_buffer) state->pack_buffer = 0;
             }
         }
         function(count, static_cast<const unsigned int*>(names.bytes));
@@ -1697,13 +1700,31 @@ void RegisterGlesFunctions(HleRegistry& registry) {
                 state->array_buffer = buffer;
             } else if (target == 0x8893) {  // GL_ELEMENT_ARRAY_BUFFER
                 state->element_buffer = buffer;
-            } else if (target == 0x88ef) {  // GL_PIXEL_UNPACK_BUFFER
-                state->unpack_buffer = buffer;
-            } else if (target == 0x88eb) {  // GL_PIXEL_PACK_BUFFER
-                state->pack_buffer = buffer;
             }
         }
         if (function != nullptr) function(target, buffer);
+        // A pixel binding makes later pixel arguments buffer offsets, so it holds
+        // what the driver bound: a context without pixel buffers (before ES 3.0)
+        // refuses the target, and the next transfer must not then hand the
+        // driver a guest address as a pointer.
+        std::uint32_t* pixel_binding = nullptr;
+        unsigned int binding_query = 0;
+        if (target == 0x88ec) {  // GL_PIXEL_UNPACK_BUFFER
+            pixel_binding = &state->unpack_buffer;
+            binding_query = 0x88ef;  // GL_PIXEL_UNPACK_BUFFER_BINDING
+        } else if (target == 0x88eb) {  // GL_PIXEL_PACK_BUFFER
+            pixel_binding = &state->pack_buffer;
+            binding_query = 0x88ed;  // GL_PIXEL_PACK_BUFFER_BINDING
+        }
+        if (pixel_binding != nullptr) {
+            static const auto get_integer = Gl<void (*)(unsigned int, int*)>("glGetIntegerv");
+            int bound = 0;
+            if (get_integer != nullptr) {
+                get_integer(binding_query, &bound);
+            }
+            const std::lock_guard lock(state->mutex);
+            *pixel_binding = static_cast<std::uint32_t>(bound);
+        }
     });
     registry.Add("glBufferData", [&registry, state](HleCall& call) {
         static const auto function =
@@ -2122,7 +2143,7 @@ void RegisterGlesFunctions(HleRegistry& registry) {
             return;
         }
         int type = 0;
-        get_shaderiv(call.Arg(0), 0x8b7f /* GL_SHADER_TYPE */, &type);
+        get_shaderiv(call.Arg(0), 0x8b4f /* GL_SHADER_TYPE */, &type);
         char text[1024] = {};
         int written = 0;
         static const auto info_log =
