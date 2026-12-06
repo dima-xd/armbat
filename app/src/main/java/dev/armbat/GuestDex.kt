@@ -78,7 +78,7 @@ import java.util.zip.ZipFile
 object GuestDex {
 
     /** Bump when the rewrite rules or the cache layout change. */
-    private const val CACHE_VERSION = 15
+    private const val CACHE_VERSION = 16
 
     private const val CACHE_MARKER = ".ok"
     private const val DEX_CLASS_LOADER_CLASS = "Ldalvik/system/DexClassLoader;"
@@ -113,6 +113,9 @@ object GuestDex {
 
     private const val DISPLAY_CLASS = "Landroid/view/Display;"
     private const val GUEST_DISPLAY = "Ldev/armbat/GuestDisplay;"
+
+    private const val SSL_SOCKET_CLASS = "Ljavax/net/ssl/SSLSocket;"
+    private const val GUEST_TLS = "Ldev/armbat/GuestTls;"
 
     private const val EGL10_CLASS = "Ljavax/microedition/khronos/egl/EGL10;"
     private const val EGL11_CLASS = "Ljavax/microedition/khronos/egl/EGL11;"
@@ -379,6 +382,7 @@ object GuestDex {
                         }
                         presentation(instruction)?.let { return it }
                         connectivityQuery(instruction)?.let { return it }
+                        tlsProtocols(instruction)?.let { return it }
                         displayRotation(instruction)?.let { return it }
                         redirect(instruction)?.let { return it }
                         val path = pathOf(instruction) ?: return super.rewrite(instruction)
@@ -834,6 +838,35 @@ object GuestDex {
             }
             else -> null
         }
+
+    /**
+     * Redirects `SSLSocket.setEnabledProtocols` to [GuestTls].
+     *
+     * Only a plain virtual call is redirected. A super call comes from an
+     * archive's own SSLSocket subclass reaching the framework method, and the
+     * helper's virtual call would land back in that subclass's override.
+     */
+    private fun tlsProtocols(instruction: Instruction): Instruction? {
+        val reference = (instruction as? ReferenceInstruction)?.reference
+            as? MethodReference ?: return null
+        if (reference.definingClass != SSL_SOCKET_CLASS ||
+            reference.name != "setEnabledProtocols" ||
+            reference.parameterTypes != listOf("[Ljava/lang/String;") ||
+            (instruction.opcode != Opcode.INVOKE_VIRTUAL &&
+                instruction.opcode != Opcode.INVOKE_VIRTUAL_RANGE)
+        ) {
+            return null
+        }
+        return asStatic(
+            instruction,
+            ImmutableMethodReference(
+                GUEST_TLS,
+                reference.name,
+                listOf(SSL_SOCKET_CLASS) + reference.parameterTypes,
+                reference.returnType,
+            ),
+        )
+    }
 
     /**
      * Redirects a connectivity question to [GuestConnectivity].
