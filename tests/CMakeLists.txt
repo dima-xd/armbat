@@ -16,3 +16,10 @@ target_compile_features(armbat-apk PRIVATE cxx_std_20)
 add_executable(read_window_test read_window_test.cpp ../runtime/src/kernel/read_window.cpp)
 target_include_directories(read_window_test PRIVATE ../runtime/include)
 target_compile_features(read_window_test PRIVATE cxx_std_20)
+
+# The uniform precision match that glLinkProgram runs, against the device's own
+# GLES driver in a pbuffer context: whether a refused pair links, and whether the
+# shaders, which other programs can share, keep the guest's source.
+add_executable(gles_precision_test gles_precision_test.cpp)
+target_link_libraries(gles_precision_test PRIVATE armbat_core armbat_warnings EGL GLESv2)
+target_compile_features(gles_precision_test PRIVATE cxx_std_20)

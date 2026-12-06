@@ -1339,11 +1339,14 @@ std::string MatchPrecision(std::string source, const std::vector<UniformDecl>& d
     return source;
 }
 
+}  // namespace
+
 // Runs after every link and costs one status query when it succeeded. When the
 // driver refused it and the attached shaders declare one uniform at different
 // precisions, declares it at the highest of them the fragment stage supports and
-// links again. If that does not link either, the shaders and the program are
-// put back as the guest left them, so nothing changes outside this bug.
+// links again. Either way the shaders end with the guest's source, and a program
+// that still does not link ends with the guest's own link, so nothing changes
+// outside this bug.
 void MatchUniformPrecision(unsigned int program, void (*link)(unsigned int)) {
     static const auto get_program =
         Gl<void (*)(unsigned int, unsigned int, int*)>("glGetProgramiv");
@@ -1457,25 +1460,27 @@ void MatchUniformPrecision(unsigned int program, void (*link)(unsigned int)) {
     if (compiled) {
         link(program);
         get_program(program, 0x8b82 /* GL_LINK_STATUS */, &linked);
-        if (linked != 0) {
-            // An archive builds the same material many times over: once per uniform.
-            for (const auto& [name, rank] : wanted) {
-                if (LogAllowed(("gles-precision:" + name).c_str(), 1)) {
-                    ARMBAT_LOG_INFO("Armbat",
-                                    "gles: uniform %s is %s in one stage and %s in the other; "
-                                    "declaring it %s in both so program %u links",
-                                    name.c_str(), PrecisionName(usage[name].low),
-                                    PrecisionName(usage[name].high), PrecisionName(rank), program);
-                }
-            }
-            return;
-        }
     }
     // A shader can be attached to other programs too, so it gets back the source
-    // the guest gave it, and the program the outcome of the guest's own link.
+    // the guest gave it. A program already linked keeps its executable when its
+    // shaders are recompiled (GLES 2.0.25 section 2.10.3).
     for (const Stage* stage : changed) {
         recompile(*stage, stage->source);
     }
+    if (linked != 0) {
+        // An archive builds the same material many times over: once per uniform.
+        for (const auto& [name, rank] : wanted) {
+            if (LogAllowed(("gles-precision:" + name).c_str(), 1)) {
+                ARMBAT_LOG_INFO("Armbat",
+                                "gles: uniform %s is %s in one stage and %s in the other; "
+                                "declaring it %s in both so program %u links",
+                                name.c_str(), PrecisionName(usage[name].low),
+                                PrecisionName(usage[name].high), PrecisionName(rank), program);
+            }
+        }
+        return;
+    }
+    // Still refused: the program gets the outcome of the guest's own link back.
     if (compiled) {
         link(program);
     }
@@ -1485,8 +1490,6 @@ void MatchUniformPrecision(unsigned int program, void (*link)(unsigned int)) {
                         "as the guest built it", program);
     }
 }
-
-}  // namespace
 
 void RegisterGlesFunctions(HleRegistry& registry) {
     auto state = std::make_shared<GlesState>();
