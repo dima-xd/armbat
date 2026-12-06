@@ -247,6 +247,12 @@ void RegisterAndroidFunctions(HleRegistry& registry);
 // GLES 2.0 entry points, reached through eglGetProcAddress.
 void RegisterGlesFunctions(HleRegistry& registry);
 
+// Run by glLinkProgram after the guest's link, with the driver's `link`. When the
+// driver refused `program` over a uniform declared at two precisions, which the
+// drivers of an archive's era accepted, matches them and links again. Declared
+// here for tests/gles_precision_test.cpp.
+void MatchUniformPrecision(unsigned int program, void (*link)(unsigned int));
+
 // The sensor API (android/sensor.h). The host's own sensors are pumped on a
 // thread of the container's and copied into the queues the guest created, so the
 // archive sees the device's accelerometer and gyroscope instead of a null
