@@ -238,6 +238,14 @@ AOSP bionic；参见 `NOTICE`。
 从 AOSP 源码为 `armeabi-v7a` API 24 构建这些库是计划中的下一步。在此之前，固定的官方
 镜像是唯一事实来源，本仓库中没有任何二进制来自别处。
 
+## 支持
+
+Armbat 是在业余时间开发的。如果它对你有用：
+
+- 月度订阅：[boosty.to/dev.armbat](https://boosty.to/dev.armbat)
+- 一次性捐赠：[dalink.to/dimaxddd](https://dalink.to/dimaxddd)
+- 其他支持方式：[abuchi.lol/support](https://abuchi.lol/support)
+
 ## 社区
 
 - 网站：[armbat.arcueid.space](https://armbat.arcueid.space/zh/)
