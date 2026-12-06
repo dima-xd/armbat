@@ -3,6 +3,7 @@
 #include "armbat/log.h"
 #include <dlfcn.h>
 
+#include <algorithm>
 #include <atomic>
 #include <array>
 #include <cstddef>
@@ -12,6 +13,7 @@
 #include <mutex>
 #include <set>
 #include <string>
+#include <string_view>
 #include <unordered_map>
 #include <vector>
 
@@ -546,33 +548,8 @@ struct StringCell {
     std::string text;
 };
 
-// One `uniform <precision> <type> <name>` the scanner understood, and where the
-// precision word sits so it can be replaced in place.
-struct UniformDecl {
-    std::string name;
-    int rank = 0;
-    std::size_t precision_at = 0;
-    std::size_t precision_len = 0;
-};
-
 struct GlesState {
     std::mutex mutex;
-    // The source each shader was given and the uniforms found in it, kept so a
-    // link can see the declarations of both stages at once. GLSL ES 1.0
-    // requires a uniform declared in both to carry the same precision, and an
-    // archive of the era was built against drivers that did not enforce it.
-    // See HarmonizeProgram.
-    //
-    // The scan is done once, where the source arrives, not at every link: an
-    // engine links the same program again whenever it rebuilds a material, and
-    // re-reading every attached shader each time would be work on a path that
-    // almost always has nothing to do.
-    struct ShaderText {
-        std::string source;
-        std::vector<UniformDecl> uniforms;
-        bool conflicts_possible = false;  // has at least one explicit qualifier
-    };
-    std::unordered_map<unsigned int, ShaderText> shaders;
     std::unordered_map<unsigned int, StringCell> strings;
     std::unordered_map<unsigned long long, StringCell> indexed_strings;
     std::uint32_t array_buffer = 0;
@@ -1222,25 +1199,30 @@ std::vector<std::string> AdvertisedExtensions() {
 
 // ---- uniform precision across the two stages -------------------------------
 //
-// GLSL ES 1.0 section 4.5.3: a uniform declared in both the vertex and the
-// fragment shader must be declared with the same precision. The drivers of the
-// era this container exists for did not enforce it, so an archive can carry a
-// shader pair that disagrees and still have shipped. N.O.V.A. 3 declares
-// `uniform highp float WaveTime` in its vertex shader and `uniform lowp float
-// WaveTime` in the fragment one; a current Mali compiler refuses the pair with
-// "L0001 The fragment floating-point variable WaveTime does not match the
-// vertex variable WaveTime", the program never links, and the effect it drives
-// silently never renders.
+// GLSL ES 1.00 section 4.3.4: uniforms with the same name must match in type and
+// precision across the shaders linked into one program. The drivers of the era
+// this container exists for did not enforce it, so an archive can ship a pair
+// that disagrees: N.O.V.A. 3 declares `uniform highp float WaveTime` in a vertex
+// shader and `lowp` in the fragment one, a current Mali compiler refuses the
+// link ("L0001 The fragment floating-point variable WaveTime does not match the
+// vertex variable WaveTime"), and the effect it drives never renders.
 //
-// Raising the lower declaration to the higher one is the smallest change that
-// makes such a pair legal: a uniform holds the same value whatever precision
-// the stage stores it at, and the value the engine sets is the one the higher
-// declaration already had to hold. Nothing happens unless the two stages
-// actually disagree, so a program that links today is left exactly as it was.
+// Only a link the driver refused is touched, so a driver that accepts such a
+// pair links it exactly as shipped. Sources are read back from the driver,
+// which holds them for as long as the shader exists, including one deleted
+// while still attached.
 
-// lowp < mediump < highp; 0 means the declaration carried no qualifier, which
-// is left alone: its meaning depends on the stage's default precision, and
-// changing one is not a local edit.
+// One `uniform <precision> <type> <name>;` the scanner understood, and where the
+// precision word sits so it can be replaced in place.
+struct UniformDecl {
+    std::string name;
+    int rank = 0;
+    std::size_t precision_at = 0;
+    std::size_t precision_len = 0;
+};
+
+// lowp < mediump < highp; 0 means no qualifier, which is left alone: its meaning
+// depends on the stage's default precision, and changing one is not a local edit.
 int PrecisionRank(std::string_view word) {
     if (word == "lowp") { return 1; }
     if (word == "mediump") { return 2; }
@@ -1256,182 +1238,251 @@ bool IdentifierChar(char c) {
     return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_';
 }
 
+// The GLSL ES 1.00 whitespace set, section 3.1.
+bool SpaceChar(char c) {
+    return c == ' ' || c == '\t' || c == '\v' || c == '\f' || c == '\r' || c == '\n';
+}
 
-// Declarations with an explicit precision qualifier. Deliberately narrow: a
-// declaration this does not recognise is one it leaves alone, which can only
-// leave the program as the driver would have seen it anyway.
-std::vector<UniformDecl> ScanUniforms(const std::string& source) {
-    std::vector<UniformDecl> found;
-    // Commented-out declarations are not declarations. Reading one would invent
-    // a disagreement that the compiler never sees, and the shader this rewrote
-    // in answer would be one that linked perfectly well before.
-    std::string code = source;
-    for (std::size_t i = 0; i + 1 < code.size(); ++i) {
-        if (code[i] == '/' && code[i + 1] == '/') {
-            while (i < code.size() && code[i] != '\n') { code[i++] = ' '; }
-        } else if (code[i] == '/' && code[i + 1] == '*') {
-            while (i + 1 < code.size() && !(code[i] == '*' && code[i + 1] == '/')) {
-                if (code[i] != '\n') { code[i] = ' '; }
-                ++i;
-            }
-            if (i + 1 < code.size()) { code[i] = ' '; code[i + 1] = ' '; ++i; }
+// highp is optional in the fragment language (GLSL ES 1.00 section 4.5.4), and
+// a driver without it reports the fragment highp float format as precision 0.
+// First read after a failed link, so a context is current.
+int FragmentHighestRank() {
+    static const int rank = [] {
+        const auto query =
+            Gl<void (*)(unsigned int, unsigned int, int*, int*)>("glGetShaderPrecisionFormat");
+        int range[2] = {};
+        int precision = 0;
+        if (query != nullptr) {
+            query(0x8b30 /* GL_FRAGMENT_SHADER */, 0x8df2 /* GL_HIGH_FLOAT */, range, &precision);
         }
-    }
-    // Offsets are taken from `code`, which is `source` with comments blanked in
-    // place: the two stay the same length, so they address the same characters.
-    const std::string& scanned_source = code;
-    std::size_t at = 0;
-    while ((at = scanned_source.find("uniform", at)) != std::string::npos) {
-        const std::size_t keyword = at;
-        at += 7;
-        // "uniform" has to be a word of its own, not the tail of an identifier.
-        if ((keyword > 0 && IdentifierChar(scanned_source[keyword - 1])) ||
-            (at < scanned_source.size() && IdentifierChar(scanned_source[at]))) {
+        return precision > 0 ? 3 : 2;
+    }();
+    return rank;
+}
+
+// Declarations with an explicit precision qualifier and a single name.
+// Deliberately narrow: a declaration this does not recognise stays as it was.
+std::vector<UniformDecl> ScanUniforms(const std::string& source) {
+    // Comments are blanked in place, so offsets into `code` address `source`
+    // and a commented-out declaration cannot invent a disagreement.
+    std::string code = source;
+    std::size_t i = 0;
+    while (i + 1 < code.size()) {
+        std::size_t end = 0;
+        if (code[i] == '/' && code[i + 1] == '/') {
+            end = std::min(code.find('\n', i), code.size());
+        } else if (code[i] == '/' && code[i + 1] == '*') {
+            const std::size_t close = code.find("*/", i + 2);
+            end = close == std::string::npos ? code.size() : close + 2;
+        } else {
+            ++i;
             continue;
         }
-        auto skip_space = [&scanned_source](std::size_t i) {
-            while (i < scanned_source.size() &&
-                   (scanned_source[i] == ' ' || scanned_source[i] == '\t' ||
-                    scanned_source[i] == '\r' || scanned_source[i] == '\n')) {
-                ++i;
-            }
-            return i;
-        };
-        auto word_at = [&scanned_source](std::size_t i) {
-            const std::size_t start = i;
-            while (i < scanned_source.size() && IdentifierChar(scanned_source[i])) { ++i; }
-            return std::string_view(scanned_source).substr(start, i - start);
-        };
-        std::size_t i = skip_space(at);
-        const std::string_view precision = word_at(i);
+        for (; i < end; ++i) {
+            if (code[i] != '\n') { code[i] = ' '; }
+        }
+    }
+
+    const auto skip_space = [&code](std::size_t at) {
+        while (at < code.size() && SpaceChar(code[at])) { ++at; }
+        return at;
+    };
+    const auto word_at = [&code](std::size_t at) {
+        std::size_t end = at;
+        while (end < code.size() && IdentifierChar(code[end])) { ++end; }
+        return std::string_view(code).substr(at, end - at);
+    };
+    std::vector<UniformDecl> found;
+    std::size_t at = 0;
+    while ((at = code.find("uniform", at)) != std::string::npos) {
+        const std::size_t keyword = at;
+        at += 7;
+        if ((keyword > 0 && IdentifierChar(code[keyword - 1])) ||
+            (at < code.size() && IdentifierChar(code[at]))) {
+            continue;  // part of a longer identifier
+        }
+        std::size_t next = skip_space(at);
+        const std::string_view precision = word_at(next);
         const int rank = PrecisionRank(precision);
         if (rank == 0) {
-            continue;  // no qualifier, or something this scanner does not read
+            continue;
         }
-        const std::size_t precision_at = i;
-        i = skip_space(i + precision.size());
-        const std::string_view type = word_at(i);
-        if (type.empty()) { continue; }
-        i = skip_space(i + type.size());
-        const std::string_view name = word_at(i);
-        if (name.empty()) { continue; }
+        const std::size_t precision_at = next;
+        next = skip_space(next + precision.size());
+        const std::string_view type = word_at(next);
+        next = skip_space(next + type.size());
+        const std::string_view name = word_at(next);
+        if (type.empty() || name.empty()) {
+            continue;
+        }
+        // `uniform lowp float a, b;` gives both names one qualifier, so it
+        // cannot be rewritten for one of them.
+        const std::size_t end = code.find(';', next);
+        if (end == std::string::npos || code.find(',', next) < end) {
+            continue;
+        }
         found.push_back(UniformDecl{std::string(name), rank, precision_at, precision.size()});
     }
     return found;
 }
 
-// Rewrites the named uniforms to `rank`, back to front so the offsets taken by
-// the scan stay valid. Answers the source unchanged when nothing applies.
-std::string RaisePrecision(const std::string& source, const std::vector<UniformDecl>& decls,
+// Gives each named uniform its wanted precision, back to front so the offsets
+// the scan took stay valid.
+std::string MatchPrecision(std::string source, const std::vector<UniformDecl>& decls,
                            const std::unordered_map<std::string, int>& wanted) {
-    std::string out = source;
     for (auto it = decls.rbegin(); it != decls.rend(); ++it) {
         const auto found = wanted.find(it->name);
-        if (found == wanted.end() || found->second <= it->rank) {
-            continue;
+        if (found != wanted.end() && found->second != it->rank) {
+            source.replace(it->precision_at, it->precision_len, PrecisionName(found->second));
         }
-        out.replace(it->precision_at, it->precision_len, PrecisionName(found->second));
     }
-    return out;
+    return source;
 }
 
-// Called before every link. Reads the sources of the shaders attached to
-// `program`, and when the stages declare one uniform at two precisions,
-// recompiles the lower one at the higher precision. A program whose stages
-// agree, or whose sources this did not keep, reaches the driver untouched.
-void HarmonizeProgram(const std::shared_ptr<GlesState>& state, unsigned int program) {
+// Runs after every link and costs one status query when it succeeded. When the
+// driver refused it and the attached shaders declare one uniform at different
+// precisions, declares it at the highest of them the fragment stage supports and
+// links again. If that does not link either, the shaders and the program are
+// put back as the guest left them, so nothing changes outside this bug.
+void MatchUniformPrecision(unsigned int program, void (*link)(unsigned int)) {
+    static const auto get_program =
+        Gl<void (*)(unsigned int, unsigned int, int*)>("glGetProgramiv");
+    static const auto get_shader = Gl<void (*)(unsigned int, unsigned int, int*)>("glGetShaderiv");
     static const auto get_attached =
         Gl<void (*)(unsigned int, int, int*, unsigned int*)>("glGetAttachedShaders");
-    static const auto shader_source =
+    static const auto get_source =
+        Gl<void (*)(unsigned int, int, int*, char*)>("glGetShaderSource");
+    static const auto set_source =
         Gl<void (*)(unsigned int, int, const char* const*, const int*)>("glShaderSource");
     static const auto compile = Gl<void (*)(unsigned int)>("glCompileShader");
-    if (get_attached == nullptr || shader_source == nullptr || compile == nullptr) {
+    if (get_program == nullptr || get_shader == nullptr || get_attached == nullptr ||
+        get_source == nullptr || set_source == nullptr || compile == nullptr) {
         return;
     }
+    // Stays 1 when the query writes nothing: no current context, or a name that
+    // is not a program, which raises the same error the link already raised.
+    int linked = 1;
+    get_program(program, 0x8b82 /* GL_LINK_STATUS */, &linked);
+    if (linked != 0) {
+        return;
+    }
+
+    struct Stage {
+        unsigned int shader = 0;
+        bool fragment = false;
+        std::string source;
+        std::vector<UniformDecl> uniforms;
+    };
     unsigned int shaders[8] = {};
     int attached = 0;
     get_attached(program, 8, &attached, shaders);
-    if (attached < 2) {
-        return;  // nothing to disagree with
+    std::vector<Stage> stages;
+    for (int i = 0; i < std::min(attached, 8); ++i) {
+        Stage stage;
+        stage.shader = shaders[i];
+        int compiled = 0;
+        int type = 0;
+        int length = 0;
+        get_shader(stage.shader, 0x8b81 /* GL_COMPILE_STATUS */, &compiled);
+        get_shader(stage.shader, 0x8b4f /* GL_SHADER_TYPE */, &type);
+        get_shader(stage.shader, 0x8b88 /* GL_SHADER_SOURCE_LENGTH */, &length);
+        if (compiled == 0 || length <= 1) {
+            return;  // the link failed for another reason, or there is no source to read
+        }
+        stage.source.resize(static_cast<std::size_t>(length));  // the length counts the terminator
+        int written = 0;
+        get_source(stage.shader, length, &written, stage.source.data());
+        stage.source.resize(static_cast<std::size_t>(std::clamp(written, 0, length - 1)));
+        stage.fragment = type == 0x8b30 /* GL_FRAGMENT_SHADER */;
+        stage.uniforms = ScanUniforms(stage.source);
+        stages.push_back(std::move(stage));
     }
-    attached = std::min(attached, 8);
 
-    // Copied out under the lock, scans included: they were taken once, when the
-    // source arrived.
-    std::vector<std::pair<unsigned int, GlesState::ShaderText>> sources;
-    {
-        const std::lock_guard lock(state->mutex);
-        for (int i = 0; i < attached; ++i) {
-            const auto found = state->shaders.find(shaders[i]);
-            if (found != state->shaders.end() && found->second.conflicts_possible) {
-                sources.emplace_back(shaders[i], found->second);
+    struct Usage {
+        int stages = 0;
+        int low = 3;
+        int high = 1;
+        bool fragment = false;
+        bool ambiguous = false;
+        std::size_t last_stage = 0;
+    };
+    std::unordered_map<std::string, Usage> usage;
+    for (std::size_t s = 0; s < stages.size(); ++s) {
+        for (const UniformDecl& decl : stages[s].uniforms) {
+            Usage& use = usage[decl.name];
+            if (use.stages > 0 && use.last_stage == s) {
+                // Declared twice in one shader: preprocessor branches, and which
+                // one the compiler took is not something this can tell.
+                use.ambiguous = true;
+                continue;
+            }
+            use.last_stage = s;
+            ++use.stages;
+            use.low = std::min(use.low, decl.rank);
+            use.high = std::max(use.high, decl.rank);
+            use.fragment = use.fragment || stages[s].fragment;
+        }
+    }
+    std::unordered_map<std::string, int> wanted;
+    for (const auto& [name, use] : usage) {
+        if (use.stages > 1 && !use.ambiguous && use.low != use.high) {
+            wanted[name] = use.fragment ? std::min(use.high, FragmentHighestRank()) : use.high;
+        }
+    }
+    if (wanted.empty()) {
+        return;
+    }
+
+    const auto recompile = [](const Stage& stage, const std::string& text) {
+        const char* data = text.c_str();
+        const int size = static_cast<int>(text.size());
+        set_source(stage.shader, 1, &data, &size);
+        compile(stage.shader);
+        int compiled = 0;
+        get_shader(stage.shader, 0x8b81 /* GL_COMPILE_STATUS */, &compiled);
+        return compiled != 0;
+    };
+    std::vector<const Stage*> changed;
+    bool compiled = true;
+    for (const Stage& stage : stages) {
+        const std::string text = MatchPrecision(stage.source, stage.uniforms, wanted);
+        if (text != stage.source) {
+            changed.push_back(&stage);
+            if (!recompile(stage, text)) {
+                compiled = false;
+                break;
             }
         }
     }
-    if (sources.size() < 2) {
-        return;
-    }
-
-    // The highest precision each name is declared at, and whether any stage
-    // declares it lower. Only a name that appears in more than one shader can
-    // break a link, so a single-stage uniform is never touched.
-    std::unordered_map<std::string, int> highest;
-    std::unordered_map<std::string, int> seen_in;
-    std::vector<std::vector<UniformDecl>> scanned;
-    scanned.reserve(sources.size());
-    for (const auto& entry : sources) {
-        scanned.push_back(entry.second.uniforms);
-        std::unordered_map<std::string, int> once;
-        for (const UniformDecl& decl : scanned.back()) {
-            once[decl.name] = std::max(once[decl.name], decl.rank);
-        }
-        for (const auto& [name, rank] : once) {
-            highest[name] = std::max(highest[name], rank);
-            ++seen_in[name];
-        }
-    }
-    std::unordered_map<std::string, int> conflicted;
-    for (const auto& [name, count] : seen_in) {
-        if (count > 1) {
-            conflicted[name] = highest[name];
-        }
-    }
-    if (conflicted.empty()) {
-        return;
-    }
-
-    for (std::size_t i = 0; i < sources.size(); ++i) {
-        bool raises = false;
-        for (const UniformDecl& decl : scanned[i]) {
-            const auto found = conflicted.find(decl.name);
-            if (found != conflicted.end() && found->second > decl.rank) {
-                raises = true;
-                // An archive builds the same material many times over, so the
-                // same uniform is reported once and not once per shader.
-                if (LogAllowed(("gles-precision:" + decl.name).c_str(), 1)) {
+    if (compiled) {
+        link(program);
+        get_program(program, 0x8b82 /* GL_LINK_STATUS */, &linked);
+        if (linked != 0) {
+            // An archive builds the same material many times over: once per uniform.
+            for (const auto& [name, rank] : wanted) {
+                if (LogAllowed(("gles-precision:" + name).c_str(), 1)) {
                     ARMBAT_LOG_INFO("Armbat",
-                                        "gles: uniform %s is %s in one stage and %s in the "
-                                        "other; raising it to %s so the program links",
-                                        decl.name.c_str(), PrecisionName(decl.rank),
-                                        PrecisionName(found->second),
-                                        PrecisionName(found->second));
+                                    "gles: uniform %s is %s in one stage and %s in the other; "
+                                    "declaring it %s in both so program %u links",
+                                    name.c_str(), PrecisionName(usage[name].low),
+                                    PrecisionName(usage[name].high), PrecisionName(rank), program);
                 }
             }
+            return;
         }
-        if (!raises) {
-            continue;
-        }
-        const std::string patched =
-            RaisePrecision(sources[i].second.source, scanned[i], conflicted);
-        const char* text = patched.c_str();
-        const int length = static_cast<int>(patched.size());
-        shader_source(sources[i].first, 1, &text, &length);
-        compile(sources[i].first);
-        const std::lock_guard lock(state->mutex);
-        GlesState::ShaderText& held = state->shaders[sources[i].first];
-        held.uniforms = ScanUniforms(patched);
-        held.conflicts_possible = !held.uniforms.empty();
-        held.source = patched;
+    }
+    // A shader can be attached to other programs too, so it gets back the source
+    // the guest gave it, and the program the outcome of the guest's own link.
+    for (const Stage* stage : changed) {
+        recompile(*stage, stage->source);
+    }
+    if (compiled) {
+        link(program);
+    }
+    if (LogAllowed("gles-precision-unlinked", 8)) {
+        ARMBAT_LOG_WARN("Armbat",
+                        "gles: matching uniform precision did not let program %u link; left "
+                        "as the guest built it", program);
     }
 }
 
@@ -2282,7 +2333,7 @@ void RegisterGlesFunctions(HleRegistry& registry) {
         }
         call.Return(program);
     });
-    registry.Add("glShaderSource", [state](HleCall& call) {
+    registry.Add("glShaderSource", [](HleCall& call) {
         static const auto function =
             Gl<void (*)(unsigned int, int, const char* const*, const int*)>("glShaderSource");
         if (function == nullptr) {
@@ -2337,20 +2388,6 @@ void RegisterGlesFunctions(HleRegistry& registry) {
                 static_cast<int>(copies[static_cast<std::size_t>(i)].size());
         }
         function(call.Arg(0), count, strings.data(), sizes.data());
-        // Kept so a link can compare the two stages: see HarmonizeProgram. The
-        // scan happens here, once, rather than at every link.
-        std::string whole;
-        for (const std::string& piece : copies) {
-            whole += piece;
-        }
-        GlesState::ShaderText text;
-        text.uniforms = ScanUniforms(whole);
-        text.conflicts_possible = !text.uniforms.empty();
-        text.source = std::move(whole);
-        {
-            const std::lock_guard lock(state->mutex);
-            state->shaders[call.Arg(0)] = std::move(text);
-        }
     });
     registry.Add("glCompileShader", [](HleCall& call) {
         static const auto function = Gl<void (*)(unsigned int)>("glCompileShader");
@@ -2471,13 +2508,13 @@ void RegisterGlesFunctions(HleRegistry& registry) {
             Gl<void (*)(unsigned int, unsigned int)>("glDetachShader");
         if (function != nullptr) function(call.Arg(0), call.Arg(1));
     });
-    registry.Add("glLinkProgram", [state](HleCall& call) {
+    registry.Add("glLinkProgram", [](HleCall& call) {
         static const auto function = Gl<void (*)(unsigned int)>("glLinkProgram");
         if (function == nullptr) {
             return;
         }
-        HarmonizeProgram(state, call.Arg(0));
         function(call.Arg(0));
+        MatchUniformPrecision(call.Arg(0), function);
     });
     registry.Add("glValidateProgram", [](HleCall& call) {
         static const auto function = Gl<void (*)(unsigned int)>("glValidateProgram");
@@ -2487,14 +2524,9 @@ void RegisterGlesFunctions(HleRegistry& registry) {
         static const auto function = Gl<void (*)(unsigned int)>("glUseProgram");
         if (function != nullptr) function(call.Arg(0));
     });
-    registry.Add("glDeleteShader", [state](HleCall& call) {
+    registry.Add("glDeleteShader", [](HleCall& call) {
         static const auto function = Gl<void (*)(unsigned int)>("glDeleteShader");
         if (function != nullptr) function(call.Arg(0));
-        // The source was only kept to compare the stages at link time; an
-        // archive that builds its materials once per level would otherwise
-        // leave every one of them behind.
-        const std::lock_guard lock(state->mutex);
-        state->shaders.erase(call.Arg(0));
     });
     registry.Add("glDeleteProgram", [](HleCall& call) {
         static const auto function = Gl<void (*)(unsigned int)>("glDeleteProgram");
