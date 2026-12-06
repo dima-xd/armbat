@@ -21,6 +21,16 @@ final class GuestPackageManager extends PackageManager {
     private final PackageManager base;
     private final ApplicationInfo archive;
     private final String archivePath;
+    /**
+     * The archive's resource table, the one its context resolves ids against.
+     *
+     * An archive is never installed, so the platform's resource lookup for its
+     * package fails even though the table can be read from the APK. Libraries
+     * resolve their own assets exactly that way: Amazon's GameCircle SDK reads
+     * {@code assets/api_key.txt} through
+     * {@code getPackageManager().getResourcesForApplication(getPackageName())}.
+     */
+    private final android.content.res.Resources archiveResources;
     private final String nativeLibraryDir;
     private final String hostPackage;
     private final String[] requestedPermissions;
@@ -39,10 +49,12 @@ final class GuestPackageManager extends PackageManager {
 
     @SuppressWarnings("deprecation")
     GuestPackageManager(PackageManager base, ApplicationInfo archive, String archivePath,
-                        String nativeLibraryDir, String hostPackage) {
+                        android.content.res.Resources archiveResources, String nativeLibraryDir,
+                        String hostPackage) {
         this.base = base;
         this.archive = archive;
         this.archivePath = archivePath;
+        this.archiveResources = archiveResources;
         this.nativeLibraryDir = nativeLibraryDir;
         this.hostPackage = hostPackage;
         // The permissions the guest's own manifest asks for. The container
@@ -779,18 +791,37 @@ final class GuestPackageManager extends PackageManager {
         return base.getReceiverInfo(arg0, arg1);
     }
 
+    /**
+     * The archive's own resource table.
+     *
+     * The platform answers resource queries about a package from its installed
+     * copy, and an archive has none. A library that reads its own assets this
+     * way -- GameCircle's {@code api_key.txt} is one -- would otherwise get
+     * {@code NameNotFoundException} and refuse to initialize.
+     */
     @Override
     public android.content.res.Resources getResourcesForActivity(android.content.ComponentName arg0) throws android.content.pm.PackageManager.NameNotFoundException {
+        if (archiveResources != null && arg0 != null && isArchivePackage(arg0.getPackageName())) {
+            return archiveResources;
+        }
         return base.getResourcesForActivity(arg0);
     }
 
     @Override
     public android.content.res.Resources getResourcesForApplication(android.content.pm.ApplicationInfo arg0) throws android.content.pm.PackageManager.NameNotFoundException {
+        if (archiveResources != null && arg0 != null && (isArchivePackage(arg0.packageName)
+                || (archivePath != null && (archivePath.equals(arg0.sourceDir)
+                || archivePath.equals(arg0.publicSourceDir))))) {
+            return archiveResources;
+        }
         return base.getResourcesForApplication(arg0);
     }
 
     @Override
     public android.content.res.Resources getResourcesForApplication(java.lang.String arg0) throws android.content.pm.PackageManager.NameNotFoundException {
+        if (archiveResources != null && isArchivePackage(arg0)) {
+            return archiveResources;
+        }
         return base.getResourcesForApplication(arg0);
     }
 

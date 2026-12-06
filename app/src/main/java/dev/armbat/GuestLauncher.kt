@@ -185,6 +185,7 @@ class GuestLauncher(private val host: Activity) {
                 baseContext.packageManager,
                 guestArchive,
                 guestApkPath,
+                guestResources,
                 guestLibraryDir,
                 baseContext.packageName,
             )

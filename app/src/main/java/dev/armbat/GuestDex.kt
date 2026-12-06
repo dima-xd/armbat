@@ -78,7 +78,7 @@ import java.util.zip.ZipFile
 object GuestDex {
 
     /** Bump when the rewrite rules or the cache layout change. */
-    private const val CACHE_VERSION = 16
+    private const val CACHE_VERSION = 17
 
     private const val CACHE_MARKER = ".ok"
     private const val DEX_CLASS_LOADER_CLASS = "Ldalvik/system/DexClassLoader;"
@@ -107,6 +107,10 @@ object GuestDex {
 
     private const val SYSTEM_CLASS = "Ljava/lang/System;"
     private const val GUEST_NATIVES = "Ldev/armbat/GuestNatives;"
+
+    private const val SIGNATURE_CLASS = "Ljava/security/Signature;"
+    private const val GUEST_CRYPTO = "Ldev/armbat/GuestCrypto;"
+    private val SIGNATURE_FACTORY = listOf("Ljava/lang/String;", "Ljava/lang/String;")
 
     private const val CONNECTIVITY_MANAGER_CLASS = "Landroid/net/ConnectivityManager;"
     private const val GUEST_CONNECTIVITY = "Ldev/armbat/GuestConnectivity;"
@@ -675,6 +679,9 @@ object GuestDex {
      *   absolute path. This process's linker would be handed an ARMv7 image it
      *   cannot map, so [GuestNatives] sends the file to the guest's own linker
      *   and answers for it.
+     * Signature: an archive built against an older platform asks for an
+     *   algorithm by provider name; the provider may have dropped it since.
+     *   [GuestCrypto] falls back to whichever provider still implements it.
      *
      * The replacement keeps the same name and prototype, so the call site
      * needs no other change.
@@ -689,6 +696,11 @@ object GuestDex {
                 GUEST_ENVIRONMENT.takeIf { reference.name in ENVIRONMENT_METHODS }
             SYSTEM_CLASS ->
                 GUEST_NATIVES.takeIf { reference.name == "load" && isSingleString(reference) }
+            SIGNATURE_CLASS ->
+                GUEST_CRYPTO.takeIf {
+                    reference.name == "getInstance" &&
+                        reference.parameterTypes == SIGNATURE_FACTORY
+                }
             else -> null
         } ?: return null
         val target = ImmutableMethodReference(
