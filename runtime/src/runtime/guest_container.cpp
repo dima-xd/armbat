@@ -1510,6 +1510,8 @@ struct GuestContainer::Impl {
     // The AInputQueue the archive was handed; the container's own object, only
     // ever passed back to it.
     std::uint32_t native_input_queue = 0;
+    // Whether the queue already rode along with a window (see SetNativeWindow).
+    bool native_input_queue_with_window = false;
     // Handles the guest's own linker returned for the archive's libraries. The
     // HLE loader is empty on this path, so anything that has to look a symbol up
     // afterwards - ANativeActivity_onCreate above all - asks the guest.
@@ -1706,7 +1708,18 @@ std::string GuestContainer::SetNativeWindow(void* window) {
     // engine whose window handling only stores the window that the window is
     // ready -- an engine that creates its game from the *next* command stays
     // parked in the poll it entered after handling the window without it.
-    report += SetNativeInputQueue();
+    //
+    // Only the first window brings it, though. The stand-in's SurfaceView is
+    // detached and attached again whenever another activity takes the host's
+    // content, and the surface it creates on its return is a new window for
+    // the same activity: a device hands such an activity a new surface but
+    // keeps its input channel, and never repeats onInputQueueCreated for it.
+    // Repeated, the glue detaches the queue it holds -- which ends that queue
+    // -- and attaches a new one on whichever looper the callback runs on.
+    if (!impl_->native_input_queue_with_window) {
+        impl_->native_input_queue_with_window = true;
+        report += SetNativeInputQueue();
+    }
     return report;
 }
 
@@ -1854,6 +1867,7 @@ std::string GuestContainer::StartNativeActivity(const std::string& data_path) {
     // still starting the engine -- the wait would never return. The pointer is
     // prepared here and handed over in SetNativeWindow.
     impl_->native_input_queue = impl_->hle->AllocateData(8);
+    impl_->native_input_queue_with_window = false;
 
     char line[192];
     std::snprintf(line, sizeof(line), "native activity: on_create 0x%08x returned 0x%08x (%s)\n",
