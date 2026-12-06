@@ -504,10 +504,10 @@ std::size_t ValueCountQuery(unsigned pname) {
         case 0x86a3:  // GL_COMPRESSED_TEXTURE_FORMATS
             count_name = 0x86a2;  // GL_NUM_COMPRESSED_TEXTURE_FORMATS
             break;
-        case 0x8df7:  // GL_PROGRAM_BINARY_FORMATS
+        case 0x87ff:  // GL_PROGRAM_BINARY_FORMATS
             count_name = 0x87fe;  // GL_NUM_PROGRAM_BINARY_FORMATS
             break;
-        case 0x8df6:  // GL_SHADER_BINARY_FORMATS
+        case 0x8df8:  // GL_SHADER_BINARY_FORMATS
             count_name = 0x8df9;  // GL_NUM_SHADER_BINARY_FORMATS
             break;
         default:
@@ -587,10 +587,11 @@ struct GlesState {
     };
     // Keyed by buffer object.
     std::unordered_map<unsigned int, Mapping> mappings;
-    // Every binding the guest establishes, by target. The four named fields above
+    // Every binding the driver reports, by target. The four named fields above
     // are the hot paths; a target the container has no field for still has to be
     // known, because a mapped range is looked up by the buffer bound to its
-    // target when the guest unmaps it.
+    // target when the guest unmaps it. Both are written only through
+    // SetTrackedBinding, so they cannot disagree.
     std::unordered_map<unsigned int, unsigned int> bindings;
     // Client-side vertex arrays: the driver dereferences these only at the draw
     // that reads them, so the range has to be checked there, not at the call
@@ -914,12 +915,54 @@ std::uint32_t TrackedBinding(const GlesState& state, unsigned int target) {
             return state.array_buffer;
         case 0x8893:  // GL_ELEMENT_ARRAY_BUFFER
             return state.element_buffer;
-        case 0x88ef:  // GL_PIXEL_UNPACK_BUFFER
+        case 0x88ec:  // GL_PIXEL_UNPACK_BUFFER
             return state.unpack_buffer;
         case 0x88eb:  // GL_PIXEL_PACK_BUFFER
             return state.pack_buffer;
         default:
             return 0;
+    }
+}
+
+// Records what the driver has bound to target. The caller holds the state mutex.
+void SetTrackedBinding(GlesState& state, unsigned int target, std::uint32_t buffer) {
+    state.bindings[target] = buffer;
+    switch (target) {
+        case 0x8892:  // GL_ARRAY_BUFFER
+            state.array_buffer = buffer;
+            break;
+        case 0x8893:  // GL_ELEMENT_ARRAY_BUFFER
+            state.element_buffer = buffer;
+            break;
+        case 0x88ec:  // GL_PIXEL_UNPACK_BUFFER
+            state.unpack_buffer = buffer;
+            break;
+        case 0x88eb:  // GL_PIXEL_PACK_BUFFER
+            state.pack_buffer = buffer;
+            break;
+        default:
+            break;
+    }
+}
+
+// The query that reads back a glBindBuffer target, for every buffer target of
+// ES 3.2 (table 6.1). 0 for anything else, which the driver refuses.
+unsigned int BufferBindingQuery(unsigned int target) {
+    switch (target) {
+        case 0x8892: return 0x8894;  // GL_ARRAY_BUFFER
+        case 0x8893: return 0x8895;  // GL_ELEMENT_ARRAY_BUFFER
+        case 0x88eb: return 0x88ed;  // GL_PIXEL_PACK_BUFFER
+        case 0x88ec: return 0x88ef;  // GL_PIXEL_UNPACK_BUFFER
+        case 0x8f36: return 0x8f36;  // GL_COPY_READ_BUFFER, same value as its binding
+        case 0x8f37: return 0x8f37;  // GL_COPY_WRITE_BUFFER, same value as its binding
+        case 0x8c8e: return 0x8c8f;  // GL_TRANSFORM_FEEDBACK_BUFFER
+        case 0x8a11: return 0x8a28;  // GL_UNIFORM_BUFFER
+        case 0x92c0: return 0x92c1;  // GL_ATOMIC_COUNTER_BUFFER
+        case 0x90ee: return 0x90ef;  // GL_DISPATCH_INDIRECT_BUFFER
+        case 0x8f3f: return 0x8f43;  // GL_DRAW_INDIRECT_BUFFER
+        case 0x90d2: return 0x90d3;  // GL_SHADER_STORAGE_BUFFER
+        case 0x8c2a: return 0x8c2a;  // GL_TEXTURE_BUFFER, same value as its binding
+        default: return 0;
     }
 }
 
@@ -1953,7 +1996,7 @@ void RegisterGlesFunctions(HleRegistry& registry) {
         }
         function(count, static_cast<unsigned int*>(out.bytes));
     });
-    registry.Add("glDeleteBuffers", [state](HleCall& call) {
+    registry.Add("glDeleteBuffers", [&registry, state](HleCall& call) {
         static const auto function = Gl<void (*)(int, const unsigned int*)>("glDeleteBuffers");
         if (function == nullptr) {
             return;
@@ -1967,37 +2010,64 @@ void RegisterGlesFunctions(HleRegistry& registry) {
         if (!RequireArray("glDeleteBuffers", call.Arg(1), names, length, count)) {
             return;
         }
+        std::vector<std::uint32_t> released;
         if (names.bytes != nullptr) {
-            // Deleting a bound buffer unbinds it; the offset/pointer decision for
-            // later vertex calls depends on knowing that.
+            // Deleting a buffer resets every binding to it in this context (ES 2.0
+            // section 2.9), and a range still mapped from it has nowhere to go.
+            // Stale tracking would turn a guest address into a buffer offset or an
+            // offset into a host pointer, and a buffer that reuses the name would
+            // inherit the old mapping and index bounds.
             const auto* values = reinterpret_cast<const unsigned int*>(names.bytes);
             const std::lock_guard lock(state->mutex);
             for (int i = 0; i < count; ++i) {
-                if (values[i] == state->array_buffer) state->array_buffer = 0;
-                if (values[i] == state->element_buffer) state->element_buffer = 0;
+                const unsigned int name = values[i];
+                if (name == 0) {
+                    continue;  // the driver ignores it, and it is what unbound means
+                }
+                // Only existing keys are assigned, so the iteration stays valid.
+                for (const auto& [target, bound] : state->bindings) {
+                    if (bound == name) {
+                        SetTrackedBinding(*state, target, 0);
+                    }
+                }
+                if (const auto found = state->mappings.find(name); found != state->mappings.end()) {
+                    released.push_back(found->second.cell);
+                    state->mappings.erase(found);
+                }
+                state->index_max.erase(name);
             }
         }
         function(count, static_cast<const unsigned int*>(names.bytes));
+        for (const std::uint32_t cell : released) {
+            if (cell != 0) {
+                registry.ReleaseData(cell);
+            }
+        }
     });
     registry.Add("glBindBuffer", [state](HleCall& call) {
         static const auto function =
             Gl<void (*)(unsigned int, unsigned int)>("glBindBuffer");
-        const unsigned int target = call.Arg(0);
-        const unsigned int buffer = call.Arg(1);
-        {
-            const std::lock_guard lock(state->mutex);
-            state->bindings[target] = buffer;
-            if (target == 0x8892) {  // GL_ARRAY_BUFFER
-                state->array_buffer = buffer;
-            } else if (target == 0x8893) {  // GL_ELEMENT_ARRAY_BUFFER
-                state->element_buffer = buffer;
-            } else if (target == 0x88ef) {  // GL_PIXEL_UNPACK_BUFFER
-                state->unpack_buffer = buffer;
-            } else if (target == 0x88eb) {  // GL_PIXEL_PACK_BUFFER
-                state->pack_buffer = buffer;
-            }
+        static const auto get_integer = Gl<void (*)(unsigned int, int*)>("glGetIntegerv");
+        if (function == nullptr) {
+            return;
         }
-        if (function != nullptr) function(target, buffer);
+        const unsigned int target = call.Arg(0);
+        function(target, call.Arg(1));
+        // The tracking holds what the driver bound, not what was asked: a refused
+        // bind keeps the old binding, and a stale one would turn a guest address
+        // into a buffer offset or an offset into a host pointer. The read-back
+        // stays -1 when the context lacks the target or there is no context; a
+        // name of 2^31 or more reads back negative, so only -1 means unwritten.
+        const unsigned int query = BufferBindingQuery(target);
+        int bound = -1;
+        if (query != 0 && get_integer != nullptr) {
+            get_integer(query, &bound);
+        }
+        if (bound == -1) {
+            return;
+        }
+        const std::lock_guard lock(state->mutex);
+        SetTrackedBinding(*state, target, static_cast<std::uint32_t>(bound));
     });
     // The offset and size are GLintptr and GLsizeiptr: 32-bit and signed on the
     // guest, widened with their sign so the driver checks exactly what was passed.
@@ -2429,7 +2499,7 @@ void RegisterGlesFunctions(HleRegistry& registry) {
             return;
         }
         int type = 0;
-        get_shaderiv(call.Arg(0), 0x8b7f /* GL_SHADER_TYPE */, &type);
+        get_shaderiv(call.Arg(0), 0x8b4f /* GL_SHADER_TYPE */, &type);
         char text[1024] = {};
         int written = 0;
         static const auto info_log =
