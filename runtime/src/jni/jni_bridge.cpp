@@ -4385,6 +4385,53 @@ struct JniBridge::Impl {
         return translated;
     }
 
+    // The constructor to run when the guest constructs a platform DexClassLoader
+    // through JNI: GuestDexClassLoader's, whose staging Android 14 and later
+    // require (see GuestClass). GuestClass only covers FindClass; Unity's
+    // AndroidJavaObject finds its classes with Class.forName, which answers the
+    // platform class. Both classes are resolved once: neither ever unloads.
+    bool GuestDexLoaderConstructor(jclass type, const MethodRef& ref, jclass* guest_type,
+                                   jmethodID* guest_constructor) {
+        static constexpr char kSignature[] =
+            "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/ClassLoader;)V";
+        struct Loaders {
+            jclass platform = nullptr;
+            jclass guest = nullptr;
+            jmethodID constructor = nullptr;
+        };
+        if (ref.signature != kSignature) {
+            return false;
+        }
+        JNIEnv* env = HostEnv();
+        static const Loaders loaders = [this, env] {
+            Loaders found;
+            jclass platform = env->FindClass("dalvik/system/DexClassLoader");
+            if (platform == nullptr) {
+                env->ExceptionClear();
+            }
+            jclass guest = GuestClass("dev/armbat/GuestDexClassLoader");
+            if (platform != nullptr && guest != nullptr) {
+                found.constructor = env->GetMethodID(guest, "<init>", kSignature);
+                if (found.constructor == nullptr) {
+                    env->ExceptionClear();
+                }
+            }
+            if (found.constructor != nullptr) {
+                found.platform = static_cast<jclass>(env->NewGlobalRef(platform));
+                found.guest = static_cast<jclass>(env->NewGlobalRef(guest));
+            }
+            if (platform != nullptr) env->DeleteLocalRef(platform);
+            if (guest != nullptr) env->DeleteLocalRef(guest);
+            return found;
+        }();
+        if (loaders.guest == nullptr || env->IsSameObject(type, loaders.platform) != JNI_TRUE) {
+            return false;
+        }
+        *guest_type = loaders.guest;
+        *guest_constructor = loaders.constructor;
+        return true;
+    }
+
     void NewObjectThrough(HleCall& call, int form) {
         JNIEnv* env = HostEnv();
         const jclass type = static_cast<jclass>(Resolve(call.Arg(1)));
@@ -4420,8 +4467,11 @@ struct JniBridge::Impl {
         if (translated != nullptr) {
             values[0].l = translated;
         }
+        jclass created_type = type;
+        jmethodID constructor = ref.method;
+        GuestDexLoaderConstructor(type, ref, &created_type, &constructor);
         const jobject created =
-            env->NewObjectA(type, ref.method, values.empty() ? nullptr : values.data());
+            env->NewObjectA(created_type, constructor, values.empty() ? nullptr : values.data());
         if (translated != nullptr) {
             env->DeleteLocalRef(translated);
         }
