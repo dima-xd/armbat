@@ -2541,9 +2541,18 @@ class GuestLauncher(private val host: Activity) {
      * is enough for an old application and keeps the host's own lifecycle intact.
      */
     private fun lifecycle(activity: Activity, name: String, argument: Any? = null) {
-        // The platform's performPause/performStop/performDestroy move the
-        // activity's fragments down before the callback runs.
+        // The platform's perform* methods prepare the activity's fragments
+        // before the callback runs: performRestart and performStart clear the
+        // saved-state flag so transactions may commit again, performStart and
+        // performResume run what was committed meanwhile, and
+        // performPause/performStop/performDestroy move them down.
         when (name) {
+            "onRestart" -> fragments(activity) { it.noteStateNotSaved() }
+            "onStart" -> fragments(activity) {
+                it.noteStateNotSaved()
+                it.execPendingActions()
+            }
+            "onResume" -> fragments(activity) { it.execPendingActions() }
             "onPause" -> fragments(activity) { it.dispatchPause() }
             "onStop" -> fragments(activity) { it.dispatchStop() }
             "onDestroy" -> fragments(activity) { it.dispatchDestroy() }
