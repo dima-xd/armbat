@@ -1,5 +1,6 @@
 #include <android/asset_manager.h>
 #include <android/asset_manager_jni.h>
+#include <android/configuration.h>
 #include <android/log.h>
 
 #include "armbat/log.h"
@@ -13,6 +14,7 @@
 #include <bit>
 #include <cerrno>
 #include <cstdint>
+#include <cstdlib>
 #include <cstring>
 #include <memory>
 #include <mutex>
@@ -29,6 +31,7 @@
 #include "armbat/guest_kernel.h"
 #include "armbat/guest_memory.h"
 #include "armbat/guest_modules.h"
+#include "armbat/guest_properties.h"
 #include "armbat/handles.h"
 #include "armbat/hle.h"
 #include "armbat/image_enhance.h"
@@ -838,6 +841,34 @@ std::size_t FindBitmapLock(JNIEnv* env, jobject bitmap) {
     return g_bitmap_locks.size();
 }
 
+// The guest's AConfiguration handles, each backed by a host AConfiguration.
+// Every entry point holds the lock across its host call, so a delete on another
+// thread cannot free a configuration in use.
+ARMBAT_LOCKABLE(std::mutex, g_configuration_mutex);
+std::unordered_map<std::uint32_t, AConfiguration*> g_configurations;
+
+// Caller holds g_configuration_mutex. Null for a handle the table does not hold.
+AConfiguration* ConfigurationOf(std::uint32_t cell) {
+    const auto found = g_configurations.find(cell);
+    return found != g_configurations.end() ? found->second : nullptr;
+}
+
+// The bits AConfiguration_diff reports on API 24, ACONFIGURATION_MCC through
+// ACONFIGURATION_SCREEN_ROUND. This host adds colour mode and grammatical
+// gender, which a guest of that level cannot name.
+constexpr std::int32_t kGuestDiffBits = 0xffff;
+
+// The API level the guest is told it runs on. A configuration the host fills
+// names this phone's level instead, contradicting ro.build.version.sdk.
+std::int32_t GuestSdkVersion() {
+    static const std::int32_t sdk = [] {
+        std::string value;
+        ResolveGuestProperty("ro.build.version.sdk", &value);
+        return static_cast<std::int32_t>(std::strtol(value.c_str(), nullptr, 10));
+    }();
+    return sdk;
+}
+
 }  // namespace
 
 void SetGuestHeap(GuestHeap* heap) { g_heap = heap; }
@@ -1299,11 +1330,147 @@ void RegisterAndroidFunctions(HleRegistry& registry) {
     });
 
     // ---- AConfiguration ---------------------------------------------------
+    // Each guest configuration is a host one, so the platform stores, compares
+    // and fills every field. The archive's AssetManager is configured for the
+    // guest's screen (ApkResources.kt): native code reads what its Java reads.
     registry.Add("AConfiguration_new", [&registry](HleCall& call) {
-        call.Return(registry.AllocateData(8));
+        AConfiguration* const config = AConfiguration_new();
+        const std::uint32_t cell = config != nullptr ? registry.AllocateData(8) : 0;
+        if (cell == 0) {
+            if (config != nullptr) {
+                AConfiguration_delete(config);
+            }
+            call.Return(0);
+            return;
+        }
+        const std::lock_guard lock(g_configuration_mutex);
+        g_configurations[cell] = config;
+        call.Return(cell);
     });
-    registry.Add("AConfiguration_delete", [](HleCall&) {});
-    registry.Add("AConfiguration_fromAssetManager", [](HleCall& call) { call.Return(0); });
+    registry.Add("AConfiguration_delete", [&registry](HleCall& call) {
+        AConfiguration* config = nullptr;
+        {
+            const std::lock_guard lock(g_configuration_mutex);
+            const auto found = g_configurations.find(call.Arg(0));
+            if (found == g_configurations.end()) {
+                return;
+            }
+            config = found->second;
+            g_configurations.erase(found);
+        }
+        AConfiguration_delete(config);
+        registry.ReleaseData(call.Arg(0));
+    });
+    registry.Add("AConfiguration_fromAssetManager", [](HleCall& call) {
+        AAssetManager* manager = nullptr;
+        {
+            const std::lock_guard table(g_asset_mutex);
+            manager = ManagerOf(call.Arg(1));
+        }
+        const std::lock_guard lock(g_configuration_mutex);
+        AConfiguration* const config = ConfigurationOf(call.Arg(0));
+        if (config == nullptr || manager == nullptr) {
+            return;
+        }
+        AConfiguration_fromAssetManager(config, manager);
+        AConfiguration_setSdkVersion(config, GuestSdkVersion());
+    });
+    registry.Add("AConfiguration_copy", [](HleCall& call) {
+        const std::lock_guard lock(g_configuration_mutex);
+        AConfiguration* const dest = ConfigurationOf(call.Arg(0));
+        AConfiguration* const src = ConfigurationOf(call.Arg(1));
+        if (dest != nullptr && src != nullptr) {
+            AConfiguration_copy(dest, src);
+        }
+    });
+    registry.Add("AConfiguration_diff", [](HleCall& call) {
+        const std::lock_guard lock(g_configuration_mutex);
+        AConfiguration* const first = ConfigurationOf(call.Arg(0));
+        AConfiguration* const second = ConfigurationOf(call.Arg(1));
+        call.Return(first != nullptr && second != nullptr
+                        ? static_cast<std::uint32_t>(AConfiguration_diff(first, second) &
+                                                     kGuestDiffBits)
+                        : 0);
+    });
+    registry.Add("AConfiguration_match", [](HleCall& call) {
+        const std::lock_guard lock(g_configuration_mutex);
+        AConfiguration* const base = ConfigurationOf(call.Arg(0));
+        AConfiguration* const requested = ConfigurationOf(call.Arg(1));
+        call.Return(base != nullptr && requested != nullptr
+                        ? static_cast<std::uint32_t>(AConfiguration_match(base, requested))
+                        : 0);
+    });
+    registry.Add("AConfiguration_isBetterThan", [](HleCall& call) {
+        const std::lock_guard lock(g_configuration_mutex);
+        AConfiguration* const base = ConfigurationOf(call.Arg(0));
+        AConfiguration* const test = ConfigurationOf(call.Arg(1));
+        // A null request is legal: the platform then ranks by specificity alone.
+        AConfiguration* const requested = ConfigurationOf(call.Arg(2));
+        const bool known = base != nullptr && test != nullptr &&
+                           (requested != nullptr || call.Arg(2) == 0);
+        call.Return(known ? static_cast<std::uint32_t>(
+                                AConfiguration_isBetterThan(base, test, requested))
+                          : 0);
+    });
+    // Every other field is an int the platform keeps per configuration. A handle
+    // the table does not hold reads as a fresh configuration does: zero.
+    struct ConfigurationField {
+        const char* get;
+        const char* set;
+        std::int32_t (*read)(AConfiguration*);
+        void (*write)(AConfiguration*, std::int32_t);
+    };
+    static constexpr ConfigurationField kFields[] = {
+        {"AConfiguration_getMcc", "AConfiguration_setMcc", AConfiguration_getMcc,
+         AConfiguration_setMcc},
+        {"AConfiguration_getMnc", "AConfiguration_setMnc", AConfiguration_getMnc,
+         AConfiguration_setMnc},
+        {"AConfiguration_getOrientation", "AConfiguration_setOrientation",
+         AConfiguration_getOrientation, AConfiguration_setOrientation},
+        {"AConfiguration_getTouchscreen", "AConfiguration_setTouchscreen",
+         AConfiguration_getTouchscreen, AConfiguration_setTouchscreen},
+        {"AConfiguration_getDensity", "AConfiguration_setDensity", AConfiguration_getDensity,
+         AConfiguration_setDensity},
+        {"AConfiguration_getKeyboard", "AConfiguration_setKeyboard", AConfiguration_getKeyboard,
+         AConfiguration_setKeyboard},
+        {"AConfiguration_getNavigation", "AConfiguration_setNavigation",
+         AConfiguration_getNavigation, AConfiguration_setNavigation},
+        {"AConfiguration_getKeysHidden", "AConfiguration_setKeysHidden",
+         AConfiguration_getKeysHidden, AConfiguration_setKeysHidden},
+        {"AConfiguration_getNavHidden", "AConfiguration_setNavHidden",
+         AConfiguration_getNavHidden, AConfiguration_setNavHidden},
+        {"AConfiguration_getSdkVersion", "AConfiguration_setSdkVersion",
+         AConfiguration_getSdkVersion, AConfiguration_setSdkVersion},
+        {"AConfiguration_getScreenSize", "AConfiguration_setScreenSize",
+         AConfiguration_getScreenSize, AConfiguration_setScreenSize},
+        {"AConfiguration_getScreenLong", "AConfiguration_setScreenLong",
+         AConfiguration_getScreenLong, AConfiguration_setScreenLong},
+        {"AConfiguration_getUiModeType", "AConfiguration_setUiModeType",
+         AConfiguration_getUiModeType, AConfiguration_setUiModeType},
+        {"AConfiguration_getUiModeNight", "AConfiguration_setUiModeNight",
+         AConfiguration_getUiModeNight, AConfiguration_setUiModeNight},
+        {"AConfiguration_getScreenWidthDp", "AConfiguration_setScreenWidthDp",
+         AConfiguration_getScreenWidthDp, AConfiguration_setScreenWidthDp},
+        {"AConfiguration_getScreenHeightDp", "AConfiguration_setScreenHeightDp",
+         AConfiguration_getScreenHeightDp, AConfiguration_setScreenHeightDp},
+        {"AConfiguration_getSmallestScreenWidthDp", "AConfiguration_setSmallestScreenWidthDp",
+         AConfiguration_getSmallestScreenWidthDp, AConfiguration_setSmallestScreenWidthDp},
+        {"AConfiguration_getLayoutDirection", "AConfiguration_setLayoutDirection",
+         AConfiguration_getLayoutDirection, AConfiguration_setLayoutDirection},
+    };
+    for (const ConfigurationField& field : kFields) {
+        registry.Add(field.get, [read = field.read](HleCall& call) {
+            const std::lock_guard lock(g_configuration_mutex);
+            AConfiguration* const config = ConfigurationOf(call.Arg(0));
+            call.Return(config != nullptr ? static_cast<std::uint32_t>(read(config)) : 0);
+        });
+        registry.Add(field.set, [write = field.write](HleCall& call) {
+            const std::lock_guard lock(g_configuration_mutex);
+            if (AConfiguration* const config = ConfigurationOf(call.Arg(0))) {
+                write(config, static_cast<std::int32_t>(call.Arg(1)));
+            }
+        });
+    }
     for (const char* name : {"AConfiguration_getLanguage", "AConfiguration_getCountry"}) {
         const bool language = std::strcmp(name, "AConfiguration_getLanguage") == 0;
         registry.Add(name, [language](HleCall& call) {
