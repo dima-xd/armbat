@@ -220,7 +220,7 @@ object Updates {
         }
         val uri = FileProvider.getUriForFile(
             context,
-            "${BuildConfig.APPLICATION_ID}.files",
+            "${BuildConfig.APPLICATION_ID}.internal.fileprovider",
             file,
         )
         val intent = Intent(Intent.ACTION_VIEW).apply {

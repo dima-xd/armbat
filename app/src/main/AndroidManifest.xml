@@ -103,7 +103,7 @@
         -->
         <provider
             android:name="androidx.core.content.FileProvider"
-            android:authorities="${applicationId}.files"
+            android:authorities="${applicationId}.internal.fileprovider"
             android:exported="false"
             android:grantUriPermissions="true">
             <meta-data
