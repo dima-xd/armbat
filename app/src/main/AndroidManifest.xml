@@ -21,6 +21,17 @@
     <uses-permission android:name="android.permission.BLUETOOTH" />
     <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
     <!--
+        A title that drives a Bluetooth accessory scans for it right after the
+        enable prompt. Since Android 12 the scan and the advertise call are
+        runtime permissions of their own; the guest's archive declares them but
+        the container declares what it can carry, and a name missing here is
+        never asked for. The scan then throws SecurityException on the guest's
+        scanner thread, and an uncaught exception there takes the whole process
+        down.
+    -->
+    <uses-permission android:name="android.permission.BLUETOOTH_SCAN" />
+    <uses-permission android:name="android.permission.BLUETOOTH_ADVERTISE" />
+    <!--
         Location is what the map and advertising SDKs of that era ask for first;
         without it getLastKnownLocation raises SecurityException inside a
         half-built SDK constructor, the SDK swallows it, and the object it left
