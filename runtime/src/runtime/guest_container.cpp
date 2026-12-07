@@ -1510,6 +1510,8 @@ struct GuestContainer::Impl {
     // The AInputQueue the archive was handed; the container's own object, only
     // ever passed back to it.
     std::uint32_t native_input_queue = 0;
+    // Whether the queue already rode along with a window (see SetNativeWindow).
+    bool native_input_queue_with_window = false;
     // Handles the guest's own linker returned for the archive's libraries. The
     // HLE loader is empty on this path, so anything that has to look a symbol up
     // afterwards - ANativeActivity_onCreate above all - asks the guest.
@@ -1706,7 +1708,18 @@ std::string GuestContainer::SetNativeWindow(void* window) {
     // engine whose window handling only stores the window that the window is
     // ready -- an engine that creates its game from the *next* command stays
     // parked in the poll it entered after handling the window without it.
-    report += SetNativeInputQueue();
+    //
+    // Only the first window brings it, though. The stand-in's SurfaceView is
+    // detached and attached again whenever another activity takes the host's
+    // content, and the surface it creates on its return is a new window for
+    // the same activity: a device hands such an activity a new surface but
+    // keeps its input channel, and never repeats onInputQueueCreated for it.
+    // Repeated, the glue detaches the queue it holds -- which ends that queue
+    // -- and attaches a new one on whichever looper the callback runs on.
+    if (!impl_->native_input_queue_with_window) {
+        impl_->native_input_queue_with_window = true;
+        report += SetNativeInputQueue();
+    }
     return report;
 }
 
@@ -1802,6 +1815,33 @@ std::string GuestContainer::StartNativeActivity(const std::string& data_path) {
     const std::string obb = !impl_->obb_root.empty() ? impl_->obb_root : root + "/obb";
     const std::uint32_t obb_path = write_string(obb);
 
+    // android.app.NativeActivity hands native code the AssetManager of its own
+    // context, and the archive's activity answers getAssets with the archive's.
+    std::uint32_t assets = 0;
+    JNIEnv* const env = impl_->jni->HostEnvironment();
+    jobject const context = impl_->jni->ResolveGuestObject(impl_->activity_object);
+    if (env != nullptr && context != nullptr) {
+        jclass const type = env->GetObjectClass(context);
+        const jmethodID get_assets =
+            env->GetMethodID(type, "getAssets", "()Landroid/content/res/AssetManager;");
+        jobject const java_assets =
+            get_assets != nullptr ? env->CallObjectMethod(context, get_assets) : nullptr;
+        if (env->ExceptionCheck()) {
+            env->ExceptionDescribe();
+            env->ExceptionClear();
+        }
+        if (java_assets != nullptr) {
+            assets = AdoptAssetManager(impl_->jni->KeepObject(env, java_assets));
+            env->DeleteLocalRef(java_assets);
+        }
+        env->DeleteLocalRef(type);
+    }
+    // The platform never starts a native activity without one. The guest still
+    // starts, but every asset it opens through the activity will fail.
+    if (assets == 0) {
+        ARMBAT_LOG_ERROR("Armbat", "native activity: no asset manager from getAssets");
+    }
+
     write_word(activity + 0, callbacks);
     write_word(activity + 4, impl_->jni->GuestVm());
     write_word(activity + 8, impl_->jni->GuestEnv());
@@ -1810,14 +1850,14 @@ std::string GuestContainer::StartNativeActivity(const std::string& data_path) {
     write_word(activity + 20, external_path);
     write_word(activity + 24, 24);  // sdkVersion
     write_word(activity + 28, 0);   // instance
-    write_word(activity + 32, 1);   // asset manager: the HLE ignores the handle
+    write_word(activity + 32, assets);
     write_word(activity + 36, obb_path);
 
     ARMBAT_LOG_INFO("Armbat",
                         "native activity struct: callbacks=0x%08x vm=0x%08x env=0x%08x clazz=0x%08x "
                         "sdk=%d instance=0x%08x assets=0x%08x",
                         callbacks, impl_->jni->GuestVm(), impl_->jni->GuestEnv(),
-                        impl_->activity_object, 24, 0, 1);
+                        impl_->activity_object, 24, 0, assets);
 
     impl_->native_activity = activity;
     impl_->native_callbacks = callbacks;
@@ -1854,6 +1894,7 @@ std::string GuestContainer::StartNativeActivity(const std::string& data_path) {
     // still starting the engine -- the wait would never return. The pointer is
     // prepared here and handed over in SetNativeWindow.
     impl_->native_input_queue = impl_->hle->AllocateData(8);
+    impl_->native_input_queue_with_window = false;
 
     char line[192];
     std::snprintf(line, sizeof(line), "native activity: on_create 0x%08x returned 0x%08x (%s)\n",
