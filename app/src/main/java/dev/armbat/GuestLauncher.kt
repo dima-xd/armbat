@@ -828,6 +828,7 @@ class GuestLauncher(private val host: Activity) {
 
         private var forwarding = false
         private var touchReported = false
+        private val native = isNativeActivity(guest)
 
         override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
             // This frame is the guest's window: the one place an event enters
@@ -864,7 +865,9 @@ class GuestLauncher(private val host: Activity) {
                 // only with the event it dispatches back itself. An activity
                 // that took no queue is an ordinary Java window: the event goes
                 // to it and it hands the event to its views.
-                if (GuestNatives.touch(scaled)) {
+                // Only a native activity's window reads the native queue; a Java
+                // activity on top of it gets its own touches, as on a device.
+                if (native && GuestNatives.touch(scaled)) {
                     true
                 } else {
                     val java = withGuestRawCoordinates(scaled)
@@ -943,6 +946,15 @@ class GuestLauncher(private val host: Activity) {
     ) {
         var started = false
         var resumed = false
+
+        /**
+         * The archive was handed this activity's input queue (see settle).
+         *
+         * On a device the queue belongs to the window and lives as long as it
+         * does: an activity that comes back to the front after another one
+         * covered it still has its queue and is not told about it again.
+         */
+        var inputQueueDelivered = false
 
         /** The window focus the activity and its views were last told about. */
         var windowFocused = false
@@ -1999,7 +2011,17 @@ class GuestLauncher(private val host: Activity) {
         // names to it (see windowCreated); this call is for an archive that
         // installs its own surface and never names one, so the queue has to
         // reach that archive without a window of ours.
-        GuestNatives.inputQueue()
+        //
+        // Only a NativeActivity has a native input queue. A plain Java activity
+        // the archive opens over it -- Toca Boca's intro video player is one --
+        // never reaches onInputQueueCreated on a device; delivering it there
+        // made Unity's input thread detach its queue, and the re-delivery when
+        // the native activity came back left the queue on a looper the game
+        // thread no longer polls, so no touch ever reached the game again.
+        if (!hosted.inputQueueDelivered && isNativeActivity(hosted.activity)) {
+            hosted.inputQueueDelivered = true
+            GuestNatives.inputQueue()
+        }
         androidx.core.view.WindowCompat.setDecorFitsSystemWindows(host.window, false)
         val bars = androidx.core.view.WindowCompat.getInsetsController(host.window, frame)
         bars.hide(androidx.core.view.WindowInsetsCompat.Type.systemBars())
@@ -2345,7 +2367,7 @@ class GuestLauncher(private val host: Activity) {
         val time = android.os.SystemClock.uptimeMillis()
         val down = backKey(time, KeyEvent.ACTION_DOWN)
         val up = backKey(time, KeyEvent.ACTION_UP)
-        if (GuestNatives.key(down)) {
+        if (isNativeActivity(hosted.activity) && GuestNatives.key(down)) {
             GuestNatives.key(up)
             ArmbatLog.i(TAG, "back: ${hosted.info.name} queued")
             return true
@@ -3237,6 +3259,22 @@ class GuestLauncher(private val host: Activity) {
         private var worldOwner: GuestLauncher? = null
         const val NATIVE_ACTIVITY = "android.app.NativeActivity"
         const val TELEPHONY_MANAGER = "android.telephony.TelephonyManager"
+
+        /**
+         * Whether the archive's activity derives from NativeActivity. The guest
+         * loader serves its own copy of that class (see GuestClassLoader), so
+         * the check goes by name rather than by `is`.
+         */
+        fun isNativeActivity(activity: Activity): Boolean {
+            var type: Class<*>? = activity.javaClass
+            while (type != null) {
+                if (type.name == NATIVE_ACTIVITY) {
+                    return true
+                }
+                type = type.superclass
+            }
+            return false
+        }
         // The NVIDIA system class a native library finds by name; the container
         // carries a copy (see NvSecureInterfaceUtil), and an archive that ships
         // its own keeps that one.
