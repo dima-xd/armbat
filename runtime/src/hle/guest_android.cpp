@@ -867,6 +867,30 @@ void DetachGuestLooperSource(std::uint32_t fd) {
     }
 }
 
+std::uint32_t AdoptAssetManager(std::uint32_t object) {
+    if (object != 0) {
+        const std::lock_guard table(g_asset_mutex);
+        for (std::size_t i = 0; i < g_managers.size(); ++i) {
+            if (g_managers[i].guest_object == object) {
+                return static_cast<std::uint32_t>(i) + 1;
+            }
+        }
+    }
+    JniBridge* const bridge = CurrentJniBridge();
+    JNIEnv* const env = bridge != nullptr ? bridge->HostEnvironment() : nullptr;
+    jobject const java_manager = bridge != nullptr ? bridge->ResolveGuestObject(object) : nullptr;
+    AAssetManager* const manager = env != nullptr && java_manager != nullptr
+                                       ? AAssetManager_fromJava(env, java_manager)
+                                       : nullptr;
+    if (manager == nullptr) {
+        Log("asset: AAssetManager_fromJava failed");
+        return 0;
+    }
+    const std::lock_guard table(g_asset_mutex);
+    g_managers.push_back(ManagerEntry{object, manager});
+    return static_cast<std::uint32_t>(g_managers.size());
+}
+
 void RegisterAndroidFunctions(HleRegistry& registry) {
     // ---- AAssetManager ----------------------------------------------------
     //
@@ -874,33 +898,8 @@ void RegisterAndroidFunctions(HleRegistry& registry) {
     // object is the platform's: it was built with the archive's APK as an asset
     // path. Converting it through the platform is what makes the rest of this
     // section the framework's behaviour instead of a copy of it.
-    registry.Add("AAssetManager_fromJava", [](HleCall& call) {
-        const std::uint32_t object = call.Arg(1);
-        if (object != 0) {
-            const std::lock_guard table(g_asset_mutex);
-            for (std::size_t i = 0; i < g_managers.size(); ++i) {
-                if (g_managers[i].guest_object == object) {
-                    call.Return(static_cast<std::uint32_t>(i) + 1);
-                    return;
-                }
-            }
-        }
-        JniBridge* const bridge = CurrentJniBridge();
-        JNIEnv* const env = bridge != nullptr ? bridge->HostEnvironment() : nullptr;
-        jobject const java_manager =
-            bridge != nullptr ? bridge->ResolveGuestObject(object) : nullptr;
-        AAssetManager* const manager = env != nullptr && java_manager != nullptr
-                                           ? AAssetManager_fromJava(env, java_manager)
-                                           : nullptr;
-        if (manager == nullptr) {
-            Log("asset: AAssetManager_fromJava failed");
-            call.Return(0);
-            return;
-        }
-        const std::lock_guard table(g_asset_mutex);
-        g_managers.push_back(ManagerEntry{object, manager});
-        call.Return(static_cast<std::uint32_t>(g_managers.size()));
-    });
+    registry.Add("AAssetManager_fromJava",
+                 [](HleCall& call) { call.Return(AdoptAssetManager(call.Arg(1))); });
     registry.Add("AAssetManager_open", [](HleCall& call) {
         std::string name;
         if (!call.ReadCString(call.Arg(1), name, 4096)) {
