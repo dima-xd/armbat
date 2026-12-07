@@ -3,6 +3,7 @@
 #include "armbat/log.h"
 #include <dlfcn.h>
 
+#include <algorithm>
 #include <atomic>
 #include <array>
 #include <cstddef>
@@ -12,6 +13,7 @@
 #include <mutex>
 #include <set>
 #include <string>
+#include <string_view>
 #include <unordered_map>
 #include <vector>
 
@@ -502,10 +504,10 @@ std::size_t ValueCountQuery(unsigned pname) {
         case 0x86a3:  // GL_COMPRESSED_TEXTURE_FORMATS
             count_name = 0x86a2;  // GL_NUM_COMPRESSED_TEXTURE_FORMATS
             break;
-        case 0x8df7:  // GL_PROGRAM_BINARY_FORMATS
+        case 0x87ff:  // GL_PROGRAM_BINARY_FORMATS
             count_name = 0x87fe;  // GL_NUM_PROGRAM_BINARY_FORMATS
             break;
-        case 0x8df6:  // GL_SHADER_BINARY_FORMATS
+        case 0x8df8:  // GL_SHADER_BINARY_FORMATS
             count_name = 0x8df9;  // GL_NUM_SHADER_BINARY_FORMATS
             break;
         default:
@@ -585,10 +587,11 @@ struct GlesState {
     };
     // Keyed by buffer object.
     std::unordered_map<unsigned int, Mapping> mappings;
-    // Every binding the guest establishes, by target. The four named fields above
+    // Every binding the driver reports, by target. The four named fields above
     // are the hot paths; a target the container has no field for still has to be
     // known, because a mapped range is looked up by the buffer bound to its
-    // target when the guest unmaps it.
+    // target when the guest unmaps it. Both are written only through
+    // SetTrackedBinding, so they cannot disagree.
     std::unordered_map<unsigned int, unsigned int> bindings;
     // Client-side vertex arrays: the driver dereferences these only at the draw
     // that reads them, so the range has to be checked there, not at the call
@@ -912,12 +915,54 @@ std::uint32_t TrackedBinding(const GlesState& state, unsigned int target) {
             return state.array_buffer;
         case 0x8893:  // GL_ELEMENT_ARRAY_BUFFER
             return state.element_buffer;
-        case 0x88ef:  // GL_PIXEL_UNPACK_BUFFER
+        case 0x88ec:  // GL_PIXEL_UNPACK_BUFFER
             return state.unpack_buffer;
         case 0x88eb:  // GL_PIXEL_PACK_BUFFER
             return state.pack_buffer;
         default:
             return 0;
+    }
+}
+
+// Records what the driver has bound to target. The caller holds the state mutex.
+void SetTrackedBinding(GlesState& state, unsigned int target, std::uint32_t buffer) {
+    state.bindings[target] = buffer;
+    switch (target) {
+        case 0x8892:  // GL_ARRAY_BUFFER
+            state.array_buffer = buffer;
+            break;
+        case 0x8893:  // GL_ELEMENT_ARRAY_BUFFER
+            state.element_buffer = buffer;
+            break;
+        case 0x88ec:  // GL_PIXEL_UNPACK_BUFFER
+            state.unpack_buffer = buffer;
+            break;
+        case 0x88eb:  // GL_PIXEL_PACK_BUFFER
+            state.pack_buffer = buffer;
+            break;
+        default:
+            break;
+    }
+}
+
+// The query that reads back a glBindBuffer target, for every buffer target of
+// ES 3.2 (table 6.1). 0 for anything else, which the driver refuses.
+unsigned int BufferBindingQuery(unsigned int target) {
+    switch (target) {
+        case 0x8892: return 0x8894;  // GL_ARRAY_BUFFER
+        case 0x8893: return 0x8895;  // GL_ELEMENT_ARRAY_BUFFER
+        case 0x88eb: return 0x88ed;  // GL_PIXEL_PACK_BUFFER
+        case 0x88ec: return 0x88ef;  // GL_PIXEL_UNPACK_BUFFER
+        case 0x8f36: return 0x8f36;  // GL_COPY_READ_BUFFER, same value as its binding
+        case 0x8f37: return 0x8f37;  // GL_COPY_WRITE_BUFFER, same value as its binding
+        case 0x8c8e: return 0x8c8f;  // GL_TRANSFORM_FEEDBACK_BUFFER
+        case 0x8a11: return 0x8a28;  // GL_UNIFORM_BUFFER
+        case 0x92c0: return 0x92c1;  // GL_ATOMIC_COUNTER_BUFFER
+        case 0x90ee: return 0x90ef;  // GL_DISPATCH_INDIRECT_BUFFER
+        case 0x8f3f: return 0x8f43;  // GL_DRAW_INDIRECT_BUFFER
+        case 0x90d2: return 0x90d3;  // GL_SHADER_STORAGE_BUFFER
+        case 0x8c2a: return 0x8c2a;  // GL_TEXTURE_BUFFER, same value as its binding
+        default: return 0;
     }
 }
 
@@ -1195,7 +1240,299 @@ std::vector<std::string> AdvertisedExtensions() {
 // private to this file, and so the generated function gets internal linkage.
 #include "generated/guest_gles_auto.inc"
 
+// ---- uniform precision across the two stages -------------------------------
+//
+// GLSL ES 1.00 section 4.3.4: uniforms with the same name must match in type and
+// precision across the shaders linked into one program. The drivers of the era
+// this container exists for did not enforce it, so an archive can ship a pair
+// that disagrees: N.O.V.A. 3 declares `uniform highp float WaveTime` in a vertex
+// shader and `lowp` in the fragment one, a current Mali compiler refuses the
+// link ("L0001 The fragment floating-point variable WaveTime does not match the
+// vertex variable WaveTime"), and the effect it drives never renders.
+//
+// Only a link the driver refused is touched, so a driver that accepts such a
+// pair links it exactly as shipped. Sources are read back from the driver,
+// which holds them for as long as the shader exists, including one deleted
+// while still attached.
+
+// One `uniform <precision> <type> <name>;` the scanner understood, and where the
+// precision word sits so it can be replaced in place.
+struct UniformDecl {
+    std::string name;
+    int rank = 0;
+    std::size_t precision_at = 0;
+    std::size_t precision_len = 0;
+};
+
+// lowp < mediump < highp; 0 means no qualifier, which is left alone: its meaning
+// depends on the stage's default precision, and changing one is not a local edit.
+int PrecisionRank(std::string_view word) {
+    if (word == "lowp") { return 1; }
+    if (word == "mediump") { return 2; }
+    if (word == "highp") { return 3; }
+    return 0;
+}
+
+const char* PrecisionName(int rank) {
+    return rank == 1 ? "lowp" : rank == 2 ? "mediump" : "highp";
+}
+
+bool IdentifierChar(char c) {
+    return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_';
+}
+
+// The GLSL ES 1.00 whitespace set, section 3.1.
+bool SpaceChar(char c) {
+    return c == ' ' || c == '\t' || c == '\v' || c == '\f' || c == '\r' || c == '\n';
+}
+
+// highp is optional in the fragment language (GLSL ES 1.00 section 4.5.4), and
+// a driver without it reports the fragment highp float format as precision 0.
+// First read after a failed link, so a context is current.
+int FragmentHighestRank() {
+    static const int rank = [] {
+        const auto query =
+            Gl<void (*)(unsigned int, unsigned int, int*, int*)>("glGetShaderPrecisionFormat");
+        int range[2] = {};
+        int precision = 0;
+        if (query != nullptr) {
+            query(0x8b30 /* GL_FRAGMENT_SHADER */, 0x8df2 /* GL_HIGH_FLOAT */, range, &precision);
+        }
+        return precision > 0 ? 3 : 2;
+    }();
+    return rank;
+}
+
+// Declarations with an explicit precision qualifier and a single name.
+// Deliberately narrow: a declaration this does not recognise stays as it was.
+std::vector<UniformDecl> ScanUniforms(const std::string& source) {
+    // Comments are blanked in place, so offsets into `code` address `source`
+    // and a commented-out declaration cannot invent a disagreement.
+    std::string code = source;
+    std::size_t i = 0;
+    while (i + 1 < code.size()) {
+        std::size_t end = 0;
+        if (code[i] == '/' && code[i + 1] == '/') {
+            end = std::min(code.find('\n', i), code.size());
+        } else if (code[i] == '/' && code[i + 1] == '*') {
+            const std::size_t close = code.find("*/", i + 2);
+            end = close == std::string::npos ? code.size() : close + 2;
+        } else {
+            ++i;
+            continue;
+        }
+        for (; i < end; ++i) {
+            if (code[i] != '\n') { code[i] = ' '; }
+        }
+    }
+
+    const auto skip_space = [&code](std::size_t at) {
+        while (at < code.size() && SpaceChar(code[at])) { ++at; }
+        return at;
+    };
+    const auto word_at = [&code](std::size_t at) {
+        std::size_t end = at;
+        while (end < code.size() && IdentifierChar(code[end])) { ++end; }
+        return std::string_view(code).substr(at, end - at);
+    };
+    std::vector<UniformDecl> found;
+    std::size_t at = 0;
+    while ((at = code.find("uniform", at)) != std::string::npos) {
+        const std::size_t keyword = at;
+        at += 7;
+        if ((keyword > 0 && IdentifierChar(code[keyword - 1])) ||
+            (at < code.size() && IdentifierChar(code[at]))) {
+            continue;  // part of a longer identifier
+        }
+        std::size_t next = skip_space(at);
+        const std::string_view precision = word_at(next);
+        const int rank = PrecisionRank(precision);
+        if (rank == 0) {
+            continue;
+        }
+        const std::size_t precision_at = next;
+        next = skip_space(next + precision.size());
+        const std::string_view type = word_at(next);
+        next = skip_space(next + type.size());
+        const std::string_view name = word_at(next);
+        if (type.empty() || name.empty()) {
+            continue;
+        }
+        // `uniform lowp float a, b;` gives both names one qualifier, so it
+        // cannot be rewritten for one of them.
+        const std::size_t end = code.find(';', next);
+        if (end == std::string::npos || code.find(',', next) < end) {
+            continue;
+        }
+        found.push_back(UniformDecl{std::string(name), rank, precision_at, precision.size()});
+    }
+    return found;
+}
+
+// Gives each named uniform its wanted precision, back to front so the offsets
+// the scan took stay valid.
+std::string MatchPrecision(std::string source, const std::vector<UniformDecl>& decls,
+                           const std::unordered_map<std::string, int>& wanted) {
+    for (auto it = decls.rbegin(); it != decls.rend(); ++it) {
+        const auto found = wanted.find(it->name);
+        if (found != wanted.end() && found->second != it->rank) {
+            source.replace(it->precision_at, it->precision_len, PrecisionName(found->second));
+        }
+    }
+    return source;
+}
+
 }  // namespace
+
+// Runs after every link and costs one status query when it succeeded. When the
+// driver refused it and the attached shaders declare one uniform at different
+// precisions, declares it at the highest of them the fragment stage supports and
+// links again. Either way the shaders end with the guest's source, and a program
+// that still does not link ends with the guest's own link, so nothing changes
+// outside this bug.
+void MatchUniformPrecision(unsigned int program, void (*link)(unsigned int)) {
+    static const auto get_program =
+        Gl<void (*)(unsigned int, unsigned int, int*)>("glGetProgramiv");
+    static const auto get_shader = Gl<void (*)(unsigned int, unsigned int, int*)>("glGetShaderiv");
+    static const auto get_attached =
+        Gl<void (*)(unsigned int, int, int*, unsigned int*)>("glGetAttachedShaders");
+    static const auto get_source =
+        Gl<void (*)(unsigned int, int, int*, char*)>("glGetShaderSource");
+    static const auto set_source =
+        Gl<void (*)(unsigned int, int, const char* const*, const int*)>("glShaderSource");
+    static const auto compile = Gl<void (*)(unsigned int)>("glCompileShader");
+    if (get_program == nullptr || get_shader == nullptr || get_attached == nullptr ||
+        get_source == nullptr || set_source == nullptr || compile == nullptr) {
+        return;
+    }
+    // Stays 1 when the query writes nothing: no current context, or a name that
+    // is not a program, which raises the same error the link already raised.
+    int linked = 1;
+    get_program(program, 0x8b82 /* GL_LINK_STATUS */, &linked);
+    if (linked != 0) {
+        return;
+    }
+
+    struct Stage {
+        unsigned int shader = 0;
+        bool fragment = false;
+        std::string source;
+        std::vector<UniformDecl> uniforms;
+    };
+    unsigned int shaders[8] = {};
+    int attached = 0;
+    get_attached(program, 8, &attached, shaders);
+    std::vector<Stage> stages;
+    for (int i = 0; i < std::min(attached, 8); ++i) {
+        Stage stage;
+        stage.shader = shaders[i];
+        int compiled = 0;
+        int type = 0;
+        int length = 0;
+        get_shader(stage.shader, 0x8b81 /* GL_COMPILE_STATUS */, &compiled);
+        get_shader(stage.shader, 0x8b4f /* GL_SHADER_TYPE */, &type);
+        get_shader(stage.shader, 0x8b88 /* GL_SHADER_SOURCE_LENGTH */, &length);
+        if (compiled == 0 || length <= 1) {
+            return;  // the link failed for another reason, or there is no source to read
+        }
+        stage.source.resize(static_cast<std::size_t>(length));  // the length counts the terminator
+        int written = 0;
+        get_source(stage.shader, length, &written, stage.source.data());
+        stage.source.resize(static_cast<std::size_t>(std::clamp(written, 0, length - 1)));
+        stage.fragment = type == 0x8b30 /* GL_FRAGMENT_SHADER */;
+        stage.uniforms = ScanUniforms(stage.source);
+        stages.push_back(std::move(stage));
+    }
+
+    struct Usage {
+        int stages = 0;
+        int low = 3;
+        int high = 1;
+        bool fragment = false;
+        bool ambiguous = false;
+        std::size_t last_stage = 0;
+    };
+    std::unordered_map<std::string, Usage> usage;
+    for (std::size_t s = 0; s < stages.size(); ++s) {
+        for (const UniformDecl& decl : stages[s].uniforms) {
+            Usage& use = usage[decl.name];
+            if (use.stages > 0 && use.last_stage == s) {
+                // Declared twice in one shader: preprocessor branches, and which
+                // one the compiler took is not something this can tell.
+                use.ambiguous = true;
+                continue;
+            }
+            use.last_stage = s;
+            ++use.stages;
+            use.low = std::min(use.low, decl.rank);
+            use.high = std::max(use.high, decl.rank);
+            use.fragment = use.fragment || stages[s].fragment;
+        }
+    }
+    std::unordered_map<std::string, int> wanted;
+    for (const auto& [name, use] : usage) {
+        if (use.stages > 1 && !use.ambiguous && use.low != use.high) {
+            wanted[name] = use.fragment ? std::min(use.high, FragmentHighestRank()) : use.high;
+        }
+    }
+    if (wanted.empty()) {
+        return;
+    }
+
+    const auto recompile = [](const Stage& stage, const std::string& text) {
+        const char* data = text.c_str();
+        const int size = static_cast<int>(text.size());
+        set_source(stage.shader, 1, &data, &size);
+        compile(stage.shader);
+        int compiled = 0;
+        get_shader(stage.shader, 0x8b81 /* GL_COMPILE_STATUS */, &compiled);
+        return compiled != 0;
+    };
+    std::vector<const Stage*> changed;
+    bool compiled = true;
+    for (const Stage& stage : stages) {
+        const std::string text = MatchPrecision(stage.source, stage.uniforms, wanted);
+        if (text != stage.source) {
+            changed.push_back(&stage);
+            if (!recompile(stage, text)) {
+                compiled = false;
+                break;
+            }
+        }
+    }
+    if (compiled) {
+        link(program);
+        get_program(program, 0x8b82 /* GL_LINK_STATUS */, &linked);
+    }
+    // A shader can be attached to other programs too, so it gets back the source
+    // the guest gave it. A program already linked keeps its executable when its
+    // shaders are recompiled (GLES 2.0.25 section 2.10.3).
+    for (const Stage* stage : changed) {
+        recompile(*stage, stage->source);
+    }
+    if (linked != 0) {
+        // An archive builds the same material many times over: once per uniform.
+        for (const auto& [name, rank] : wanted) {
+            if (LogAllowed(("gles-precision:" + name).c_str(), 1)) {
+                ARMBAT_LOG_INFO("Armbat",
+                                "gles: uniform %s is %s in one stage and %s in the other; "
+                                "declaring it %s in both so program %u links",
+                                name.c_str(), PrecisionName(usage[name].low),
+                                PrecisionName(usage[name].high), PrecisionName(rank), program);
+            }
+        }
+        return;
+    }
+    // Still refused: the program gets the outcome of the guest's own link back.
+    if (compiled) {
+        link(program);
+    }
+    if (LogAllowed("gles-precision-unlinked", 8)) {
+        ARMBAT_LOG_WARN("Armbat",
+                        "gles: matching uniform precision did not let program %u link; left "
+                        "as the guest built it", program);
+    }
+}
 
 void RegisterGlesFunctions(HleRegistry& registry) {
     auto state = std::make_shared<GlesState>();
@@ -1659,7 +1996,7 @@ void RegisterGlesFunctions(HleRegistry& registry) {
         }
         function(count, static_cast<unsigned int*>(out.bytes));
     });
-    registry.Add("glDeleteBuffers", [state](HleCall& call) {
+    registry.Add("glDeleteBuffers", [&registry, state](HleCall& call) {
         static const auto function = Gl<void (*)(int, const unsigned int*)>("glDeleteBuffers");
         if (function == nullptr) {
             return;
@@ -1673,37 +2010,77 @@ void RegisterGlesFunctions(HleRegistry& registry) {
         if (!RequireArray("glDeleteBuffers", call.Arg(1), names, length, count)) {
             return;
         }
+        std::vector<std::uint32_t> released;
         if (names.bytes != nullptr) {
-            // Deleting a bound buffer unbinds it; the offset/pointer decision for
-            // later vertex calls depends on knowing that.
+            // Deleting a buffer resets every binding to it in this context (ES 2.0
+            // section 2.9), and a range still mapped from it has nowhere to go.
+            // Stale tracking would turn a guest address into a buffer offset or an
+            // offset into a host pointer, and a buffer that reuses the name would
+            // inherit the old mapping and index bounds.
             const auto* values = reinterpret_cast<const unsigned int*>(names.bytes);
             const std::lock_guard lock(state->mutex);
             for (int i = 0; i < count; ++i) {
-                if (values[i] == state->array_buffer) state->array_buffer = 0;
-                if (values[i] == state->element_buffer) state->element_buffer = 0;
+                const unsigned int name = values[i];
+                if (name == 0) {
+                    continue;  // the driver ignores it, and it is what unbound means
+                }
+                // Only existing keys are assigned, so the iteration stays valid.
+                for (const auto& [target, bound] : state->bindings) {
+                    if (bound == name) {
+                        SetTrackedBinding(*state, target, 0);
+                    }
+                }
+                if (const auto found = state->mappings.find(name); found != state->mappings.end()) {
+                    released.push_back(found->second.cell);
+                    state->mappings.erase(found);
+                }
+                state->index_max.erase(name);
             }
         }
         function(count, static_cast<const unsigned int*>(names.bytes));
+        for (const std::uint32_t cell : released) {
+            if (cell != 0) {
+                registry.ReleaseData(cell);
+            }
+        }
     });
     registry.Add("glBindBuffer", [state](HleCall& call) {
         static const auto function =
             Gl<void (*)(unsigned int, unsigned int)>("glBindBuffer");
-        const unsigned int target = call.Arg(0);
-        const unsigned int buffer = call.Arg(1);
-        {
-            const std::lock_guard lock(state->mutex);
-            state->bindings[target] = buffer;
-            if (target == 0x8892) {  // GL_ARRAY_BUFFER
-                state->array_buffer = buffer;
-            } else if (target == 0x8893) {  // GL_ELEMENT_ARRAY_BUFFER
-                state->element_buffer = buffer;
-            } else if (target == 0x88ef) {  // GL_PIXEL_UNPACK_BUFFER
-                state->unpack_buffer = buffer;
-            } else if (target == 0x88eb) {  // GL_PIXEL_PACK_BUFFER
-                state->pack_buffer = buffer;
-            }
+        static const auto get_integer = Gl<void (*)(unsigned int, int*)>("glGetIntegerv");
+        if (function == nullptr) {
+            return;
         }
-        if (function != nullptr) function(target, buffer);
+        const unsigned int target = call.Arg(0);
+        function(target, call.Arg(1));
+        // The tracking holds what the driver bound, not what was asked: a refused
+        // bind keeps the old binding, and a stale one would turn a guest address
+        // into a buffer offset or an offset into a host pointer. The read-back
+        // stays -1 when the context lacks the target or there is no context; a
+        // name of 2^31 or more reads back negative, so only -1 means unwritten.
+        const unsigned int query = BufferBindingQuery(target);
+        int bound = -1;
+        if (query != 0 && get_integer != nullptr) {
+            get_integer(query, &bound);
+        }
+        if (bound == -1) {
+            return;
+        }
+        const std::lock_guard lock(state->mutex);
+        SetTrackedBinding(*state, target, static_cast<std::uint32_t>(bound));
+    });
+    // The offset and size are GLintptr and GLsizeiptr: 32-bit and signed on the
+    // guest, widened with their sign so the driver checks exactly what was passed.
+    // No guest memory is involved.
+    registry.Add("glBindBufferRange", [](HleCall& call) {
+        static const auto function =
+            Gl<void (*)(unsigned int, unsigned int, unsigned int, std::intptr_t, std::ptrdiff_t)>(
+                "glBindBufferRange");
+        if (function == nullptr) {
+            return;
+        }
+        function(call.Arg(0), call.Arg(1), call.Arg(2), static_cast<std::int32_t>(call.Arg(3)),
+                 static_cast<std::int32_t>(call.Arg(4)));
     });
     registry.Add("glBufferData", [&registry, state](HleCall& call) {
         static const auto function =
@@ -2122,7 +2499,7 @@ void RegisterGlesFunctions(HleRegistry& registry) {
             return;
         }
         int type = 0;
-        get_shaderiv(call.Arg(0), 0x8b7f /* GL_SHADER_TYPE */, &type);
+        get_shaderiv(call.Arg(0), 0x8b4f /* GL_SHADER_TYPE */, &type);
         char text[1024] = {};
         int written = 0;
         static const auto info_log =
@@ -2219,7 +2596,11 @@ void RegisterGlesFunctions(HleRegistry& registry) {
     });
     registry.Add("glLinkProgram", [](HleCall& call) {
         static const auto function = Gl<void (*)(unsigned int)>("glLinkProgram");
-        if (function != nullptr) function(call.Arg(0));
+        if (function == nullptr) {
+            return;
+        }
+        function(call.Arg(0));
+        MatchUniformPrecision(call.Arg(0), function);
     });
     registry.Add("glValidateProgram", [](HleCall& call) {
         static const auto function = Gl<void (*)(unsigned int)>("glValidateProgram");
@@ -4651,6 +5032,79 @@ void RegisterGlesFunctions(HleRegistry& registry) {
         add_name_array("glGenTransformFeedbacks", "glDeleteTransformFeedbacks");
         add_name_array("glGenProgramPipelines", "glDeleteProgramPipelines");
     }
+
+    // Unity 5 skins on ES 3 with transform feedback: a vertex pass writes the
+    // skinned vertices into a buffer that the draws then read. Without the
+    // varyings the program captures nothing, glBeginTransformFeedback fails,
+    // and every skinned mesh is drawn from a buffer nothing wrote.
+    registry.Add("glTransformFeedbackVaryings", [](HleCall& call) {
+        static const auto function =
+            Gl<void (*)(unsigned int, int, const char* const*, unsigned int)>(
+                "glTransformFeedbackVaryings");
+        if (function == nullptr) {
+            return;
+        }
+        // A bound for the copy, not a GL limit: every name takes at least one
+        // capture component, and drivers offer few (the spec minimum, 64, on Mali).
+        const int count = static_cast<int>(call.Arg(1));
+        if (count < 0 || count > 1024) {
+            return;
+        }
+        std::vector<std::uint32_t> pointers(static_cast<std::size_t>(count), 0);
+        const std::size_t pointer_bytes = pointers.size() * sizeof(std::uint32_t);
+        if (count > 0 && !call.CopyIn(call.Arg(2), pointers.data(), pointer_bytes)) {
+            RejectBuffer("glTransformFeedbackVaryings", call.Arg(2), pointer_bytes);
+            return;
+        }
+        std::vector<std::string> names(pointers.size());
+        std::vector<const char*> strings(pointers.size(), nullptr);
+        for (std::size_t i = 0; i < pointers.size(); ++i) {
+            // The cap only stops a read through a name that was never terminated.
+            if (!call.ReadCString(pointers[i], names[i], 1u << 12)) {
+                RejectBuffer("glTransformFeedbackVaryings", pointers[i], 1);
+                return;
+            }
+            strings[i] = names[i].c_str();
+        }
+        function(call.Arg(0), count, strings.data(), call.Arg(3));
+    });
+    registry.Add("glGetTransformFeedbackVarying", [](HleCall& call) {
+        static const auto function =
+            Gl<void (*)(unsigned int, unsigned int, int, int*, int*, unsigned int*, char*)>(
+                "glGetTransformFeedbackVarying");
+        if (function == nullptr) {
+            return;
+        }
+        const int size = static_cast<int>(call.Arg(2));
+        if (size < 0) {
+            return;
+        }
+        int* length = call.Arg(3) != 0 ? reinterpret_cast<int*>(call.Mapped(call.Arg(3), sizeof(int)))
+                                       : nullptr;
+        int* elements =
+            call.Arg(4) != 0 ? reinterpret_cast<int*>(call.Mapped(call.Arg(4), sizeof(int))) : nullptr;
+        unsigned int* type =
+            call.Arg(5) != 0
+                ? reinterpret_cast<unsigned int*>(call.Mapped(call.Arg(5), sizeof(unsigned int)))
+                : nullptr;
+        const Buffer name = GuestBuffer(call, call.Arg(6), static_cast<std::size_t>(size));
+        if ((call.Arg(3) != 0 && length == nullptr) ||
+            (call.Arg(4) != 0 && elements == nullptr) ||
+            (call.Arg(5) != 0 && type == nullptr) ||
+            !CheckBuffer("glGetTransformFeedbackVarying", call.Arg(6), name,
+                         static_cast<std::size_t>(size))) {
+            return;
+        }
+        if (MissingObject(call, call.Arg(0), "glGetTransformFeedbackVarying")) {
+            if (length != nullptr) *length = 0;
+            if (elements != nullptr) *elements = 0;
+            if (type != nullptr) *type = 0;
+            if (name.bytes != nullptr && size > 0) static_cast<char*>(name.bytes)[0] = '\0';
+            return;
+        }
+        function(call.Arg(0), call.Arg(1), size, length, elements, type,
+                 static_cast<char*>(name.bytes));
+    });
     registry.Add("glBindRenderbuffer", [](HleCall& call) {
         static const auto function =
             Gl<void (*)(unsigned int, unsigned int)>("glBindRenderbuffer");

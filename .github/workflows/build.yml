@@ -71,6 +71,13 @@ jobs:
           distribution: temurin
           java-version: "21"
 
+      - name: Gradle
+        # Gradle User Home is restored and saved by the action instead of a
+        # hand-rolled actions/cache key: it splits the cache into independently
+        # addressed pieces (dependencies, wrapper distribution, build cache),
+        # writes only from the default branch, and evicts stale entries itself.
+        uses: gradle/actions/setup-gradle@v4
+
       - name: Android cmdline tools
         uses: android-actions/setup-android@v3
         with:
@@ -102,27 +109,25 @@ jobs:
             echo "CCACHE_BASEDIR=$GITHUB_WORKSPACE"
             echo "CCACHE_MAXSIZE=2G"
             echo "CCACHE_COMPRESS=true"
+            # A fresh runner extracts the NDK again, so the compiler binary has a
+            # new mtime on every run. The default compiler_check (mtime and size)
+            # would then miss on every object; the binary's content is stable.
+            echo "CCACHE_COMPILERCHECK=content"
           } >> "$GITHUB_ENV"
 
-      - name: Cache compiler objects
-        uses: actions/cache@v4
+      - name: Restore compiler objects
+        # Split from the save step below: actions/cache only writes after a
+        # successful job, so a build that fails or times out would leave the
+        # cache empty and the next run paying for Dynarmic from scratch. The key
+        # follows the sources; the restore prefix makes the previous commit's
+        # cache a starting point, so an edit only misses the units it changed.
+        id: ccache
+        uses: actions/cache/restore@v4
         with:
           path: ~/.cache/ccache
-          # The key follows the sources; the restore prefix makes the cache from
-          # the previous commit a starting point, which is what makes an edit
-          # cheap: only the changed translation units miss.
           key: ccache-${{ runner.os }}-${{ hashFiles('CMakeLists.txt', 'runtime/**', 'tests/**', 'app/build.gradle.kts') }}
           restore-keys: |
             ccache-${{ runner.os }}-
-
-      - name: Gradle cache
-        uses: actions/cache@v4
-        with:
-          path: |
-            ~/.gradle/caches
-            ~/.gradle/wrapper
-          key: gradle-${{ runner.os }}-${{ hashFiles('**/*.gradle.kts', 'gradle/wrapper/gradle-wrapper.properties') }}
-          restore-keys: gradle-${{ runner.os }}-
 
       - name: Signing key
         env:
@@ -160,14 +165,33 @@ jobs:
             echo "signing: throwaway CI key (no keystore in secrets, not for release)"
           fi
 
-      - name: Unit tests
-        run: ./gradlew --no-daemon :app:testDebugUnitTest
-
-      - name: Build release APK
+      - name: Tests and release APK
+        # One invocation instead of two: a second one pays for a second JVM and a
+        # second configuration of the same project. AGP 9 creates a unit-test
+        # variant for debug only, so the tests stay on debug; the native build
+        # still happens once, for the release variant that ships.
         run: |
-          ./gradlew --no-daemon :app:assembleRelease \
+          ccache --zero-stats
+          ./gradlew --no-daemon \
+            :app:testDebugUnitTest \
+            :app:assembleRelease \
             -ParmbatChannel="$ARMBAT_CHANNEL" \
             -ParmbatBuildId="$GITHUB_SHA"
+
+      - name: Compiler cache stats
+        # The hit rate is the only evidence that the cache is doing anything;
+        # without it a broken launcher looks exactly like a cold cache.
+        if: always()
+        run: ccache --show-stats || true
+
+      - name: Save compiler objects
+        # Saved even when the build failed: whatever compiled is valid cache and
+        # the next run of the same sources should not pay for it again.
+        if: always() && steps.ccache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ~/.cache/ccache
+          key: ${{ steps.ccache.outputs.cache-primary-key }}
 
       - name: Stage artifact
         run: |

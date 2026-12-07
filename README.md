@@ -280,6 +280,14 @@ Building these libraries from AOSP sources for `armeabi-v7a` API 24 is the
 planned next step. Until then the pinned official image is the source of truth,
 and no binary in this repository comes from anywhere else.
 
+## Support
+
+Armbat is developed in spare time. If it is useful to you:
+
+- Monthly subscription: [boosty.to/dev.armbat](https://boosty.to/dev.armbat)
+- One-time donation: [dalink.to/dimaxddd](https://dalink.to/dimaxddd)
+- Other ways to support: [abuchi.lol/support](https://abuchi.lol/support)
+
 ## Community
 
 - Website: [armbat.arcueid.space](https://armbat.arcueid.space/)

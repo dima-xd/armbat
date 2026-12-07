@@ -17,6 +17,7 @@ import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.content.res.Resources
+import android.graphics.Region
 import android.graphics.SurfaceTexture
 import android.hardware.display.DisplayManager
 import android.hardware.display.VirtualDisplay
@@ -30,6 +31,7 @@ import android.view.KeyCharacterMap
 import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.Surface
+import android.view.SurfaceView
 import android.view.View
 import android.view.ViewGroup
 import android.view.Window
@@ -183,6 +185,7 @@ class GuestLauncher(private val host: Activity) {
                 baseContext.packageManager,
                 guestArchive,
                 guestApkPath,
+                guestResources,
                 guestLibraryDir,
                 baseContext.packageName,
             )
@@ -763,6 +766,64 @@ class GuestLauncher(private val host: Activity) {
         override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
             super.onSizeChanged(w, h, oldw, oldh)
             fit()
+        }
+
+        /**
+         * Puts the guest's surfaces where they actually appear on screen.
+         *
+         * The framework derives a SurfaceView's punch hole from its layout
+         * bounds, so a scaled view tree makes the window transparent only over
+         * the unscaled rectangle while SurfaceView does honour the ancestor
+         * scale for its own SurfaceControl. The window then masks the surface
+         * down to a guest-sized letterbox, and a guest that draws only through
+         * a SurfaceView (a Canvas renderer, no GL) shows no picture at all.
+         * The scaled rectangle is reported here; over-reporting transparency
+         * only costs the compositor work, never a wrong pixel.
+         */
+        override fun gatherTransparentRegion(region: Region?): Boolean {
+            val opaque = super.gatherTransparentRegion(region)
+            if (region != null && factor != 1f) {
+                unionSurfaces(region, this)
+            }
+            return opaque
+        }
+
+        private fun unionSurfaces(region: Region, group: ViewGroup) {
+            for (i in 0 until group.childCount) {
+                when (val child = group.getChildAt(i)) {
+                    is SurfaceView -> {
+                        if (child.visibility != View.VISIBLE) {
+                            continue
+                        }
+                        // Layout coordinates only: the post-layout transform is
+                        // the frame's, and it is applied here by hand.
+                        val offset = offsetInFrame(child)
+                        val left = shiftX + offset[0] * factor
+                        val top = shiftY + offset[1] * factor
+                        region.op(
+                            left.toInt(),
+                            top.toInt(),
+                            (left + child.width * factor).toInt(),
+                            (top + child.height * factor).toInt(),
+                            Region.Op.UNION,
+                        )
+                    }
+                    is ViewGroup -> unionSurfaces(region, child)
+                }
+            }
+        }
+
+        private fun offsetInFrame(view: View): FloatArray {
+            var x = 0f
+            var y = 0f
+            var current: View = view
+            while (current !== this) {
+                val parent = current.parent as? View ?: break
+                x += current.left - parent.scrollX
+                y += current.top - parent.scrollY
+                current = parent
+            }
+            return floatArrayOf(x, y)
         }
 
         private var forwarding = false
