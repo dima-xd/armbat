@@ -2182,6 +2182,25 @@ void RegisterAndroidFunctions(HleRegistry& registry) {
         }
         call.Return(static_cast<std::uint32_t>(result));
     });
+    // An engine asks for the context version right after making it current and
+    // decides from the answer whether its shader path can run at all. A missing
+    // handler answers EGL_FALSE and writes nothing, the engine tears the surface
+    // down and carries on with a renderer that was never activated -- the next
+    // createSprite() then returns null and the caller stores into it.
+    registry.Add("eglQueryContext", [](HleCall& call) {
+        using Function = int (*)(void*, void*, int, int*);
+        const auto function = reinterpret_cast<Function>(EglSymbol("eglQueryContext"));
+        int value = 0;
+        const int result = function != nullptr
+                               ? function(LookupHostHandle(call.Arg(0)),
+                                          LookupHostHandle(call.Arg(1)),
+                                          static_cast<int>(call.Arg(2)), &value)
+                               : 0;
+        if (call.Arg(3) != 0) {
+            call.CopyOut(call.Arg(3), &value, sizeof(value));
+        }
+        call.Return(static_cast<std::uint32_t>(result));
+    });
     registry.Add("eglGetCurrentContext", [](HleCall& call) {
         using Function = void* (*)(void);
         const auto function = reinterpret_cast<Function>(EglSymbol("eglGetCurrentContext"));
