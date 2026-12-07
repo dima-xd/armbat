@@ -532,6 +532,27 @@ SuiteReport RunLoaderSelftest() {
                                     worse, unknown));
         platform("AConfiguration_delete", {oriented});
 
+        // Language and country are two-letter codes in guest memory: a fresh
+        // configuration reads none, a set one reads back, and an unknown handle
+        // leaves the buffer as it was.
+        const std::uint32_t codes = hle.AllocateData(16);
+        char* const text = reinterpret_cast<char*>(arena.Ptr(codes));
+        std::memcpy(text, "xx\0\0fr\0\0CA\0\0zz\0", 16);
+        const std::uint32_t localized = platform("AConfiguration_new", {});
+        platform("AConfiguration_getLanguage", {localized, codes});
+        const bool none = text[0] == 0 && text[1] == 0;
+        platform("AConfiguration_setLanguage", {localized, codes + 4});
+        platform("AConfiguration_setCountry", {localized, codes + 8});
+        platform("AConfiguration_getLanguage", {localized, codes});
+        platform("AConfiguration_getCountry", {localized, codes + 2});
+        platform("AConfiguration_getLanguage", {0xdead, codes + 12});
+        const std::string read_back(text, 4);
+        const std::string untouched(text + 12, 2);
+        report.Check("config.locale", none && read_back == "frCA" && untouched == "zz",
+                     detail::Format("fresh=%s set=%s unknown=%s", none ? "none" : "filled",
+                                    read_back.c_str(), untouched.c_str()));
+        platform("AConfiguration_delete", {localized});
+
         platform("AConfiguration_delete", {first});
         platform("AConfiguration_delete", {first});  // a second delete is ignored
         const std::uint32_t gone = platform("AConfiguration_getDensity", {first});

@@ -857,29 +857,37 @@ AConfiguration* ConfigurationOf(std::uint32_t cell) {
 }
 
 // One argument of a forwarded call, read from its guest register. A guest
-// AConfiguration* is a handle and becomes the host configuration behind it;
-// `known` drops to false for a handle the table does not hold.
+// AConfiguration* is a handle and becomes the host configuration behind it. A
+// language or country code stays in guest memory and the host reads or writes
+// it in place: the getters write two bytes, the setters read a third to tell a
+// two-letter code from a three-letter one. `known` drops to false for a handle
+// the table does not hold or a code that is not mapped.
 template <typename T>
-T ConfigurationArgument(std::uint32_t word, bool& known) {
+T ConfigurationArgument(HleCall& call, std::size_t index, bool& known) {
+    const std::uint32_t word = call.Arg(index);
     if constexpr (std::is_same_v<T, AConfiguration*>) {
         AConfiguration* const config = ConfigurationOf(word);
         known = known && config != nullptr;
         return config;
+    } else if constexpr (std::is_same_v<T, char*> || std::is_same_v<T, const char*>) {
+        const T code = reinterpret_cast<T>(call.Mapped(word, std::is_same_v<T, char*> ? 2 : 3));
+        known = known && code != nullptr;
+        return code;
     } else {
         static_assert(std::is_same_v<T, std::int32_t>);
         return static_cast<std::int32_t>(word);
     }
 }
 
-// Calls the host's own function with the guest's arguments. A handle the table
-// does not hold never reaches the host: the call answers zero, as a fresh
-// configuration reads.
+// Calls the host's own function with the guest's arguments. An argument that
+// cannot be translated never reaches the host: the call answers zero, as a
+// fresh configuration reads.
 template <typename R, typename... A>
 void ForwardConfiguration(R (*function)(A...), HleCall& call) {
     const std::lock_guard lock(g_configuration_mutex);
     bool known = true;
     const auto arguments = [&]<std::size_t... I>(std::index_sequence<I...>) {
-        return std::tuple<A...>{ConfigurationArgument<A>(call.Arg(I), known)...};
+        return std::tuple<A...>{ConfigurationArgument<A>(call, I, known)...};
     }(std::index_sequence_for<A...>{});
     if constexpr (std::is_void_v<R>) {
         if (known) {
@@ -1440,6 +1448,10 @@ void RegisterAndroidFunctions(HleRegistry& registry) {
         {"AConfiguration_setMcc", ConfigurationProxy<AConfiguration_setMcc>},
         {"AConfiguration_getMnc", ConfigurationProxy<AConfiguration_getMnc>},
         {"AConfiguration_setMnc", ConfigurationProxy<AConfiguration_setMnc>},
+        {"AConfiguration_getLanguage", ConfigurationProxy<AConfiguration_getLanguage>},
+        {"AConfiguration_setLanguage", ConfigurationProxy<AConfiguration_setLanguage>},
+        {"AConfiguration_getCountry", ConfigurationProxy<AConfiguration_getCountry>},
+        {"AConfiguration_setCountry", ConfigurationProxy<AConfiguration_setCountry>},
         {"AConfiguration_getOrientation", ConfigurationProxy<AConfiguration_getOrientation>},
         {"AConfiguration_setOrientation", ConfigurationProxy<AConfiguration_setOrientation>},
         {"AConfiguration_getTouchscreen", ConfigurationProxy<AConfiguration_getTouchscreen>},
@@ -1479,13 +1491,6 @@ void RegisterAndroidFunctions(HleRegistry& registry) {
     };
     for (const auto& [name, function] : kForwarded) {
         registry.Add(name, function);
-    }
-    for (const char* name : {"AConfiguration_getLanguage", "AConfiguration_getCountry"}) {
-        const bool language = std::strcmp(name, "AConfiguration_getLanguage") == 0;
-        registry.Add(name, [language](HleCall& call) {
-            const char* text = language ? "en" : "US";
-            call.CopyOut(call.Arg(1), text, 2);
-        });
     }
 
     // ---- window and activity ---------------------------------------------
