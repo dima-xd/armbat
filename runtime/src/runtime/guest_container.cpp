@@ -1196,8 +1196,11 @@ struct GuestContainer::Impl {
         const std::string guest_shared_root = shared_root;
         const std::string host_shared_dir =
             guest_shared_root.empty() ? std::string() : guest_shared_root + "/";
-        kernel->SetPathMapper([this, host_data_dir, data_alias, cache_dir, cpu_info_path,
-                               proc_stat_path, cpu_topology_path, guest_package,
+        // <data dir>/lib in both spellings, built once: the mapper runs for
+        // every path the guest names.
+        const std::array<std::string, 2> lib_links{host_data_dir + "lib", data_alias + "lib"};
+        kernel->SetPathMapper([this, host_data_dir, data_alias, lib_links, cache_dir,
+                               cpu_info_path, proc_stat_path, cpu_topology_path, guest_package,
                                guest_obb_root, guest_shared_root,
                                host_shared_dir](const std::string& path) -> std::string {
             // A library name resolved through the guest's class loader lands in
@@ -1210,6 +1213,18 @@ struct GuestContainer::Impl {
                 const std::size_t slash = rest.find('/');
                 return app_lib_dir + "/" +
                        (slash == std::string::npos ? rest : rest.substr(slash + 1));
+            }
+            // The platform links lib in a 32-bit application's data directory
+            // to its native libraries, and older Unity players load libmono and
+            // libunity from ApplicationInfo.dataDir + "/lib". Every guest is a
+            // 32-bit application, but the data directory it is handed is the
+            // container's, which has no such link because the container is
+            // 64-bit. In either spelling, that lib is the archive's libraries.
+            for (const std::string& link : lib_links) {
+                if (path.compare(0, link.size(), link) == 0 &&
+                    (path.size() == link.size() || path[link.size()] == '/')) {
+                    return app_lib_dir + path.substr(link.size());
+                }
             }
             if (path.compare(0, host_data_dir.size(), host_data_dir) == 0) {
                 return path;
