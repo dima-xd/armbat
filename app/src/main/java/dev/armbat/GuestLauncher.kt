@@ -497,6 +497,11 @@ class GuestLauncher(private val host: Activity) {
             }
         }
 
+        // The list has to agree with getObbDir: a Unity player takes the
+        // expansion directory from it, and the container's own list sent it to
+        // the container's folder.
+        override fun getObbDirs(): Array<File?> = arrayOf(getObbDir())
+
         override fun getPackageResourcePath(): String = guestApkPath
 
         override fun getPackageCodePath(): String = guestApkPath
