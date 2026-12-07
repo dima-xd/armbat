@@ -58,6 +58,10 @@ DEFAULT_LIBRARIES = [
     "libEGL",
     "libGLESv1_CM",
     "libGLESv2",
+    # A separate file on the device, not an alias the loader follows: an engine
+    # whose DT_NEEDED names libGLESv3.so fails to load on a container that only
+    # answers the v2 name (Trap Team's libtfbGame_android.so does exactly that).
+    "libGLESv3",
     "libandroid",
     "libjnigraphics",
     "liblog",

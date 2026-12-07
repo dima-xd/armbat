@@ -505,7 +505,8 @@ void Elf32Loader::AddVirtualLibrary(std::string soname) {
 void AddSystemLibraries(Elf32Loader& loader) {
     for (const char* soname : {"libc.so", "libm.so", "libdl.so", "liblog.so",
                                "libandroid.so", "libstdc++.so", "libc++_shared.so", "libz.so",
-                               "libGLESv2.so", "libEGL.so", "libOpenSLES.so"}) {
+                               "libGLESv2.so", "libGLESv3.so", "libEGL.so",
+                               "libOpenSLES.so"}) {
         loader.AddHostLibrary(soname);
     }
 }

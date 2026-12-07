@@ -22,6 +22,7 @@
 #include "shim_libegl.h"
 #include "shim_libglesv1.h"
 #include "shim_libglesv2.h"
+#include "shim_libglesv3.h"
 #include "shim_libjnigraphics.h"
 #include "shim_liblog.h"
 #include "shim_libopensles.h"
@@ -59,6 +60,9 @@ const Image kImages[] = {
     {"libEGL.so", "/system/lib/libEGL.so", shims::kEglImage, shims::kEglSize},
     {"libGLESv1_CM.so", "/system/lib/libGLESv1_CM.so", shims::kGlesv1Image, shims::kGlesv1Size},
     {"libGLESv2.so", "/system/lib/libGLESv2.so", shims::kGlesv2Image, shims::kGlesv2Size},
+    // A device carries libGLESv3.so as its own name; an engine may list it in
+    // DT_NEEDED without ever naming v2, and the linker does not follow an alias.
+    {"libGLESv3.so", "/system/lib/libGLESv3.so", shims::kGlesv3Image, shims::kGlesv3Size},
     {"libandroid.so", "/system/lib/libandroid.so", shims::kAndroidImage, shims::kAndroidSize},
     {"libjnigraphics.so", "/system/lib/libjnigraphics.so", shims::kJnigraphicsImage,
      shims::kJnigraphicsSize},
