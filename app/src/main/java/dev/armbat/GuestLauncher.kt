@@ -2624,6 +2624,22 @@ class GuestLauncher(private val host: Activity) {
      * is enough for an old application and keeps the host's own lifecycle intact.
      */
     private fun lifecycle(activity: Activity, name: String, argument: Any? = null) {
+        // The platform's perform* methods prepare the activity's fragments
+        // before the callback runs: performRestart and performStart clear the
+        // saved-state flag so transactions may commit again, performStart and
+        // performResume run what was committed meanwhile, and
+        // performPause/performStop/performDestroy move them down.
+        when (name) {
+            "onRestart" -> fragments(activity) { it.noteStateNotSaved() }
+            "onStart" -> fragments(activity) {
+                it.noteStateNotSaved()
+                it.execPendingActions()
+            }
+            "onResume" -> fragments(activity) { it.execPendingActions() }
+            "onPause" -> fragments(activity) { it.dispatchPause() }
+            "onStop" -> fragments(activity) { it.dispatchStop() }
+            "onDestroy" -> fragments(activity) { it.dispatchDestroy() }
+        }
         val method = if (name == "onCreate") {
             Activity::class.java.getDeclaredMethod(name, android.os.Bundle::class.java)
         } else {
@@ -2635,7 +2651,51 @@ class GuestLauncher(private val host: Activity) {
         } else {
             method.invoke(activity)
         }
+        // ...and performCreate/performStart/performResume move them up after it.
+        when (name) {
+            "onCreate" -> fragments(activity) { it.dispatchActivityCreated() }
+            "onStart" -> fragments(activity) { it.dispatchStart() }
+            "onResume" -> fragments(activity) {
+                it.dispatchResume()
+                it.execPendingActions()
+            }
+        }
     }
+
+    /**
+     * The activity's own android.app fragments, as the platform's perform*
+     * methods drive them.
+     *
+     * The container calls the lifecycle callbacks themselves, not the
+     * platform's perform* wrappers, and those wrappers are what move the
+     * activity's FragmentController through its states: Activity.onStart and
+     * onResume never do. A framework fragment added after onCreate therefore
+     * stayed CREATED for good, and a DialogFragment shows its dialog from its
+     * own onStart -- Toca Boca's permission explanation never appeared, and
+     * the archive sat on a black screen waiting for an answer to it. The
+     * support library's fragments are not affected: FragmentActivity drives
+     * its own controller from the callbacks this container does call.
+     */
+    @Suppress("DEPRECATION")
+    private fun fragments(activity: Activity, action: (android.app.FragmentController) -> Unit) {
+        val controller = runCatching {
+            val field = Activity::class.java.getDeclaredField("mFragments")
+            field.isAccessible = true
+            field.get(activity) as? android.app.FragmentController
+        }.getOrNull()
+        if (controller == null) {
+            if (!fragmentsUnavailableReported) {
+                fragmentsUnavailableReported = true
+                ArmbatLog.w(TAG, "fragments: the activity's controller is out of reach")
+            }
+            return
+        }
+        runCatching { action(controller) }.onFailure {
+            ArmbatLog.w(TAG, "fragments: ${activity.javaClass.name}: $it")
+        }
+    }
+
+    private var fragmentsUnavailableReported = false
 
     private fun since(start: Long): Long = android.os.SystemClock.uptimeMillis() - start
 
