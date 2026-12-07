@@ -45,9 +45,9 @@ public:
         position_ += length;
     }
 
-    // Fills the window at the current position from the host and copies the
-    // request out of it. Returns the bytes the host answered (0 at end of file)
-    // or -1 with errno set.
+    // Answers a read the window does not hold from the host: through the window
+    // when the request fits in it, straight into `out` when it does not. Returns
+    // the bytes the host answered (0 at end of file) or -1 with errno set.
     std::int64_t Fill(int fd, std::uint8_t* out, std::uint32_t length, std::uint64_t generation);
 
     // Moves the position the way lseek does. False when the answer needs the host

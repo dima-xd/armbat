@@ -183,6 +183,37 @@ int main(int argc, char** argv) {
               static_cast<long long>(window.position()), 200 * 1024);
     }
 
+    printf("a large read leaves the window it held\n");
+    {
+        std::int64_t moved = 0;
+        window.Seek(0, SEEK_SET, &moved);
+        ReadAt(window, fd, buffer.data(), 4096, 1);
+        window.Seek(100 * 1024, SEEK_SET, &moved);
+        const std::int64_t got = ReadAt(window, fd, buffer.data(), 150 * 1024, 1);
+        Check(got == 150 * 1024, "a large read past the window returns the request", got,
+              150 * 1024);
+        ExpectBytes("a large read past the window returns the file's bytes", content, 100 * 1024,
+                    buffer.data(), 150 * 1024);
+        window.Seek(4096, SEEK_SET, &moved);
+        Check(window.Holds(1, 4096), "the window still holds what it held", 0, 1);
+        const std::int64_t again = ReadAt(window, fd, buffer.data(), 4096, 1);
+        Check(again == 4096, "a read from the held range returns the request", again, 4096);
+        ExpectBytes("a read from the held range returns the file's bytes", content, 4096,
+                    buffer.data(), 4096);
+    }
+
+    printf("a large read at the end of the file\n");
+    {
+        std::int64_t moved = 0;
+        window.Seek(static_cast<std::int64_t>(size) - 1000, SEEK_SET, &moved);
+        const std::int64_t got = ReadAt(window, fd, buffer.data(), 100 * 1024, 1);
+        Check(got == 1000, "a large read past the end is short", got, 1000);
+        ExpectBytes("a large read past the end returns the file's bytes", content, size - 1000,
+                    buffer.data(), 1000);
+        const std::int64_t again = ReadAt(window, fd, buffer.data(), 100 * 1024, 1);
+        Check(again == 0, "a large read at the end is empty", again, 0);
+    }
+
     ::close(fd);
     ::unlink(path);
     printf("%s (%d failures)\n", failures == 0 ? "PASS" : "FAIL", failures);
