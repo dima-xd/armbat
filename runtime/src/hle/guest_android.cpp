@@ -859,9 +859,8 @@ AConfiguration* ConfigurationOf(std::uint32_t cell) {
 // One argument of a forwarded call, read from its guest register. A guest
 // AConfiguration* is a handle and becomes the host configuration behind it. A
 // language or country code stays in guest memory and the host reads or writes
-// it in place: the getters write two bytes, the setters read a third to tell a
-// two-letter code from a three-letter one. `known` drops to false for a handle
-// the table does not hold or a code that is not mapped.
+// its two bytes in place. `known` drops to false for a handle the table does
+// not hold or a code that is not mapped.
 template <typename T>
 T ConfigurationArgument(HleCall& call, std::size_t index, bool& known) {
     const std::uint32_t word = call.Arg(index);
@@ -870,7 +869,7 @@ T ConfigurationArgument(HleCall& call, std::size_t index, bool& known) {
         known = known && config != nullptr;
         return config;
     } else if constexpr (std::is_same_v<T, char*> || std::is_same_v<T, const char*>) {
-        const T code = reinterpret_cast<T>(call.Mapped(word, std::is_same_v<T, char*> ? 2 : 3));
+        const T code = reinterpret_cast<T>(call.Mapped(word, 2));
         known = known && code != nullptr;
         return code;
     } else {
