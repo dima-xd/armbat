@@ -242,6 +242,11 @@ void SetGuestMemory(GuestMemory* memory);
 // The guest kernel owns the descriptors returned by AAsset_openFileDescriptor.
 void SetGuestKernel(GuestKernel* kernel);
 
+// The asset-table handle for the Java AssetManager behind a guest object handle,
+// converted once per handle; 0 if it cannot be converted. AAssetManager_fromJava
+// answers with it, and so does ANativeActivity.assetManager.
+std::uint32_t AdoptAssetManager(std::uint32_t object);
+
 void RegisterAndroidFunctions(HleRegistry& registry);
 
 // GLES 2.0 entry points, reached through eglGetProcAddress.

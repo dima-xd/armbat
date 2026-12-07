@@ -1802,6 +1802,33 @@ std::string GuestContainer::StartNativeActivity(const std::string& data_path) {
     const std::string obb = !impl_->obb_root.empty() ? impl_->obb_root : root + "/obb";
     const std::uint32_t obb_path = write_string(obb);
 
+    // android.app.NativeActivity hands native code the AssetManager of its own
+    // context, and the archive's activity answers getAssets with the archive's.
+    std::uint32_t assets = 0;
+    JNIEnv* const env = impl_->jni->HostEnvironment();
+    jobject const context = impl_->jni->ResolveGuestObject(impl_->activity_object);
+    if (env != nullptr && context != nullptr) {
+        jclass const type = env->GetObjectClass(context);
+        const jmethodID get_assets =
+            env->GetMethodID(type, "getAssets", "()Landroid/content/res/AssetManager;");
+        jobject const java_assets =
+            get_assets != nullptr ? env->CallObjectMethod(context, get_assets) : nullptr;
+        if (env->ExceptionCheck()) {
+            env->ExceptionDescribe();
+            env->ExceptionClear();
+        }
+        if (java_assets != nullptr) {
+            assets = AdoptAssetManager(impl_->jni->KeepObject(env, java_assets));
+            env->DeleteLocalRef(java_assets);
+        }
+        env->DeleteLocalRef(type);
+    }
+    // The platform never starts a native activity without one. The guest still
+    // starts, but every asset it opens through the activity will fail.
+    if (assets == 0) {
+        ARMBAT_LOG_ERROR("Armbat", "native activity: no asset manager from getAssets");
+    }
+
     write_word(activity + 0, callbacks);
     write_word(activity + 4, impl_->jni->GuestVm());
     write_word(activity + 8, impl_->jni->GuestEnv());
@@ -1810,14 +1837,14 @@ std::string GuestContainer::StartNativeActivity(const std::string& data_path) {
     write_word(activity + 20, external_path);
     write_word(activity + 24, 24);  // sdkVersion
     write_word(activity + 28, 0);   // instance
-    write_word(activity + 32, 1);   // asset manager: the HLE ignores the handle
+    write_word(activity + 32, assets);
     write_word(activity + 36, obb_path);
 
     ARMBAT_LOG_INFO("Armbat",
                         "native activity struct: callbacks=0x%08x vm=0x%08x env=0x%08x clazz=0x%08x "
                         "sdk=%d instance=0x%08x assets=0x%08x",
                         callbacks, impl_->jni->GuestVm(), impl_->jni->GuestEnv(),
-                        impl_->activity_object, 24, 0, 1);
+                        impl_->activity_object, 24, 0, assets);
 
     impl_->native_activity = activity;
     impl_->native_callbacks = callbacks;
