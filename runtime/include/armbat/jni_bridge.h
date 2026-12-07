@@ -99,6 +99,11 @@ private:
 // runtime waiting for it, so the thread's last act is to detach.
 void DetachHostThread();
 
+// The Java VM guest JNI calls are served from. It has to be known before the
+// archive's libraries are mapped: their initializers are guest code, and one
+// may find the VM through JNI_GetCreatedJavaVMs and call into it right away.
+void UseHostVm(JNIEnv* env);
+
 // The bridge of the running container. There is one guest world per process, and
 // a platform import that is handed a Java object has no other way to reach the
 // tables that give the object meaning.
