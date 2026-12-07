@@ -1144,13 +1144,17 @@ bool GuestKernel::Handle(std::uint32_t svc, A32Machine& machine) {
 
     // The first use of each syscall, once: a startup that stops making progress
     // is nearly always a call that got an answer the guest did not expect, and
-    // the set of calls it made is what tells one apart from the other.
+    // the set of calls it made is what tells one apart from the other. The flag
+    // is read before it is exchanged: the flags share cache lines, and an
+    // exchange on every futex and clock_gettime of every thread kept those lines
+    // moving between cores long after each flag was set.
     const std::size_t trace_slot =
         number < kArmNrBase
             ? (number < kTraceNumbers ? number : kTraceNumbers + kTracePrivate)
             : (number - kArmNrBase < kTracePrivate ? kTraceNumbers + (number - kArmNrBase)
                                                    : kTraceNumbers + kTracePrivate);
     if (trace_slot < kTraceNumbers + kTracePrivate &&
+        !traced_syscalls_[trace_slot].load(std::memory_order_relaxed) &&
         !traced_syscalls_[trace_slot].exchange(true, std::memory_order_relaxed)) {
         ARMBAT_LOG_INFO("Armbat",
                             "syscall %u first: r0=0x%08x r1=0x%08x r2=0x%08x r3=0x%08x -> %d",
