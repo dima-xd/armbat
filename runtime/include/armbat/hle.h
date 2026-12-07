@@ -205,6 +205,10 @@ private:
     // added later simply is not counted.
     mutable std::unique_ptr<std::atomic<std::uint32_t>[]> counts_;
     mutable std::size_t counts_size_ = 0;
+    // What the census does with each function, decided from its name with the
+    // counts: a gl*/egl* name is counted, and the buffer swap is also reported.
+    enum class Census : std::uint8_t { kNone, kGraphics, kSwap };
+    std::unique_ptr<Census[]> census_;
     // The platform shims dispatch by name, and a trampoline always hands over
     // the address of the same name string. Resolving it through a string hash on
     // every GL call is pure overhead, so the address is the key of a direct

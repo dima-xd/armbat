@@ -428,8 +428,13 @@ bool HleRegistry::Prepare(std::string* error) {
     // known. A function registered after this point is simply not counted.
     if (counts_size_ < functions_.size()) {
         counts_ = std::make_unique<std::atomic<std::uint32_t>[]>(functions_.size());
+        census_ = std::make_unique<Census[]>(functions_.size());
         for (std::size_t i = 0; i < functions_.size(); ++i) {
             counts_[i].store(0, std::memory_order_relaxed);
+            const std::string& name = names_[i];
+            census_[i] = name == "eglSwapBuffers"                                ? Census::kSwap
+                         : name.rfind("gl", 0) == 0 || name.rfind("egl", 0) == 0 ? Census::kGraphics
+                                                                                  : Census::kNone;
         }
         counts_size_ = functions_.size();
     }
@@ -655,22 +660,19 @@ bool HleRegistry::DispatchIndex(std::uint32_t index, A32Machine& machine) {
 
 // The graphics entry points are forwarded silently, so the log cannot say how
 // far rendering got. The first call of every gl*/egl* name is reported, and
-// buffer swaps are counted once per five seconds. The count is a relaxed
-// increment of a per-function atomic: this runs on every draw.
+// buffer swaps are counted once per five seconds. This runs on every platform
+// call, so which names are counted is decided once in Prepare, and the count is
+// a relaxed increment of a per-function atomic.
 void HleRegistry::CensusCall(std::uint32_t index) const {
-    if (counts_ == nullptr || index >= counts_size_) {
-        return;
-    }
-    const std::string& name = names_[index];
-    if (name.rfind("gl", 0) != 0 && name.rfind("egl", 0) != 0) {
+    if (counts_ == nullptr || index >= counts_size_ || census_[index] == Census::kNone) {
         return;
     }
     const std::uint32_t count = counts_[index].fetch_add(1, std::memory_order_relaxed) + 1;
     if (count == 1) {
-        ARMBAT_LOG_INFO("Armbat", "gfx: first %s", name.c_str());
+        ARMBAT_LOG_INFO("Armbat", "gfx: first %s", names_[index].c_str());
         return;
     }
-    if (name == "eglSwapBuffers" && (count <= 3 || count % 60 == 0)) {
+    if (census_[index] == Census::kSwap && (count <= 3 || count % 60 == 0)) {
         ARMBAT_LOG_INFO("Armbat", "gfx: eglSwapBuffers %u", count);
     }
 }
