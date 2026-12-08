@@ -140,6 +140,9 @@ Java_dev_armbat_GuestNatives_loadArchive(JNIEnv* env, jobject /*self*/, jstring 
     }
 
     InstallLogSink();
+    // Before the libraries are mapped: an initializer may find the VM through
+    // JNI_GetCreatedJavaVMs and make env calls while its library is loaded.
+    armbat::UseHostVm(env);
 
     const std::lock_guard lock(g_mutex);
     g_archive = apk;

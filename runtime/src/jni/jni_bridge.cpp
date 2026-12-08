@@ -693,6 +693,12 @@ bool SplitJavaSymbol(const std::string& symbol, std::vector<std::string>* segmen
 
 }  // namespace
 
+void UseHostVm(JNIEnv* env) {
+    if (g_vm == nullptr && env != nullptr) {
+        env->GetJavaVM(&g_vm);
+    }
+}
+
 void DetachHostThread() {
     if (g_vm == nullptr) {
         return;
@@ -4752,7 +4758,8 @@ struct JniBridge::Impl {
 
     std::string RegisterExports(JNIEnv* env, jobject class_loader) {
         this->loader = env->NewGlobalRef(class_loader);
-        env->GetJavaVM(&g_vm);
+        // Normally set by loadArchive already; guest threads may be reading it.
+        UseHostVm(env);
 
         jclass class_class = env->FindClass("java/lang/Class");
         jclass method_class = env->FindClass("java/lang/reflect/Method");
