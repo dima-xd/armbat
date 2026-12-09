@@ -28,6 +28,11 @@ import com.android.tools.smali.dexlib2.immutable.instruction.ImmutableInstructio
 import com.android.tools.smali.dexlib2.immutable.instruction.ImmutableInstruction31c
 import com.android.tools.smali.dexlib2.immutable.instruction.ImmutableInstruction35c
 import com.android.tools.smali.dexlib2.immutable.instruction.ImmutableInstruction3rc
+import com.android.tools.smali.dexlib2.immutable.ImmutableMethod
+import com.android.tools.smali.dexlib2.immutable.ImmutableMethodImplementation
+import com.android.tools.smali.dexlib2.immutable.instruction.ImmutableInstruction10x
+import com.android.tools.smali.dexlib2.iface.Method
+import com.android.tools.smali.dexlib2.rewriter.MethodRewriter
 import com.android.tools.smali.dexlib2.immutable.reference.ImmutableMethodReference
 import com.android.tools.smali.dexlib2.immutable.reference.ImmutableStringReference
 import com.android.tools.smali.dexlib2.immutable.reference.ImmutableTypeReference
@@ -78,7 +83,7 @@ import java.util.zip.ZipFile
 object GuestDex {
 
     /** Bump when the rewrite rules or the cache layout change. */
-    private const val CACHE_VERSION = 18
+    private const val CACHE_VERSION = 27
 
     private const val CACHE_MARKER = ".ok"
     private const val DEX_CLASS_LOADER_CLASS = "Ldalvik/system/DexClassLoader;"
@@ -115,11 +120,50 @@ object GuestDex {
     private const val CONNECTIVITY_MANAGER_CLASS = "Landroid/net/ConnectivityManager;"
     private const val GUEST_CONNECTIVITY = "Ldev/armbat/GuestConnectivity;"
 
+    private const val PLAY_SERVICES_UTIL_CLASS =
+        "Lcom/google/android/gms/common/GooglePlayServicesUtil;"
+    private const val PLAY_SERVICES_AVAILABILITY_CLASS =
+        "Lcom/google/android/gms/common/GoogleApiAvailability;"
+    private const val GUEST_PLAY_SERVICES = "Ldev/armbat/GuestPlayServices;"
+
     private const val DISPLAY_CLASS = "Landroid/view/Display;"
     private const val GUEST_DISPLAY = "Ldev/armbat/GuestDisplay;"
 
     private const val SSL_SOCKET_CLASS = "Ljavax/net/ssl/SSLSocket;"
     private const val GUEST_TLS = "Ldev/armbat/GuestTls;"
+
+    private const val URL_CLASS = "Ljava/net/URL;"
+    private const val INET_ADDRESS_CLASS = "Ljava/net/InetAddress;"
+    private const val GUEST_ADS = "Ldev/armbat/GuestAds;"
+
+    /**
+     * The Rovio RCS ad SDK's Java facade. Its `show()` displays an in-process
+     * ad view that never finishes inside the container; the rewrite below
+     * completes the ad through the same listener callbacks instead.
+     */
+    private const val ADS_SDK_CLASS = "Lcom/rovio/rcs/ads/AdsSdk;"
+
+    /**
+     * The connection types whose calls can be pointed at [GUEST_ADS]. The base
+     * class is here because all three calls are declared on it: a bytecode that
+     * holds the object as `URLConnection` references that class, and a set
+     * without it would let exactly those calls through untouched.
+     */
+    private val HTTP_CONNECTION_CLASSES = setOf(
+        "Ljava/net/URLConnection;",
+        "Ljava/net/HttpURLConnection;",
+        "Ljavax/net/ssl/HttpsURLConnection;",
+    )
+
+    /** The connection calls that can start or carry a request. */
+    private val HTTP_CONNECTION_CALLS = setOf(
+        "connect",
+        "getInputStream",
+        "getOutputStream",
+    )
+
+    /** The resolver calls an HTTP client uses below `openConnection`. */
+    private val INET_ADDRESS_CALLS = setOf("getByName", "getAllByName")
 
     private const val EGL10_CLASS = "Ljavax/microedition/khronos/egl/EGL10;"
     private const val EGL11_CLASS = "Ljavax/microedition/khronos/egl/EGL11;"
@@ -300,7 +344,17 @@ object GuestDex {
                     EGL11_CLASS,
                     EGL14_CLASS,
                     GL_SURFACE_VIEW_CLASS,
-                ),
+                    ADS_SDK_CLASS,
+                    PLAY_SERVICES_UTIL_CLASS,
+                    PLAY_SERVICES_AVAILABILITY_CLASS,
+                    // Networking and TLS. `adNetwork()` and `tlsProtocols()`
+                    // rewrite these, so an archive that talks to the network
+                    // through plain Java has to be scanned even when it holds
+                    // none of the markers above.
+                    URL_CLASS,
+                    INET_ADDRESS_CLASS,
+                    SSL_SOCKET_CLASS,
+                ) + HTTP_CONNECTION_CLASSES,
             )
         ) {
             ArmbatLog.i("Armbat", "dex paths: ${file.name} unchanged")
@@ -389,6 +443,8 @@ object GuestDex {
                         connectivityQuery(instruction)?.let { return it }
                         tlsProtocols(instruction)?.let { return it }
                         displayRotation(instruction)?.let { return it }
+                        playServices(instruction)?.let { return it }
+                        adNetwork(instruction)?.let { return it }
                         redirect(instruction)?.let { return it }
                         val path = pathOf(instruction) ?: return super.rewrite(instruction)
                         val replacement = rewritePath(path, rules)
@@ -408,6 +464,71 @@ object GuestDex {
                             )
                             else -> super.rewrite(instruction)
                         }
+                    }
+                }
+            }
+
+            override fun getMethodRewriter(rewriters: Rewriters): Rewriter<Method> {
+                val fallback = MethodRewriter(rewriters)
+                return object : Rewriter<Method> {
+                    override fun rewrite(method: Method): Method {
+                        // Only an instance method that returns nothing can be
+                        // replaced by "call the helper, then return". A static
+                        // method has no receiver to pass, and a method with a
+                        // value result would return with an empty register,
+                        // which the verifier rejects for every caller.
+                        val isInstance = (method.accessFlags and 0x0008) == 0 &&
+                            method.name != "<init>" && method.name != "<clinit>"
+                        val helper = when {
+                            method.definingClass != ADS_SDK_CLASS -> null
+                            !isInstance || method.returnType != "V" -> null
+                            method.name == "show" && method.parameterTypes.isEmpty() -> "skipAd"
+                            method.name == "load" && method.parameterTypes ==
+                                listOf("Ljava/lang/String;", "Ljava/lang/String;") -> "skipLoad"
+                            else -> null
+                        }
+                        if (helper != null) {
+                            val implementation = method.implementation
+                            val receiver = implementation?.let {
+                                it.registerCount - (method.parameters.size + 1)
+                            }
+                            if (implementation != null && receiver != null && receiver >= 0 &&
+                                receiver < implementation.registerCount
+                            ) {
+                                // The receiver sits in the first local register,
+                                // which can be above 15 in a long method: the
+                                // 4-bit encoding of INVOKE_STATIC cannot reach
+                                // it, the range form has no such limit.
+                                val skip = ImmutableInstruction3rc(
+                                    Opcode.INVOKE_STATIC_RANGE,
+                                    receiver,
+                                    1,
+                                    ImmutableMethodReference(
+                                        GUEST_ADS,
+                                        helper,
+                                        listOf("Ljava/lang/Object;"),
+                                        "V",
+                                    ),
+                                )
+                                val body = ImmutableMethodImplementation(
+                                    implementation.registerCount,
+                                    listOf(skip, ImmutableInstruction10x(Opcode.RETURN_VOID)),
+                                    emptyList(),
+                                    emptyList(),
+                                )
+                                return ImmutableMethod(
+                                    method.definingClass,
+                                    method.name,
+                                    method.parameters,
+                                    method.returnType,
+                                    method.accessFlags,
+                                    method.annotations,
+                                    method.hiddenApiRestrictions,
+                                    body,
+                                )
+                            }
+                        }
+                        return fallback.rewrite(method)
                     }
                 }
             }
@@ -448,6 +569,13 @@ object GuestDex {
      * invalidate every archive's dex on every container update — the rewrite of
      * one large dex takes tens of seconds — so [CACHE_VERSION] is what marks a
      * change of rules instead.
+     *
+     * Anything that changes a name this rewrite emits to the container's own
+     * classes counts as a rule change too, including a helper's parameter type:
+     * the cached file carries that signature, while the class it points at is
+     * loaded from the installed APK, so a new helper with an old rewritten dex
+     * fails at the call with NoSuchMethodError. Bump [CACHE_VERSION] whenever the
+     * emitted shape of a call changes, not only the conditions of the rewrite.
      */
     private fun cacheKey(
         packageName: String,
@@ -894,6 +1022,66 @@ object GuestDex {
     }
 
     /**
+     * Sends the archive's ad traffic to [GuestAds].
+     *
+     * `URL.openConnection` is the door almost every bundled SDK uses, and
+     * `InetAddress` is what OkHttp-style clients call below it. Every host that
+     * is not an ad network passes through untouched, so the game's own servers
+     * keep working; only a request to an ad network is answered as unreachable.
+     */
+    private fun adNetwork(instruction: Instruction): Instruction? {
+        val reference = (instruction as? ReferenceInstruction)?.reference
+            as? MethodReference ?: return null
+        if (reference.definingClass == URL_CLASS) {
+            if (reference.name != "openConnection" || reference.parameterTypes.isNotEmpty()) {
+                return null
+            }
+            return asStatic(
+                instruction,
+                ImmutableMethodReference(
+                    GUEST_ADS,
+                    reference.name,
+                    listOf(URL_CLASS),
+                    "Ljava/net/URLConnection;",
+                ),
+            )
+        }
+        if (reference.definingClass in HTTP_CONNECTION_CLASSES) {
+            if (reference.name !in HTTP_CONNECTION_CALLS) {
+                return null
+            }
+            return asStatic(
+                instruction,
+                ImmutableMethodReference(
+                    GUEST_ADS,
+                    reference.name,
+                    // The base class takes all three connection types, and the
+                    // calls themselves are declared there.
+                    listOf("Ljava/net/URLConnection;") + reference.parameterTypes,
+                    reference.returnType,
+                ),
+            )
+        }
+        if (reference.definingClass == INET_ADDRESS_CLASS) {
+            if (reference.name !in INET_ADDRESS_CALLS ||
+                reference.parameterTypes != listOf("Ljava/lang/String;")
+            ) {
+                return null
+            }
+            return asStatic(
+                instruction,
+                ImmutableMethodReference(
+                    GUEST_ADS,
+                    reference.name,
+                    reference.parameterTypes,
+                    reference.returnType,
+                ),
+            )
+        }
+        return null
+    }
+
+    /**
      * Redirects a connectivity question to [GuestConnectivity].
      *
      * Unlike the framework calls above, the receiver takes part in the answer:
@@ -1003,6 +1191,63 @@ object GuestDex {
             }
             else -> null
         }
+    }
+
+    /**
+     * Answers Play services' "can the user fix this?" question for a device
+     * that cannot have Play services.
+     *
+     * The container presents one package, the archive, and refuses every guest
+     * service. There is no Play Store to install or update the phone's Play
+     * services from, so an unavailable or outdated Play services is not a
+     * user-recoverable error here, however the bundled client library
+     * classifies it. Reporting it as recoverable sends an old archive into its
+     * error dialog; Angry Birds Go 2.9.1 was shrunk without the
+     * `common_google_play_services_unsupported_text` field that dialog
+     * resolves, and the main thread dies with `NoSuchFieldError` before the
+     * game appears. The answer below lets the archive take its "unsupported"
+     * branch and carry on without Play services, which is what this device
+     * actually offers.
+     *
+     * Both the static `GooglePlayServicesUtil` call and the
+     * `GoogleApiAvailability` instance call are pointed here. The instance's
+     * receiver is ignored and typed as Object, so this package does not need
+     * the Play services jar to name it.
+     */
+    private fun playServices(instruction: Instruction): Instruction? {
+        val reference = (instruction as? ReferenceInstruction)?.reference
+            as? MethodReference ?: return null
+        // The static `GooglePlayServicesUtil.isUserRecoverableError(int)` and the
+        // `GoogleApiAvailability.isUserResolvableError(int)` instance call are two
+        // different names; matching only the first left the second, which is the
+        // one every current Play services build actually calls, untouched.
+        val namesItself = reference.definingClass == PLAY_SERVICES_UTIL_CLASS &&
+            reference.name == "isUserRecoverableError"
+        val namesAvailability = reference.definingClass == PLAY_SERVICES_AVAILABILITY_CLASS &&
+            reference.name == "isUserResolvableError"
+        if ((!namesItself && !namesAvailability) ||
+            reference.parameterTypes.size != 1 ||
+            reference.parameterTypes[0].toString() != "I" ||
+            reference.returnType.toString() != "Z"
+        ) {
+            return null
+        }
+        val target = when (reference.definingClass) {
+            PLAY_SERVICES_UTIL_CLASS -> ImmutableMethodReference(
+                GUEST_PLAY_SERVICES,
+                reference.name,
+                reference.parameterTypes,
+                reference.returnType,
+            )
+            PLAY_SERVICES_AVAILABILITY_CLASS -> ImmutableMethodReference(
+                GUEST_PLAY_SERVICES,
+                "isUserRecoverableError",
+                listOf("Ljava/lang/Object;") + reference.parameterTypes,
+                reference.returnType,
+            )
+            else -> return null
+        }
+        return asStatic(instruction, target)
     }
 
     private fun rewritePath(value: String, rules: List<Pair<String, String>>): String {
