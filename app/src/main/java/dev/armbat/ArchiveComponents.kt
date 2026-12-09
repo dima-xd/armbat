@@ -164,8 +164,12 @@ internal class ArchiveComponents(
         private fun component(info: ResolveInfo): ComponentInfo? =
             info.activityInfo ?: info.serviceInfo ?: info.providerInfo
 
-        /** A disabled component is listed only for MATCH_DISABLED_COMPONENTS, as on a device. */
+        /**
+         * A disabled component is listed only for MATCH_DISABLED_COMPONENTS, as
+         * on a device; a component of a disabled application is disabled
+         * (ComponentInfo.isEnabled).
+         */
         private fun listed(info: ComponentInfo, flags: Int) =
-            info.enabled || flags and PackageManager.MATCH_DISABLED_COMPONENTS != 0
+            info.isEnabled || flags and PackageManager.MATCH_DISABLED_COMPONENTS != 0
     }
 }
