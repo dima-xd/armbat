@@ -253,8 +253,7 @@ final class GuestPackageManager extends PackageManager {
         }
         android.content.pm.ActivityInfo copy = new android.content.pm.ActivityInfo(found);
         copy.packageName = guestPackage();
-        copy.applicationInfo =
-                merged(found.applicationInfo != null ? found.applicationInfo : archive, flags);
+        copy.applicationInfo = componentApplication(flags);
         return copy;
     }
 
@@ -319,13 +318,15 @@ final class GuestPackageManager extends PackageManager {
                 || (flags & PackageManager.MATCH_DISABLED_COMPONENTS) != 0;
     }
 
-    /** A receiver answered as an installed package's: a copy under the guest's name. */
-    private android.content.pm.ActivityInfo receiverInfo(ArchiveReceiver receiver, int flags) {
+    /**
+     * A receiver answered as an installed package's: a copy under the guest's
+     * name, in its own copy of {@code application} (see componentApplication).
+     */
+    private android.content.pm.ActivityInfo receiverInfo(ArchiveReceiver receiver,
+                                                         ApplicationInfo application, int flags) {
         android.content.pm.ActivityInfo copy = new android.content.pm.ActivityInfo(receiver.info);
         copy.packageName = guestPackage();
-        copy.applicationInfo = merged(
-                receiver.info.applicationInfo != null ? receiver.info.applicationInfo : archive,
-                flags);
+        copy.applicationInfo = new ApplicationInfo(application);
         if ((flags & PackageManager.GET_META_DATA) == 0) {
             copy.metaData = null;
         }
@@ -364,6 +365,21 @@ final class GuestPackageManager extends PackageManager {
             copy.metaData = null;
         }
         return copy;
+    }
+
+    /**
+     * The application an archive's own component belongs to: the one
+     * getApplicationInfo answers. A parsed component carries uid -1 and a data
+     * directory that does not exist, and on a device a component's uid is its
+     * process's. Only the container's own package is looked up, which is
+     * always installed; the parsed archive is the fallback.
+     */
+    private ApplicationInfo componentApplication(int flags) {
+        try {
+            return archiveApplicationInfo(flags & PackageManager.GET_META_DATA);
+        } catch (NameNotFoundException unreachable) {
+            return merged(archive, flags);
+        }
     }
 
     @Override
@@ -913,7 +929,7 @@ final class GuestPackageManager extends PackageManager {
     public android.content.pm.ActivityInfo getReceiverInfo(android.content.ComponentName arg0, int arg1) throws android.content.pm.PackageManager.NameNotFoundException {
         ArchiveReceiver declared = archiveReceiver(arg0, arg1);
         if (declared != null) {
-            return receiverInfo(declared, arg1);
+            return receiverInfo(declared, componentApplication(arg1), arg1);
         }
         return base.getReceiverInfo(arg0, arg1);
     }
@@ -1040,7 +1056,7 @@ final class GuestPackageManager extends PackageManager {
             ArchiveReceiver declared = archiveReceiver(component, arg1);
             if (declared != null) {
                 android.content.pm.ResolveInfo resolved = new android.content.pm.ResolveInfo();
-                resolved.activityInfo = receiverInfo(declared, arg1);
+                resolved.activityInfo = receiverInfo(declared, componentApplication(arg1), arg1);
                 found.add(resolved);
             }
             return found;
@@ -1050,6 +1066,7 @@ final class GuestPackageManager extends PackageManager {
         if (target == null) {
             found.addAll(base.queryBroadcastReceivers(arg0, arg1));
         }
+        ApplicationInfo application = null;
         for (ArchiveReceiver receiver : archiveReceivers()) {
             if (!isListed(receiver, arg1)) {
                 continue;
@@ -1060,8 +1077,11 @@ final class GuestPackageManager extends PackageManager {
                 int match = filter.match(arg0.getAction(), arg0.getType(), arg0.getScheme(),
                         arg0.getData(), arg0.getCategories(), "GuestPackageManager");
                 if (match >= 0) {
+                    if (application == null) {
+                        application = componentApplication(arg1);
+                    }
                     android.content.pm.ResolveInfo resolved = new android.content.pm.ResolveInfo();
-                    resolved.activityInfo = receiverInfo(receiver, arg1);
+                    resolved.activityInfo = receiverInfo(receiver, application, arg1);
                     resolved.priority = filter.getPriority();
                     resolved.match = match;
                     if ((arg1 & PackageManager.GET_RESOLVED_FILTER) != 0) {
