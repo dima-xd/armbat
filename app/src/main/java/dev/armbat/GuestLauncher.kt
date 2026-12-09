@@ -36,12 +36,14 @@ import android.view.View
 import android.view.ViewGroup
 import android.view.Window
 import android.view.WindowManager
+import android.view.WindowMetrics
 import android.widget.FrameLayout
 import dalvik.system.DexClassLoader
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.net.URL
+import java.lang.reflect.Method
 import java.util.concurrent.ConcurrentHashMap
 import java.util.zip.ZipFile
 import kotlin.math.min
@@ -368,8 +370,21 @@ class GuestLauncher(private val host: Activity) {
          */
         override fun getPackageName(): String = guestPackage
 
-        /** The virtual screen the application was written for, not the panel. */
-        override fun getDisplay(): Display = guestDisplay
+        /**
+         * The display a guest surface may be drawn on: the panel, not the
+         * virtual screen.
+         *
+         * Guest code that asks how big its screen is goes through the window
+         * manager, which still answers with the virtual display and its guest
+         * metrics (see guestWindowManager). A WebView, however, creates a
+         * window context on the display it reads from its context; when that
+         * was the virtual display, Chromium rendered into a display whose
+         * SurfaceTexture nobody consumes, and the page was never visible --
+         * the Rovio ad view in Angry Birds Go blocked the game on it. Reports
+         * the panel, so the guest's secondary windows are composed by the
+         * real display and land in the host window tree.
+         */
+        override fun getDisplay(): Display = baseContext.display
 
         override fun getResources(): Resources = guestResources
 
@@ -684,7 +699,7 @@ class GuestLauncher(private val host: Activity) {
     }
 
     /**
-     * The window manager a guest Activity sees.
+     * The window manager a guest Activity reads its screen size from.
      *
      * The platform answers getDefaultDisplay() from the manager's own context,
      * so a manager that belongs to the container's activity answers for the
@@ -693,26 +708,19 @@ class GuestLauncher(private val host: Activity) {
      * scales every touch by 1920/screenHeight before it hit-tests its own
      * canvas, so with the panel's size no touch reached the button it landed on.
      *
-     * The manager for the virtual display is the platform's own: a display
-     * context answers getDisplayNoVerify() with that display, which is exactly
-     * what the guest has to see. It used to be a WindowManagerImpl subclass with
-     * getDefaultDisplay() overridden, but the constructor such a subclass needs
-     * is gone from the runtime on API 36 (NoSuchMethodError), so the guest
-     * silently kept the container's manager.
+     * A display context answers getDisplayNoVerify() with that display, which is
+     * exactly what those engines read. The manager itself has to be the
+     * platform's real WindowManagerImpl: `Window.setWindowManager` casts its
+     * argument to that class before it does anything else, and the class is
+     * final, so a proxy or a delegate is a ClassCastException there. That is why
+     * this manager is only installed into the activity's field: it answers
+     * questions, while the window itself stays on the container's manager (see
+     * the call site), because the virtual display's surface has no consumer and
+     * a window added on it can never be seen.
      */
-    private fun guestWindowManager(screen: Display): WindowManager {
-        val manager = runCatching {
-            host.createDisplayContext(screen).getSystemService(WindowManager::class.java)
-        }.getOrNull()
-        if (manager == null) {
-            // A platform that refuses a display context still has to run the
-            // guest: the panel's answers are then wrong, but only for a guest
-            // that asks the window manager how big its screen is.
-            ArmbatLog.w(TAG, "guest keeps the container's window manager")
-            return host.windowManager
-        }
-        return manager
-    }
+    private fun guestWindowManager(screen: Display): WindowManager? = runCatching {
+        host.createDisplayContext(screen).getSystemService(WindowManager::class.java)
+    }.getOrNull()
 
     /**
      * Hosts the guest's decor view at the virtual aspect ratio and maps touches
@@ -1329,7 +1337,11 @@ class GuestLauncher(private val host: Activity) {
         val refreshRate = guestRefreshRate(GuestScreen.refreshRate(host, archivePackage))
         val screen = ApkResources.Screen(virtualWidth, virtualHeight, densityDpi)
         stage(LaunchStage.RESOURCES)
-        val resources = ApkResources.of(host, apkPath, screen) ?: host.resources
+        // A failed attach is fatal: serving the container's own resources would
+        // hand the guest the wrong package's assets and hide the real reason
+        // behind a screen that never loads.
+        val resources = ApkResources.of(host, apkPath, screen)
+            ?: error("apk resources not attached: $apkPath")
         val archivePackageInfo = runCatching {
             host.packageManager.getPackageArchiveInfo(
                 apkPath,
@@ -1924,12 +1936,23 @@ class GuestLauncher(private val host: Activity) {
         // BadTokenException from an archive's background thread. The package
         // stays the container's here: this window is registered with the
         // platform, which knows no package but the installed one.
-        window.setWindowManager(
-            guestWindowManager(session.screen.display.display),
-            hostToken,
-            host.packageName,
+        // The platform casts the argument to WindowManagerImpl, which is final,
+        // so a proxy or a delegate throws ClassCastException right here, before
+        // the window is configured at all. The container's own manager is that
+        // class, and the local manager it builds keeps this window as the
+        // parent, so a guest dialog inherits the host's token instead of failing
+        // with BadTokenException.
+        window.setWindowManager(host.windowManager, hostToken, host.packageName)
+        // The manager the guest asks about its screen is a second, real manager,
+        // built on the display context: its answers describe the virtual screen
+        // the guest lays out for. Adds stay on the window's manager above --
+        // they have to reach the container's tree to be visible at all.
+        field(
+            activity,
+            "mWindowManager",
+            guestWindowManager(session.screen.display.display)
+                ?: window.windowManager,
         )
-        field(activity, "mWindowManager", window.windowManager)
         field(activity, "mWindow", window)
         window.callback = activity
         val attributes = window.attributes
