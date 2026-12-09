@@ -4756,8 +4756,13 @@ struct JniBridge::Impl {
 
     // ---- registration ------------------------------------------------------
 
-    std::string RegisterExports(JNIEnv* env, jobject class_loader) {
-        this->loader = env->NewGlobalRef(class_loader);
+    // `only`, when given, is bound instead of every library's entry points, to
+    // the classes the launch already bound.
+    std::string RegisterExports(JNIEnv* env, jobject class_loader,
+                                const std::vector<GuestContainer::GuestExport>* only = nullptr) {
+        if (only == nullptr) {
+            this->loader = env->NewGlobalRef(class_loader);
+        }
         // Normally set by loadArchive already; guest threads may be reading it.
         UseHostVm(env);
 
@@ -4901,9 +4906,11 @@ struct JniBridge::Impl {
             (void)type_name;
         };
 
-        for (const LoadedLibrary& library : container.Modules().Libraries()) {
-            for (const auto& [symbol, address] : container.Loader().Exports(library)) {
-                consider(symbol, address);
+        if (only == nullptr) {
+            for (const LoadedLibrary& library : container.Modules().Libraries()) {
+                for (const auto& [symbol, address] : container.Loader().Exports(library)) {
+                    consider(symbol, address);
+                }
             }
         }
         // The bionic path maps libraries with the guest's own linker, so they
@@ -4912,8 +4919,13 @@ struct JniBridge::Impl {
         // a copy: resolving a Java_* symbol asks the guest class loader for the
         // class, its static initializer may load a library of its own, and that
         // appends to the container's list.
-        const std::vector<GuestContainer::GuestExport> exports = container.BionicExports();
+        const std::vector<GuestContainer::GuestExport> exports =
+            only != nullptr ? *only : container.BionicExports();
         for (const GuestContainer::GuestExport& entry : exports) {
+            // Another library took the name when the Java side loaded it.
+            if (container.TakenElsewhere(entry)) {
+                continue;
+            }
             consider(entry.symbol, entry.address);
         }
 
@@ -5382,6 +5394,23 @@ std::string JniBridge::RegisterExports(JNIEnv* env, jobject loader) {
     ResolveMediaFormat(env);
     const std::lock_guard lock(impl_->mutex);
     return impl_->RegisterExports(env, loader);
+}
+
+std::string JniBridge::BindSharedExports(JNIEnv* env, const std::string& library) {
+    const std::vector<GuestContainer::GuestExport> shared =
+        impl_->container.TakeSharedExports(library);
+    if (env == nullptr || shared.empty()) {
+        return {};
+    }
+    const std::lock_guard lock(impl_->mutex);
+    // Before the launch has bound the archive's classes there is nothing to
+    // bind into; the launch leaves the names to this library when it does.
+    if (impl_->loader == nullptr) {
+        return {};
+    }
+    return "natives: " + library + " binds the " + std::to_string(shared.size()) +
+           " it shares with another library\n" +
+           impl_->RegisterExports(env, impl_->loader, &shared);
 }
 
 std::string JniBridge::SilenceLibraries(const std::vector<std::string>& libraries) {

@@ -13,6 +13,7 @@
 #include <initializer_list>
 #include <mutex>
 #include <unordered_map>
+#include <unordered_set>
 
 #include <android/log.h>
 
@@ -154,6 +155,23 @@ struct PendingOnLoad {
     std::string soname;
     std::uint32_t entry = 0;
 };
+
+// The file name of a library System.loadLibrary names without prefix and
+// suffix. A native caller may hand over the file name itself, or a path.
+std::string LibraryFile(const std::string& library) {
+    std::string file = library;
+    const std::size_t slash = file.find_last_of('/');
+    if (slash != std::string::npos) {
+        file = file.substr(slash + 1);
+    }
+    if (file.compare(0, 3, "lib") != 0) {
+        file = "lib" + file;
+    }
+    if (file.size() < 3 || file.compare(file.size() - 3, 3, ".so") != 0) {
+        file += ".so";
+    }
+    return file;
+}
 
 // Reads a whole file into memory. Used to inspect an application library's
 // dynamic symbols: on the bionic path the guest's linker owns the mapping, so
@@ -1424,6 +1442,12 @@ struct GuestContainer::Impl {
     // Java_* entry points of the libraries the bionic path loaded, for the JNI
     // bridge to register with the host runtime.
     std::vector<GuestExport> bionic_exports;
+    // The library each name two of them export is bound from, once the guest's
+    // Java side has loaded one (see TakeSharedExports).
+    std::unordered_map<std::string, std::string> taken;
+    // Guards both: System.load appends to the list from whichever thread the
+    // archive calls it on, while System.loadLibrary and the bridge read it.
+    mutable std::mutex exports_mutex;
     // Guest threads created by clone(). Each owns its machine; the machines stay
     // alive for as long as their thread runs, and the entry is dropped when the
     // thread exits so that the JIT code cache of a dead thread is released with
@@ -1654,8 +1678,35 @@ bool GuestContainer::RunOnGuestThread(std::uint32_t entry, const std::vector<std
     *result_high = target.Reg(1);
     return true;
 }
-const std::vector<GuestContainer::GuestExport>& GuestContainer::BionicExports() const {
+std::vector<GuestContainer::GuestExport> GuestContainer::BionicExports() const {
+    const std::lock_guard lock(impl_->exports_mutex);
     return impl_->bionic_exports;
+}
+
+std::vector<GuestContainer::GuestExport> GuestContainer::TakeSharedExports(
+    const std::string& library) {
+    const std::string file = LibraryFile(library);
+    const std::lock_guard lock(impl_->exports_mutex);
+    std::unordered_set<std::string> elsewhere;
+    for (const GuestExport& entry : impl_->bionic_exports) {
+        if (entry.library != file) {
+            elsewhere.insert(entry.symbol);
+        }
+    }
+    std::vector<GuestExport> shared;
+    for (const GuestExport& entry : impl_->bionic_exports) {
+        if (entry.library == file && elsewhere.count(entry.symbol) != 0) {
+            impl_->taken[entry.symbol] = file;
+            shared.push_back(entry);
+        }
+    }
+    return shared;
+}
+
+bool GuestContainer::TakenElsewhere(const GuestExport& entry) const {
+    const std::lock_guard lock(impl_->exports_mutex);
+    const auto found = impl_->taken.find(entry.symbol);
+    return found != impl_->taken.end() && found->second != entry.library;
 }
 
 std::string GuestContainer::NotifyNative(int index, std::uint32_t argument, bool has_argument) {
@@ -1950,17 +2001,7 @@ bool GuestContainer::CallOnLoad(const std::string& library, std::uint32_t* versi
     // System.loadLibrary takes the name without prefix and suffix; the mapped
     // images are known by their file name. A native caller may hand over either
     // form, and the soname is a third.
-    std::string file = library;
-    const std::size_t slash = file.find_last_of('/');
-    if (slash != std::string::npos) {
-        file = file.substr(slash + 1);
-    }
-    if (file.compare(0, 3, "lib") != 0) {
-        file = "lib" + file;
-    }
-    if (file.size() < 3 || file.compare(file.size() - 3, 3, ".so") != 0) {
-        file += ".so";
-    }
+    const std::string file = LibraryFile(library);
     // The entry is taken out of the list before it runs. It is guest code, and
     // an archive loads libraries from it: a protector's JNI_OnLoad calls
     // System.loadLibrary for the next stage, and a stub the archive unpacked
@@ -2063,7 +2104,8 @@ GuestContainer::LoadResult GuestContainer::LoadGuestLibrary(const std::string& p
         }
         const std::uint32_t address = impl_->bionic->Dlsym(handle, name);
         if (address != 0) {
-            impl_->bionic_exports.push_back(GuestExport{name, address});
+            const std::lock_guard lock(impl_->exports_mutex);
+            impl_->bionic_exports.push_back(GuestExport{name, address, file});
         }
     }
     return LoadResult::Loaded;
@@ -2179,7 +2221,11 @@ std::string GuestContainer::LoadApk(const std::string& apk_path, const std::stri
     launch_stamp("libraries extracted");
     report += "bionic: app libraries " + std::to_string(extracted.size()) + "\n";
     impl_->on_load.clear();
-    impl_->bionic_exports.clear();
+    {
+        const std::lock_guard lock(impl_->exports_mutex);
+        impl_->bionic_exports.clear();
+        impl_->taken.clear();
+    }
     impl_->bionic_handles.clear();
     impl_->loaded_libraries.clear();
 
@@ -2239,7 +2285,8 @@ std::string GuestContainer::LoadApk(const std::string& apk_path, const std::stri
             }
             const std::uint32_t address = impl_->bionic->Dlsym(handle, name);
             if (address != 0) {
-                impl_->bionic_exports.push_back(GuestExport{name, address});
+                const std::lock_guard lock(impl_->exports_mutex);
+                impl_->bionic_exports.push_back(GuestExport{name, address, library.file});
                 ++java_symbols;
             }
         }

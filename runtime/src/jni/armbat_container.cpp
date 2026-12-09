@@ -248,6 +248,10 @@ Java_dev_armbat_GuestNatives_libraryLoaded(JNIEnv* env, jobject /*self*/, jstrin
     static ARMBAT_LOCKABLE(std::recursive_mutex, mutex);
     const std::lock_guard lock(mutex);
     const std::string name = StringOf(env, library);
+    // The launch bound every library's Java_* entry points, so of two that
+    // export one name the later one has it; the platform looks it up from the
+    // libraries loaded this way, so the one loaded here takes it.
+    LogLines(container->Jni().BindSharedExports(env, name));
     std::uint32_t version = 0;
     if (!container->CallOnLoad(name, &version)) {
         return -1;
@@ -297,6 +301,9 @@ Java_dev_armbat_GuestNatives_loadFromPath(JNIEnv* env, jobject /*self*/, jstring
     if (result == armbat::GuestContainer::LoadResult::Failed) {
         return env->NewStringUTF(reason.c_str());
     }
+    // Loaded the way libraryLoaded's are, so it takes the Java_* names it shares
+    // with another library; the pass below binds them from it.
+    container->TakeSharedExports(file);
     // The platform runs JNI_OnLoad as part of System.load; the entry binds the
     // library's natives to the classes of the loader in use.
     std::uint32_t version = 0;
