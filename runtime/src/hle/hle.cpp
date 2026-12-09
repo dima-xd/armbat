@@ -546,6 +546,11 @@ std::string GraphicsCallSummary() {
     return registry != nullptr ? registry->CallSummary() : std::string();
 }
 
+std::uint32_t GraphicCallCount(const char* name) {
+    HleRegistry* const registry = g_diagnostics_registry.load(std::memory_order_acquire);
+    return registry != nullptr ? registry->CallCount(name) : 0;
+}
+
 std::vector<std::string> RecentCallsOfThread(std::int32_t thread, std::size_t count) {
     HleRegistry* const registry = g_diagnostics_registry.load(std::memory_order_acquire);
     if (registry == nullptr) {
@@ -680,7 +685,13 @@ std::string HleRegistry::CallSummary() const {
         "glCreateProgram", "glCreateShader", "glShaderSource", "glCompileShader",
         "glAttachShader", "glLinkProgram", "glUseProgram", "glDeleteProgram",
         "glDeleteShader", "glGetProgramiv", "glGetShaderiv", "glGetActiveUniform",
-        "glGetUniformLocation", "glDrawElements", "glDrawArrays", "eglSwapBuffers"};
+        "glGetUniformLocation", "glDrawElements", "glDrawArrays", "eglSwapBuffers",
+        // Textures: an engine that renders a frame but never creates a texture
+        // is waiting on artwork it never got, and the counters are the only
+        // evidence a silent skip leaves behind.
+        "glGenTextures", "glTexImage2D", "glTexSubImage2D", "glCompressedTexImage2D",
+        "glCompressedTexSubImage2D",
+        "glBindTexture", "glDeleteTextures"};
     std::string out;
     for (const char* name : kInteresting) {
         const auto it = by_name_.find(name);
@@ -699,6 +710,14 @@ std::string HleRegistry::CallSummary() const {
         out += std::to_string(count);
     }
     return out;
+}
+
+std::uint32_t HleRegistry::CallCount(const char* name) const {
+    const auto it = by_name_.find(name);
+    if (it == by_name_.end() || counts_ == nullptr || it->second >= counts_size_) {
+        return 0;
+    }
+    return counts_[it->second].load(std::memory_order_relaxed);
 }
 
 std::string HleRegistry::LastFunctionName() const {

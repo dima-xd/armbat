@@ -155,6 +155,13 @@ public:
     // here.
     std::string CallSummary() const;
 
+    // One function's call count, or 0 when it never ran or was never
+    // registered. A watchdog that samples this for a group of related calls can
+    // tell "the guest is idle" from "the guest is drawing but stuck waiting for
+    // something that never arrived", which is the shape of every silent
+    // platform-capability failure.
+    std::uint32_t CallCount(const char* name) const;
+
 private:
     struct RecentCall;
     bool Dispatch(std::uint32_t svc, A32Machine& machine);
@@ -312,6 +319,11 @@ bool LogAllowed(const char* category, unsigned limit);
 // Counts of the graphics calls that build a shader and issue a draw, as one
 // compact line: whether a program was ever created and a frame ever drawn.
 std::string GraphicsCallSummary();
+
+// The count of one platform call by name, 0 when it never ran. The watchdog
+// samples it to separate a guest that is idle from one that keeps drawing but
+// stopped getting resources.
+std::uint32_t GraphicCallCount(const char* name);
 
 // The registry a fault report reads: a guest that dies deep inside a library is
 // usually explained by the platform calls that led there, and those are only
