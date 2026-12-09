@@ -52,6 +52,8 @@ final class GuestPackageManager extends PackageManager {
      */
     private final android.content.pm.PermissionInfo[] declaredPermissions;
     private volatile java.util.List<ArchiveReceiver> archiveReceivers;
+    /** Whether this archive is shown the phone's Google Services Framework. */
+    private final boolean servicesFrameworkShown;
 
     /** A receiver the archive declares, with the filters only its manifest carries. */
     private static final class ArchiveReceiver {
@@ -68,8 +70,9 @@ final class GuestPackageManager extends PackageManager {
     @SuppressWarnings("deprecation")
     GuestPackageManager(PackageManager base, ApplicationInfo archive, String archivePath,
                         android.content.res.Resources archiveResources, String nativeLibraryDir,
-                        String hostPackage) {
+                        String hostPackage, boolean servicesFrameworkShown) {
         this.base = base;
+        this.servicesFrameworkShown = servicesFrameworkShown;
         this.archive = archive;
         this.archivePath = archivePath;
         this.archiveResources = archiveResources;
@@ -173,7 +176,11 @@ final class GuestPackageManager extends PackageManager {
             "com.google.android.gsf.login",
     };
 
-    static boolean isAbsentPackage(String packageName) {
+    boolean isAbsentPackage(String packageName) {
+        // The one exception is the user's, per archive: see GuestServicesFramework.
+        if (servicesFrameworkShown && GuestServicesFramework.PACKAGE.equals(packageName)) {
+            return false;
+        }
         for (String absent : ABSENT_PACKAGES) {
             if (absent.equals(packageName)) {
                 return true;
