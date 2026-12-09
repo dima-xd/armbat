@@ -36,6 +36,7 @@ import android.view.View
 import android.view.ViewGroup
 import android.view.Window
 import android.view.WindowManager
+import android.view.WindowManagerImpl
 import android.view.WindowMetrics
 import android.widget.FrameLayout
 import dalvik.system.DexClassLoader
@@ -699,27 +700,38 @@ class GuestLauncher(private val host: Activity) {
     }
 
     /**
-     * The window manager a guest Activity reads its screen size from.
+     * The window manager a guest Activity uses for its own windows.
      *
-     * The platform answers getDefaultDisplay() from the manager's own context,
-     * so a manager that belongs to the container's activity answers for the
-     * panel -- 2772x1272 -- while the guest draws into a virtual screen of
-     * 1280x720. Engines of the 2.x era read the display to map input: N.O.V.A 3
-     * scales every touch by 1920/screenHeight before it hit-tests its own
-     * canvas, so with the panel's size no touch reached the button it landed on.
+     * Two answers have to disagree here. getDefaultDisplay() has to describe
+     * the virtual screen, because engines of the 2.x era read the display to
+     * map input: N.O.V.A 3 scales every touch by 1920/screenHeight before it
+     * hit-tests its own canvas, so with the panel's size no touch reached the
+     * button it landed on. Adds, however, have to reach the container's
+     * display: the virtual display's surface has no consumer, and a window
+     * added on it is never visible. The platform derives both from the
+     * manager's context, so the split is only possible in a subclass -- the
+     * context is the host Activity, while getDefaultDisplay() is overridden
+     * with the guest's display.
      *
-     * A display context answers getDisplayNoVerify() with that display, which is
-     * exactly what those engines read. The manager itself has to be the
-     * platform's real WindowManagerImpl: `Window.setWindowManager` casts its
-     * argument to that class before it does anything else, and the class is
-     * final, so a proxy or a delegate is a ClassCastException there. That is why
-     * this manager is only installed into the activity's field: it answers
-     * questions, while the window itself stays on the container's manager (see
-     * the call site), because the virtual display's surface has no consumer and
-     * a window added on it can never be seen.
+     * The default token is the host's activity token. A Dialog captures this
+     * manager from Context.getSystemService(WINDOW_SERVICE) in its constructor
+     * and calls addView on it from show(); without a parent window and without
+     * a default token the platform would add the dialog with a null token and
+     * WindowManager throws BadTokenException.
+     *
+     * WindowManagerImpl itself is @hide but public at runtime, and the app is
+     * debuggable, which is what lets the subclass link against it. The
+     * (Context) constructor is the one that exists on every supported release.
      */
-    private fun guestWindowManager(screen: Display): WindowManager? = runCatching {
-        host.createDisplayContext(screen).getSystemService(WindowManager::class.java)
+    private class GuestWindowManager(
+        context: Context,
+        private val guestDisplay: Display,
+    ) : WindowManagerImpl(context) {
+        override fun getDefaultDisplay(): Display = guestDisplay
+    }
+
+    private fun guestWindowManager(screen: Display): WindowManagerImpl? = runCatching {
+        GuestWindowManager(host, screen).also { it.setDefaultToken(hostToken) }
     }.getOrNull()
 
     /**
@@ -1084,6 +1096,41 @@ class GuestLauncher(private val host: Activity) {
     private var pumping = false
 
     /**
+     * A request the archive sent outside the container and expects an answer to.
+     *
+     * `who` is the fragment the result belongs to, or null for an activity. The
+     * code is the guest's own: the host was asked with a code of its own, and
+     * the translation happens when the platform answers.
+     */
+    private class ExternalRequest(
+        val activity: Activity?,
+        val who: String?,
+        val requestCode: Int,
+    )
+
+    /**
+     * External requests waiting for the host activity's result, keyed by the
+     * host's code.
+     *
+     * Requests and answers both run on the host UI thread, so the map needs no
+     * locking. Host codes start below 0x10000: androidx's
+     * ActivityResultRegistry hands out its own codes from 0x10000 upwards, and
+     * a container request must never be mistaken for one of those.
+     */
+    private val externalRequests = HashMap<Int, ExternalRequest>()
+    private var nextExternalRequestCode = 0x7700
+
+    private fun allocateExternalRequestCode(): Int {
+        while (true) {
+            val code = nextExternalRequestCode
+            nextExternalRequestCode = if (code >= 0xfffe) 0x7700 else code + 1
+            if (!externalRequests.containsKey(code)) {
+                return code
+            }
+        }
+    }
+
+    /**
      * Called once the archive has no activity left: the guest is done and the
      * host should show its own screen again.
      */
@@ -1119,7 +1166,8 @@ class GuestLauncher(private val host: Activity) {
             intent: Intent,
             requestCode: Int,
             options: android.os.Bundle?,
-        ): Instrumentation.ActivityResult? = leaveContainer(intent, requestCode, options)
+        ): Instrumentation.ActivityResult? =
+            leaveContainer(who, target, intent, requestCode, options)
 
         /**
          * The overload a fragment's request uses.
@@ -1148,7 +1196,7 @@ class GuestLauncher(private val host: Activity) {
                 answerPermissionRequest(who, target, intent, requestCode)
                 return null
             }
-            return leaveContainer(intent, requestCode, options)
+            return leaveContainer(who, target, intent, requestCode, options)
         }
 
         /**
@@ -1206,8 +1254,17 @@ class GuestLauncher(private val host: Activity) {
          * ActivityNotFoundException; the container hosts the requested activity
          * itself. Anything the archive does not own still leaves the process
          * through the container's own activity, as before.
+         *
+         * A request that expects a result has to leave through
+         * startActivityForResult on the host activity: the platform keys the
+         * result on the activity that asked, and a guest activity is not one it
+         * knows. The guest's target and request code wait in [externalRequests]
+         * until the host activity receives the answer (see
+         * [onHostActivityResult]).
          */
         private fun leaveContainer(
+            who: Context,
+            target: Any?,
             intent: Intent,
             requestCode: Int,
             options: android.os.Bundle?,
@@ -1216,7 +1273,24 @@ class GuestLauncher(private val host: Activity) {
                 return null
             }
             ArmbatLog.i(TAG, "guest startActivity leaves the container: $intent")
-            host.startActivity(intent, options)
+            val activity = who as? Activity
+            if (requestCode < 0 || activity == null) {
+                host.startActivity(intent, options)
+                return null
+            }
+            val hostCode = allocateExternalRequestCode()
+            externalRequests[hostCode] = ExternalRequest(
+                activity = target as? Activity ?: activity,
+                who = target as? String,
+                requestCode = requestCode,
+            )
+            try {
+                host.startActivityForResult(intent, hostCode, options)
+            } catch (error: RuntimeException) {
+                // The platform refused the start; no result will ever arrive.
+                externalRequests.remove(hostCode)
+                throw error
+            }
             return null
         }
     }
@@ -1929,24 +2003,18 @@ class GuestLauncher(private val host: Activity) {
         // keeps the decor from installing an action bar even when the archive's
         // theme declares one. It has to happen before any content is added.
         window.requestFeature(Window.FEATURE_NO_TITLE)
-        // A guest dialog is a window of its own, and the platform inherits the
-        // dialog's token from the window manager's parent window. Point the
-        // activity at a local manager whose parent is this window and give the
-        // window the host's token; without both, Activity.showDialog throws
-        // BadTokenException from an archive's background thread. The package
-        // stays the container's here: this window is registered with the
-        // platform, which knows no package but the installed one.
-        // The platform casts the argument to WindowManagerImpl, which is final,
-        // so a proxy or a delegate throws ClassCastException right here, before
-        // the window is configured at all. The container's own manager is that
-        // class, and the local manager it builds keeps this window as the
-        // parent, so a guest dialog inherits the host's token instead of failing
-        // with BadTokenException.
+        // A guest dialog is a window of its own: Dialog captures the activity's
+        // manager in its constructor and adds its decor through it. The window
+        // below is the hosted window, and setWindowManager gives it the host's
+        // token and registers it with the platform. The manager installed into
+        // the activity field further down carries the same token itself, so a
+        // dialog is added against the container's activity instead of with a
+        // null token. The platform casts the argument to WindowManagerImpl,
+        // which is what the container's own manager is.
         window.setWindowManager(host.windowManager, hostToken, host.packageName)
-        // The manager the guest asks about its screen is a second, real manager,
-        // built on the display context: its answers describe the virtual screen
-        // the guest lays out for. Adds stay on the window's manager above --
-        // they have to reach the container's tree to be visible at all.
+        // The manager the guest reads its screen size from and adds dialogs
+        // through. It answers getDefaultDisplay() with the virtual screen,
+        // while adds reach the host's display; see guestWindowManager.
         field(
             activity,
             "mWindowManager",
@@ -2191,6 +2259,72 @@ class GuestLauncher(private val host: Activity) {
     }
 
     /**
+     * Hands an external result to the guest that asked for it.
+     *
+     * The platform answers the host activity, because that is the activity it
+     * saw make the request (see [GuestInstrumentation.leaveContainer]). This
+     * maps the host's code back to the guest's target and request code and
+     * delivers the result the way the platform would have: through the
+     * activity's own onActivityResult, or through its fragment dispatcher when
+     * the guest asked from a fragment.
+     *
+     * Returns false for a code that belongs to neither the container nor a
+     * running guest, so the host activity can leave it to the platform (and to
+     * androidx).
+     */
+    fun onHostActivityResult(requestCode: Int, resultCode: Int, data: Intent?): Boolean {
+        val request = externalRequests.remove(requestCode)
+        if (request == null) {
+            // A request that left through the platform's own instrumentation
+            // rather than this launcher's still comes back to the host: the
+            // guest activity carries the host token, so the platform keys the
+            // result on this activity record and keeps the guest's own code.
+            // The resumed guest is the one that asked.
+            val current = hosted
+            if (requestCode >= 0 && current != null) {
+                deliverActivityResult(current.activity, requestCode, resultCode, data)
+                return true
+            }
+            return false
+        }
+        val activity = request.activity ?: return true
+        if (request.who != null) {
+            val delivered = GuestNatives.dispatchActivityResult(
+                activity,
+                request.who,
+                request.requestCode,
+                resultCode,
+                data,
+            )
+            if (!delivered) {
+                ArmbatLog.w(TAG, "activity result undeliverable: ${request.who}")
+            }
+            return true
+        }
+        deliverActivityResult(activity, request.requestCode, resultCode, data)
+        return true
+    }
+
+    /** Invokes an activity's onActivityResult as the platform does. */
+    private fun deliverActivityResult(
+        activity: Activity,
+        requestCode: Int,
+        resultCode: Int,
+        data: Intent?,
+    ) {
+        runCatching {
+            val method = Activity::class.java.getDeclaredMethod(
+                "onActivityResult",
+                Integer.TYPE,
+                Integer.TYPE,
+                Intent::class.java,
+            )
+            method.isAccessible = true
+            method.invoke(activity, requestCode, resultCode, data)
+        }.onFailure { ArmbatLog.w(TAG, "guest activity result: $it") }
+    }
+
+    /**
      * The class an intent names when that intent belongs to the archive.
      *
      * A guest normally names the archive's own package, but the container's
@@ -2234,18 +2368,7 @@ class GuestLauncher(private val host: Activity) {
         }
         // The activity is destroyed by the time the result is delivered, so the
         // result recorded when it called finish() is the one to hand back.
-        val code = finished.resultCode
-        val data = finished.resultData
-        runCatching {
-            val method = Activity::class.java.getDeclaredMethod(
-                "onActivityResult",
-                Integer.TYPE,
-                Integer.TYPE,
-                Intent::class.java,
-            )
-            method.isAccessible = true
-            method.invoke(caller.activity, requestCode, code, data)
-        }.onFailure { ArmbatLog.w(TAG, "guest activity result: $it") }
+        deliverActivityResult(caller.activity, requestCode, finished.resultCode, finished.resultData)
     }
 
     /** The result an archive set before finishing, as the platform reads it. */

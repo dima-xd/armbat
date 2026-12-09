@@ -1,6 +1,7 @@
 package android.view;
 
 import android.content.Context;
+import android.os.IBinder;
 
 /**
  * Compile-time stand-in for the platform's WindowManagerImpl.
@@ -12,9 +13,8 @@ import android.content.Context;
  * compileOnly class path entry and never ends up in the APK; the runtime uses
  * the platform's own class.
  *
- * Only what the container's subclass names is declared. Every other
- * WindowManager call is delegated to the container's manager by the subclass,
- * so the platform implementation of them is what runs anyway.
+ * Only what the container's subclass names is declared. Everything else is
+ * inherited from the platform class at runtime.
  */
 public class WindowManagerImpl {
     public WindowManagerImpl(Context context) {
@@ -22,5 +22,8 @@ public class WindowManagerImpl {
 
     public Display getDefaultDisplay() {
         return null;
+    }
+
+    public void setDefaultToken(IBinder token) {
     }
 }

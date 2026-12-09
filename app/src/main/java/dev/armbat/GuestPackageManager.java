@@ -753,6 +753,58 @@ final class GuestPackageManager extends PackageManager {
         return base.getApplicationIcon(arg0);
     }
 
+    /**
+     * The icon of one package item.
+     *
+     * PackageItemInfo.loadIcon and ResolveInfo.loadIcon delegate here instead
+     * of loading the drawable themselves, and on API 33+ this method is an
+     * abstract member of PackageManager that the public SDK does not declare.
+     * The wrapper therefore has no slot for it, and every icon in a guest list
+     * dies with AbstractMethodError -- PicSay's legacy list is the first one to
+     * hit it. The descriptor is spelled out by hand: it is the platform's
+     * override point even though javac cannot see it.
+     *
+     * An item of the archive resolves its icon against the archive's own
+     * resource table; an item of an installed package keeps the platform's
+     * answer, badge included.
+     */
+    public android.graphics.drawable.Drawable loadItemIcon(
+            android.content.pm.PackageItemInfo itemInfo,
+            ApplicationInfo appInfo) {
+        if (itemInfo != null && isArchivePackage(itemInfo.packageName)) {
+            android.graphics.drawable.Drawable icon = archiveItemIcon(itemInfo);
+            if (icon != null) {
+                return icon;
+            }
+        }
+        try {
+            java.lang.reflect.Method method = PackageManager.class.getMethod(
+                    "loadItemIcon", android.content.pm.PackageItemInfo.class,
+                    ApplicationInfo.class);
+            Object answer = method.invoke(base, itemInfo, appInfo);
+            if (answer instanceof android.graphics.drawable.Drawable) {
+                return (android.graphics.drawable.Drawable) answer;
+            }
+        } catch (ReflectiveOperationException | RuntimeException unreachable) {
+            // A drawable still has to come back; the platform's default is what
+            // a missing icon would have produced anyway.
+        }
+        return base.getDefaultActivityIcon();
+    }
+
+    /** The archive's drawable for one of its package items, or null. */
+    private android.graphics.drawable.Drawable archiveItemIcon(
+            android.content.pm.PackageItemInfo itemInfo) {
+        if (archiveResources == null || itemInfo.icon == 0) {
+            return null;
+        }
+        try {
+            return archiveResources.getDrawable(itemInfo.icon, null);
+        } catch (RuntimeException missing) {
+            return null;
+        }
+    }
+
     @Override
     public android.graphics.drawable.Drawable getApplicationIcon(java.lang.String arg0) throws android.content.pm.PackageManager.NameNotFoundException {
         return base.getApplicationIcon(arg0);

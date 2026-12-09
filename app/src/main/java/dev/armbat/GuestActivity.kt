@@ -317,6 +317,16 @@ class GuestActivity : ComponentActivity() {
      * both belong to the guest.
      */
     @Suppress("DEPRECATION")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        if (::guest.isInitialized &&
+            guest.onHostActivityResult(requestCode, resultCode, data)
+        ) {
+            return
+        }
+        super.onActivityResult(requestCode, resultCode, data)
+    }
+
+    @Suppress("DEPRECATION")
     override fun finishFromChild(child: Activity) {
         if (guest.finishGuestActivity(child)) {
             return

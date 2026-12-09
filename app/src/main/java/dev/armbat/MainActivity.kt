@@ -302,6 +302,25 @@ class MainActivity : ComponentActivity() {
         super.finishFromChild(child)
     }
 
+    /**
+     * The answer to a guest request that left the container.
+     *
+     * The platform knows only this activity as the requester (see
+     * GuestLauncher), so results from the document picker, the camera or any
+     * other external screen arrive here; the launcher maps the code back to the
+     * guest that asked and calls its onActivityResult. Codes the container did
+     * not issue stay with the platform.
+     */
+    @Suppress("DEPRECATION")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        if (::guest.isInitialized &&
+            guest.onHostActivityResult(requestCode, resultCode, data)
+        ) {
+            return
+        }
+        super.onActivityResult(requestCode, resultCode, data)
+    }
+
     @Suppress("DEPRECATION")
     override fun startActivityFromChild(child: Activity, intent: Intent, requestCode: Int) {
         if (guest.startGuestActivity(intent, requestCode)) {
