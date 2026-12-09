@@ -117,7 +117,7 @@ class ApkManifestTest {
     @Test
     fun malformedManifestAnswersNothing() {
         assertNull(ApkManifest.launcherActivity(byteArrayOf(1, 2, 3)))
-        assertEquals(emptyMap<String, Any>(), ApkManifest.receivers(byteArrayOf(1, 2, 3)))
+        assertEquals(emptyMap<ApkManifest.Kind, Any>(), ApkManifest.filters(byteArrayOf(1, 2, 3), null))
     }
 
     @Test
@@ -153,7 +153,7 @@ class ApkManifestTest {
             ),
         )
 
-        val receivers = ApkManifest.receivers(manifest)
+        val receivers = ApkManifest.filters(manifest, null).getValue(ApkManifest.Kind.RECEIVER)
         assertEquals(setOf("com.example.Push", "com.example.Installs"), receivers.keys)
         val push = receivers.getValue("com.example.Push").single()
         assertEquals(setOf("com.google.android.c2dm.intent.RECEIVE"), push.actions)
@@ -165,6 +165,83 @@ class ApkManifestTest {
             listOf(mapOf("scheme" to "package"), mapOf("host" to "example.com", "port" to "80")),
             installs.data,
         )
+    }
+
+    @Test
+    fun readsEachComponentKind() {
+        val manifest = document(
+            element(
+                "manifest",
+                mapOf("package" to "com.example"),
+                element(
+                    "application",
+                    element("activity", mapOf("name" to ".Main"), launcherFilter()),
+                    element(
+                        "activity-alias",
+                        mapOf("name" to ".Shortcut", "targetActivity" to ".Main"),
+                        element("intent-filter", element("action", mapOf("name" to "com.example.OPEN"))),
+                    ),
+                    element(
+                        "service",
+                        mapOf("name" to ".Sync"),
+                        element("intent-filter", element("action", mapOf("name" to "com.example.SYNC"))),
+                    ),
+                    element("service", element("intent-filter", element("action", main()))),
+                    element("provider", mapOf("name" to ".Data", "authorities" to "com.example.data")),
+                ),
+            ),
+        )
+
+        val filters = ApkManifest.filters(manifest, null)
+        assertEquals(
+            setOf("com.example.Main", "com.example.Shortcut"),
+            filters.getValue(ApkManifest.Kind.ACTIVITY).keys,
+        )
+        assertEquals(
+            setOf("com.example.SYNC"),
+            filters.getValue(ApkManifest.Kind.SERVICE).getValue("com.example.Sync").single().actions,
+        )
+        assertEquals(emptyList<Any>(), filters.getValue(ApkManifest.Kind.PROVIDER).getValue("com.example.Data"))
+        assertEquals("com.example.Main", ApkManifest.launcherActivity(manifest))
+    }
+
+    @Test
+    fun resolvesReferencesTheParserResolves() {
+        val manifest = document(
+            element(
+                "manifest",
+                mapOf("package" to "com.example"),
+                element(
+                    "application",
+                    element(
+                        "receiver",
+                        mapOf("name" to ".Links"),
+                        element(
+                            "intent-filter",
+                            mapOf("priority" to "@0x7f040001"),
+                            element("action", mapOf("name" to "android.intent.action.VIEW")),
+                            element("data", mapOf("scheme" to "@0x7f050001", "host" to "@0x7f050002")),
+                        ),
+                    ),
+                ),
+            ),
+        )
+        val values = object : ApkManifest.Values {
+            override fun string(id: Int): String? = mapOf(0x7f050001 to "example").get(id)
+            override fun integer(id: Int): Int? = if (id == 0x7f040001) 9 else null
+        }
+
+        val resolved = ApkManifest.filters(manifest, values)
+            .getValue(ApkManifest.Kind.RECEIVER).getValue("com.example.Links").single()
+        assertEquals(9, resolved.priority)
+        // The host names a string that changes with the configuration: dropped, as
+        // getNonConfigurationString drops it.
+        assertEquals(listOf(mapOf("scheme" to "example")), resolved.data)
+
+        val unresolved = ApkManifest.filters(manifest, null)
+            .getValue(ApkManifest.Kind.RECEIVER).getValue("com.example.Links").single()
+        assertEquals(0, unresolved.priority)
+        assertEquals(listOf(emptyMap<String, String>()), unresolved.data)
     }
 
     @Test
@@ -228,8 +305,9 @@ class ApkManifestTest {
     /**
      * Encodes a manifest the way aapt does: one string pool, then a start chunk
      * and an end chunk per element, each attribute held as an index into the
-     * pool. `enabled` is typed as a boolean and `priority` as an integer, as a
-     * build tool compiles them.
+     * pool. `enabled` is typed as a boolean, `priority` as an integer and a
+     * value written `@0x...` as a resource reference, as a build tool compiles
+     * them.
      */
     private fun document(root: Node, utf8: Boolean = false): ByteArray {
         val strings = collect(root)
@@ -256,7 +334,7 @@ class ApkManifestTest {
             intern(node.name)
             for ((name, value) in node.attributes) {
                 intern(name)
-                if (name != "enabled" && name != "priority") {
+                if (name != "enabled" && name != "priority" && !value.startsWith("@0x")) {
                     intern(value)
                 }
             }
@@ -280,12 +358,14 @@ class ApkManifestTest {
         body.i16(0)
         body.i16(0)
         for ((name, value) in attributes) {
-            val type = when (name) {
-                "enabled" -> TYPE_INT_BOOLEAN
-                "priority" -> TYPE_INT_DEC
+            val type = when {
+                value.startsWith("@0x") -> TYPE_REFERENCE
+                name == "enabled" -> TYPE_INT_BOOLEAN
+                name == "priority" -> TYPE_INT_DEC
                 else -> TYPE_STRING
             }
             val data = when (type) {
+                TYPE_REFERENCE -> value.removePrefix("@0x").toLong(16).toInt()
                 TYPE_INT_BOOLEAN -> if (value == "true") -1 else 0
                 TYPE_INT_DEC -> value.toInt()
                 else -> strings.indexOf(value)
@@ -367,6 +447,7 @@ class ApkManifestTest {
         const val STRING_POOL = 0x0001
         const val START_ELEMENT = 0x0102
         const val END_ELEMENT = 0x0103
+        const val TYPE_REFERENCE = 0x01
         const val TYPE_STRING = 0x03
         const val TYPE_INT_DEC = 0x10
         const val TYPE_INT_BOOLEAN = 0x12

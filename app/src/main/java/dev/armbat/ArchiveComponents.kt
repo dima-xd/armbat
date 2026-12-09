@@ -1,0 +1,158 @@
+package dev.armbat
+
+import android.content.ComponentName
+import android.content.Intent
+import android.content.IntentFilter
+import android.content.pm.ActivityInfo
+import android.content.pm.ApplicationInfo
+import android.content.pm.ComponentInfo
+import android.content.pm.PackageManager
+import android.content.pm.ProviderInfo
+import android.content.pm.ResolveInfo
+import android.content.pm.ServiceInfo
+import android.content.res.Resources
+
+/**
+ * The components an archive declares, answered as an installed package's are.
+ *
+ * The platform parses an archive's components but drops their intent filters,
+ * which only the manifest carries (see [ApkManifest.componentFilters]); an
+ * intent is matched against both. Read once; an archive that cannot be read
+ * declares nothing.
+ *
+ * Every answer is a copy under [packageName], in the application [application]
+ * gives for the query's flags, so a caller never holds what the next query
+ * returns.
+ */
+internal class ArchiveComponents(
+    base: PackageManager,
+    path: String?,
+    resources: Resources?,
+    private val packageName: String,
+    private val application: (Int) -> ApplicationInfo,
+) {
+    /** A component and the filters its manifest gives it. */
+    class Declared<T : ComponentInfo>(val info: T, val filters: List<IntentFilter>)
+
+    val activities: List<Declared<ActivityInfo>>
+    val receivers: List<Declared<ActivityInfo>>
+    val services: List<Declared<ServiceInfo>>
+    val providers: List<Declared<ProviderInfo>>
+
+    init {
+        @Suppress("DEPRECATION")
+        val archived = path?.let {
+            runCatching {
+                base.getPackageArchiveInfo(
+                    it,
+                PackageManager.GET_ACTIVITIES or PackageManager.GET_RECEIVERS or
+                    PackageManager.GET_SERVICES or PackageManager.GET_PROVIDERS or
+                    PackageManager.GET_META_DATA,
+                )
+            }.getOrNull()
+        }
+        val filters = path?.let { ApkManifest.componentFilters(it, resources) }.orEmpty()
+        fun <T : ComponentInfo> declared(infos: Array<T>?, kind: ApkManifest.Kind) =
+            infos?.map { Declared(it, filters[kind]?.get(it.name).orEmpty()) }.orEmpty()
+        activities = declared(archived?.activities, ApkManifest.Kind.ACTIVITY)
+        receivers = declared(archived?.receivers, ApkManifest.Kind.RECEIVER)
+        services = declared(archived?.services, ApkManifest.Kind.SERVICE)
+        providers = declared(archived?.providers, ApkManifest.Kind.PROVIDER)
+    }
+
+    /** The component [name] names, as getActivityInfo and its siblings answer it. */
+    fun <T : ComponentInfo> find(list: List<Declared<T>>, name: ComponentName?, flags: Int): T? {
+        if (name == null || name.packageName != packageName) {
+            return null
+        }
+        val found = list.firstOrNull { it.info.name == name.className && listed(it.info, flags) }
+        return found?.let { answer(it.info, flags) }
+    }
+
+    /**
+     * The archive's components an intent resolves to. An explicit intent names
+     * its component and filters do not apply; otherwise one answer per
+     * component, from its first filter that matches, in priority order. With
+     * [defaultOnly] a filter counts only if it has CATEGORY_DEFAULT, as for
+     * MATCH_DEFAULT_ONLY. The type is the intent's own: a content: URI is not
+     * resolved here.
+     */
+    fun <T : ComponentInfo> query(
+        list: List<Declared<T>>,
+        intent: Intent,
+        flags: Int,
+        defaultOnly: Boolean = false,
+    ): List<ResolveInfo> {
+        intent.component?.let { component ->
+            return listOfNotNull(find(list, component, flags)?.let { resolved(it) })
+        }
+        val found = ArrayList<ResolveInfo>()
+        for (declared in list) {
+            if (!listed(declared.info, flags)) {
+                continue
+            }
+            for (filter in declared.filters) {
+                val match = filter.match(
+                    intent.action, intent.type, intent.scheme, intent.data,
+                    intent.categories, TAG,
+                )
+                if (match < 0 || (defaultOnly && !filter.hasCategory(Intent.CATEGORY_DEFAULT))) {
+                    continue
+                }
+                found += resolved(answer(declared.info, flags)).apply {
+                    priority = filter.priority
+                    this.match = match
+                    isDefault = filter.hasCategory(Intent.CATEGORY_DEFAULT)
+                    if (flags and PackageManager.GET_RESOLVED_FILTER != 0) {
+                        this.filter = IntentFilter(filter)
+                    }
+                }
+                break
+            }
+        }
+        return found.sortedByDescending { it.priority }
+    }
+
+    /** The provider that serves [authority]; a provider may list several, separated by ';'. */
+    fun provider(authority: String?, flags: Int): ProviderInfo? = providers.firstOrNull { declared ->
+        listed(declared.info, flags) &&
+            declared.info.authority?.split(';')?.contains(authority) == true
+    }?.let { answer(it.info, flags) }
+
+    /** The providers that run in [processName], or all of them for null. */
+    fun providers(processName: String?, flags: Int): List<ProviderInfo> = providers
+        .filter { listed(it.info, flags) && (processName == null || it.info.processName == processName) }
+        .map { answer(it.info, flags) }
+
+    @Suppress("UNCHECKED_CAST")
+    private fun <T : ComponentInfo> answer(info: T, flags: Int): T {
+        val copy = when (info) {
+            is ActivityInfo -> ActivityInfo(info)
+            is ServiceInfo -> ServiceInfo(info)
+            is ProviderInfo -> ProviderInfo(info)
+            else -> error("unexpected component ${info.javaClass}")
+        } as T
+        copy.packageName = packageName
+        copy.applicationInfo = application(flags)
+        if (flags and PackageManager.GET_META_DATA == 0) {
+            copy.metaData = null
+        }
+        return copy
+    }
+
+    private fun resolved(info: ComponentInfo) = ResolveInfo().apply {
+        when (info) {
+            is ActivityInfo -> activityInfo = info
+            is ServiceInfo -> serviceInfo = info
+            is ProviderInfo -> providerInfo = info
+        }
+    }
+
+    private companion object {
+        const val TAG = "ArchiveComponents"
+
+        /** A disabled component is listed only for MATCH_DISABLED_COMPONENTS, as on a device. */
+        fun listed(info: ComponentInfo, flags: Int) =
+            info.enabled || flags and PackageManager.MATCH_DISABLED_COMPONENTS != 0
+    }
+}

@@ -2155,7 +2155,7 @@ class GuestLauncher(private val host: Activity) {
      */
     fun startGuestActivity(intent: Intent, requestCode: Int): Boolean {
         val session = session ?: return false
-        val component = intent.component ?: return false
+        val component = intent.component ?: implicitGuestActivity(session, intent) ?: return false
         val className = resolveGuestActivity(session, component.className) ?: return false
         ArmbatLog.i(TAG, "guest activity requested: $className")
         // The copy carries the resolved class and the archive's package: the
@@ -2165,6 +2165,25 @@ class GuestLauncher(private val host: Activity) {
         forwarded.component = ComponentName(session.prepared.packageName, className)
         request(Action.Start(className, forwarded, requestCode))
         return true
+    }
+
+    /**
+     * The activity an implicit intent that names the archive's package starts.
+     *
+     * The platform does not know the archive and answers such an intent with
+     * ActivityNotFoundException; the guest's package manager resolves it from
+     * the manifest, as a start does on a device (MATCH_DEFAULT_ONLY), and an
+     * alias starts its target. An intent that names no package stays the
+     * platform's.
+     */
+    private fun implicitGuestActivity(session: Session, intent: Intent): ComponentName? {
+        if (intent.`package` != session.prepared.packageName) {
+            return null
+        }
+        val info = session.context.packageManager
+            .resolveActivity(intent, android.content.pm.PackageManager.MATCH_DEFAULT_ONLY)
+            ?.activityInfo ?: return null
+        return ComponentName(info.packageName, info.targetActivity ?: info.name)
     }
 
     /**

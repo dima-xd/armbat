@@ -1,12 +1,14 @@
 package dev.armbat
 
 import android.content.IntentFilter
+import android.content.res.Resources
 import android.os.PatternMatcher
+import android.util.TypedValue
 import java.util.zip.ZipFile
 
 /**
  * The activity an archive declares as the one its icon starts, and the intent
- * filters of its receivers.
+ * filters of its components.
  *
  * The package manager answers an archive's components but drops their intent
  * filters, so the entry point cannot be recognised from PackageInfo alone. The
@@ -26,6 +28,7 @@ internal object ApkManifest {
     private const val CHUNK_START_ELEMENT = 0x0102
     private const val CHUNK_END_ELEMENT = 0x0103
 
+    private const val TYPE_REFERENCE = 0x01
     private const val TYPE_STRING = 0x03
     private const val TYPE_INT_DEC = 0x10
     private const val TYPE_INT_HEX = 0x11
@@ -38,30 +41,52 @@ internal object ApkManifest {
     /** The compiled manifest, at the archive's root. */
     const val FILE = "AndroidManifest.xml"
 
-    /** The entry point declared by [manifest], or null when it declares none. */
-    fun launcherActivity(manifest: ByteArray): String? =
-        runCatching { components(Bin(manifest))?.let(::chooseLauncher) }.getOrNull()
+    /** The component kinds a manifest gives intent filters to. */
+    enum class Kind { ACTIVITY, RECEIVER, SERVICE, PROVIDER }
 
     /**
-     * The intent filters of each receiver the archive at [path] declares, by
-     * expanded class name. The package manager answers an archive's receivers
-     * without them, and matching a broadcast to a receiver needs them. Empty
-     * when the archive or its manifest cannot be read.
+     * Values a manifest names by resource id instead of writing them out. The
+     * package parser reads an intent filter's priority and its <data> through
+     * the archive's resources; the entry point is found without them.
      */
-    fun receiverFilters(path: String): Map<String, List<IntentFilter>> = runCatching {
-        val manifest = ZipFile(path).use { zip ->
-            val entry = zip.getEntry(FILE) ?: return@runCatching emptyMap()
-            zip.getInputStream(entry).use { it.readBytes() }
-        }
-        receivers(manifest).mapValues { (_, filters) -> filters.map(Filter::toIntentFilter) }
-    }.getOrDefault(emptyMap())
+    internal interface Values {
+        /** The string, unless it changes with the configuration (getNonConfigurationString). */
+        fun string(id: Int): String?
 
-    /** The filters of each receiver [manifest] declares, by expanded class name. */
-    internal fun receivers(manifest: ByteArray): Map<String, List<Filter>> = runCatching {
-        components(Bin(manifest)).orEmpty().filter { it.receiver }.associate { it.name to it.filters }
-    }.getOrDefault(emptyMap())
+        /** The integer (TypedArray.getInt). */
+        fun integer(id: Int): Int?
+    }
 
-    private fun components(bin: Bin): List<Candidate>? {
+    /** The entry point declared by [manifest], or null when it declares none. */
+    fun launcherActivity(manifest: ByteArray): String? =
+        runCatching { components(Bin(manifest), null)?.let(::chooseLauncher) }.getOrNull()
+
+    /**
+     * The intent filters of each component the archive at [path] declares, by
+     * kind and expanded class name, references read through [resources]. The
+     * package manager answers an archive's components without them, and
+     * matching an intent to a component needs them. Empty when the archive or
+     * its manifest cannot be read.
+     */
+    fun componentFilters(path: String, resources: Resources?): Map<Kind, Map<String, List<IntentFilter>>> =
+        runCatching {
+            val manifest = ZipFile(path).use { zip ->
+                val entry = zip.getEntry(FILE) ?: return@runCatching emptyMap()
+                zip.getInputStream(entry).use { it.readBytes() }
+            }
+            filters(manifest, resources?.let(::ResourceValues)).mapValues { (_, named) ->
+                named.mapValues { (_, filters) -> filters.map(Filter::toIntentFilter) }
+            }
+        }.getOrDefault(emptyMap())
+
+    /** The filters of each component [manifest] declares, by kind and expanded class name. */
+    internal fun filters(manifest: ByteArray, values: Values?): Map<Kind, Map<String, List<Filter>>> =
+        runCatching {
+            components(Bin(manifest), values).orEmpty().groupBy { it.kind }
+                .mapValues { (_, declared) -> declared.associate { it.name to it.filters } }
+        }.getOrDefault(emptyMap())
+
+    private fun components(bin: Bin, values: Values?): List<Candidate>? {
         require(bin.u16(0) == CHUNK_XML)
         val end = minOf(bin.size, bin.u32(4))
         var strings: List<String>? = null
@@ -97,34 +122,44 @@ internal object ApkManifest {
                                     resolve(it, packageName)
                                 },
                                 enabled = attributes["enabled"]?.flag ?: true,
-                                receiver = false,
+                                kind = Kind.ACTIVITY,
                             )
                         }
 
-                        // A receiver that cannot be named is skipped; it must not
-                        // cost the archive its entry point.
-                        "receiver" -> if (current == null) {
+                        // Another component that cannot be named is skipped; it
+                        // must not cost the archive its entry point.
+                        "receiver", "service", "provider" -> if (current == null) {
                             current = attributes["name"]?.text?.let {
                                 Candidate(
                                     name = resolve(it, packageName),
                                     alias = false,
                                     target = null,
                                     enabled = attributes["enabled"]?.flag ?: true,
-                                    receiver = true,
+                                    kind = when (name) {
+                                        "receiver" -> Kind.RECEIVER
+                                        "service" -> Kind.SERVICE
+                                        else -> Kind.PROVIDER
+                                    },
                                 )
                             }
                         }
 
                         "intent-filter" -> current?.let {
-                            filter = Filter(attributes["priority"]?.number ?: 0)
-                                .also(it.filters::add)
+                            val priority = attributes["priority"]?.let { value ->
+                                value.number ?: value.reference?.let { id -> values?.integer(id) }
+                            }
+                            filter = Filter(priority ?: 0).also(it.filters::add)
                         }
 
+                        // Names are read as written: the package parser does not
+                        // resolve a reference here either.
                         "action" -> attributes["name"]?.text?.let { filter?.actions?.add(it) }
                         "category" -> attributes["name"]?.text?.let { filter?.categories?.add(it) }
                         "data" -> filter?.data?.add(
-                            attributes.mapNotNull { (key, value) -> value.text?.let { key to it } }
-                                .toMap(),
+                            attributes.mapNotNull { (key, value) ->
+                                (value.text ?: value.reference?.let { id -> values?.string(id) })
+                                    ?.let { key to it }
+                            }.toMap(),
                         )
                     }
                 }
@@ -133,7 +168,7 @@ internal object ApkManifest {
                     val pool = strings ?: return null
                     when (pool[bin.u32(offset + header + 4)]) {
                         "intent-filter" -> filter = null
-                        "activity", "activity-alias", "receiver" -> {
+                        "activity", "activity-alias", "receiver", "service", "provider" -> {
                             current?.let(candidates::add)
                             current = null
                         }
@@ -166,7 +201,7 @@ internal object ApkManifest {
      * both beat a bare MAIN filter, which no launcher shows.
      */
     private fun rank(candidate: Candidate): Int? {
-        if (!candidate.enabled || candidate.receiver) {
+        if (!candidate.enabled || candidate.kind != Kind.ACTIVITY) {
             return null
         }
         var best: Int? = null
@@ -263,6 +298,9 @@ internal object ApkManifest {
             val data = bin.u32(at + 16)
             val number = data.takeIf { valueType == TYPE_INT_DEC || valueType == TYPE_INT_HEX }
             attributes[name] = when {
+                // A reference is resolved by the caller that knows the attribute's
+                // type; a raw value kept next to it is the reference's own text.
+                valueType == TYPE_REFERENCE -> Attribute(null, null, null, data)
                 // A string attribute keeps its text in the pool, named either
                 // by the raw value or by the typed value.
                 raw != -1 -> Attribute(strings[raw], null, number)
@@ -276,7 +314,25 @@ internal object ApkManifest {
 
     private const val UTF8_FLAG = 0x100
 
-    private class Attribute(val text: String?, val flag: Boolean?, val number: Int?)
+    private class Attribute(
+        val text: String?,
+        val flag: Boolean?,
+        val number: Int?,
+        val reference: Int? = null,
+    )
+
+    /** [Values] read from the archive's own resource table. */
+    private class ResourceValues(private val resources: Resources) : Values {
+        override fun string(id: Int): String? = value(id)?.takeIf { it.changingConfigurations == 0 }
+            ?.coerceToString()?.toString()
+
+        override fun integer(id: Int): Int? = value(id)?.takeIf {
+            it.type in TypedValue.TYPE_FIRST_INT..TypedValue.TYPE_LAST_INT
+        }?.data
+
+        private fun value(id: Int): TypedValue? =
+            runCatching { TypedValue().also { resources.getValue(id, it, true) } }.getOrNull()
+    }
 
     /** One <intent-filter> as the manifest writes it. */
     internal class Filter(val priority: Int) {
@@ -324,7 +380,7 @@ internal object ApkManifest {
         val alias: Boolean,
         val target: String?,
         val enabled: Boolean,
-        val receiver: Boolean,
+        val kind: Kind,
     ) {
         val filters = ArrayList<Filter>()
     }
