@@ -98,6 +98,19 @@ bool FutexWait(std::uint32_t* word, std::uint32_t expected,
     return result == 0;
 }
 
+// Same wait with the outcome preserved: 0 woken, -EAGAIN when the word no longer
+// holds `expected`, -EINTR when a host signal arrived, -ETIMEDOUT when the slice
+// expired. The bool above is fine for locks, which only ever re-check, but a
+// condition wait must tell a wake-up race from a real timeout: bionic treats any
+// non-zero result as "expired", so collapsing EAGAIN into a timeout ends timed
+// waits early and collapsing EINTR ends them with the signal still pending.
+int FutexWaitStatus(std::uint32_t* word, std::uint32_t expected,
+                    const struct timespec* timeout) {
+    const long result = ::syscall(SYS_futex, reinterpret_cast<int*>(word), FUTEX_WAIT, expected,
+                                  timeout, nullptr, 0);
+    return result == 0 ? 0 : -errno;
+}
+
 void FutexWake(std::uint32_t* word, int count) {
     const long woken =
         ::syscall(SYS_futex, reinterpret_cast<int*>(word), FUTEX_WAKE, count, nullptr, nullptr, 0);
@@ -325,6 +338,28 @@ void CondSignal(std::uint32_t address, HleCall& call, int waiters) {
     FutexWake(word, waiters);
 }
 
+// pthread_condattr_t is a single word, and the guest's pthread_cond_t (one futex
+// sequence) has nowhere to keep the clock it was created with. Remember it per
+// condition variable instead. A static initialiser never reaches cond_init and
+// defaults to CLOCK_REALTIME, which is what a missing entry means.
+std::mutex g_cond_clock_mutex;
+std::unordered_map<std::uint32_t, int> g_cond_clocks;
+
+int CondClock(std::uint32_t cond) {
+    std::lock_guard<std::mutex> lock(g_cond_clock_mutex);
+    const auto found = g_cond_clocks.find(cond);
+    return found == g_cond_clocks.end() ? CLOCK_REALTIME : found->second;
+}
+
+void SetCondClock(std::uint32_t cond, int clock) {
+    std::lock_guard<std::mutex> lock(g_cond_clock_mutex);
+    if (clock == CLOCK_REALTIME) {
+        g_cond_clocks.erase(cond);
+    } else {
+        g_cond_clocks[cond] = clock;
+    }
+}
+
 int CondWait(std::uint32_t cond, std::uint32_t mutex, HleCall& call,
              const struct timespec* timeout) {
     std::uint32_t* word = Word(call, cond);
@@ -341,12 +376,59 @@ int CondWait(std::uint32_t cond, std::uint32_t mutex, HleCall& call,
         return unlocked;
     }
     int status = kSuccess;
-    if (timeout == nullptr) {
-        while (__atomic_load_n(word, __ATOMIC_ACQUIRE) == sequence) {
-            FutexWait(word, sequence, nullptr);
+    // The wait runs in slices so a guest signal gets a chance to run while the
+    // thread sits here: SendGuestSignal only records the signal and pokes the
+    // host thread, and the guest handler only runs at a safe point. A single
+    // untimed futex would sleep through it, and a single timed one would turn
+    // every wake-up race into a timeout.
+    constexpr long kSliceNanoseconds = 50 * 1000 * 1000;
+    const bool timed = timeout != nullptr;
+    const long long budget =
+        timed ? static_cast<long long>(timeout->tv_sec) * 1000000000LL + timeout->tv_nsec : 0;
+    const auto started = std::chrono::steady_clock::now();
+    for (;;) {
+        // A signal can arrive between the sequence check and the futex wait: the
+        // host handler runs there, the futex then sleeps a whole slice and wakes
+        // with ETIMEDOUT, so a loop that only looked for the signal on EINTR
+        // would never run the guest handler of an untimed wait. Check every
+        // iteration; POSIX resumes the wait after the handler instead of
+        // failing the call, so the loop keeps waiting.
+        if (call.Machine().HasPendingSignal()) {
+            call.Machine().RunSafePoint();
+            continue;
         }
-    } else if (!FutexWait(word, sequence, timeout)) {
-        status = kEtimedout;
+        if (__atomic_load_n(word, __ATOMIC_ACQUIRE) != sequence) {
+            break;
+        }
+        struct timespec slice{};
+        if (timed) {
+            const auto elapsed = std::chrono::duration_cast<std::chrono::nanoseconds>(
+                                     std::chrono::steady_clock::now() - started)
+                                     .count();
+            const long long remaining = budget - elapsed;
+            if (remaining <= 0) {
+                status = kEtimedout;
+                break;
+            }
+            const long long piece = remaining < kSliceNanoseconds ? remaining : kSliceNanoseconds;
+            slice.tv_sec = static_cast<time_t>(piece / 1000000000LL);
+            slice.tv_nsec = static_cast<long>(piece % 1000000000LL);
+        } else {
+            slice.tv_nsec = kSliceNanoseconds;
+        }
+        const int waited = FutexWaitStatus(word, sequence, &slice);
+        if (waited == 0 || waited == -EAGAIN || waited == -ETIMEDOUT) {
+            continue;
+        }
+        if (waited == -EINTR) {
+            // POSIX keeps the wait running: deliver the handler and re-check.
+            if (call.Machine().HasPendingSignal()) {
+                call.Machine().RunSafePoint();
+            }
+            continue;
+        }
+        status = -waited;
+        break;
     }
     const int relocked = MutexLock(mutex, call);
     if (FutexTracing()) {
@@ -355,6 +437,14 @@ int CondWait(std::uint32_t cond, std::uint32_t mutex, HleCall& call,
                             __atomic_load_n(word, __ATOMIC_ACQUIRE), ::gettid());
     }
     return relocked != kSuccess ? relocked : status;
+}
+
+// Bionic validates the absolute time before a timed wait starts (check_timespec)
+// and reports EINVAL for a nanosecond field outside [0, 1e9). Without this check
+// the subtraction below turns a bogus value into a plausible slice of our own
+// waiting loop, so a guest that passed nonsense would wait instead of failing.
+bool ValidTimespec(const struct timespec& value) {
+    return value.tv_sec >= 0 && value.tv_nsec >= 0 && value.tv_nsec < 1000000000L;
 }
 
 // pthread_cond_timedwait takes an absolute time, and guests normally use
@@ -803,6 +893,13 @@ void GuestPthread::State::Register() {
             call.Return(kEinval);
             return;
         }
+        // Same check bionic makes before it starts waiting. Without it a bogus
+        // timespec would be reported as a timeout, which a guest reads as "the
+        // mutex stayed busy" instead of "the call was wrong".
+        if (!ValidTimespec(absolute)) {
+            call.Return(kEinval);
+            return;
+        }
         struct timespec remaining{};
         if (!RelativeTimeout(absolute, true, &remaining)) {
             call.Return(kEtimedout);
@@ -830,9 +927,18 @@ void GuestPthread::State::Register() {
         if (std::uint32_t* word = Word(call, call.Arg(0))) {
             __atomic_store_n(word, 0u, __ATOMIC_RELEASE);
         }
+        int clock = CLOCK_REALTIME;
+        constexpr std::uint32_t kClockMonotonicMask = 2;
+        if (std::uint32_t* attr = Word(call, call.Arg(1))) {
+            clock = (*attr & kClockMonotonicMask) != 0 ? CLOCK_MONOTONIC : CLOCK_REALTIME;
+        }
+        SetCondClock(call.Arg(0), clock);
         call.Return(kSuccess);
     });
-    registry.Add("pthread_cond_destroy", [](HleCall& call) { call.Return(kSuccess); });
+    registry.Add("pthread_cond_destroy", [](HleCall& call) {
+        SetCondClock(call.Arg(0), CLOCK_REALTIME);
+        call.Return(kSuccess);
+    });
     registry.Add("pthread_cond_wait", [](HleCall& call) {
         call.Return(CondWait(call.Arg(0), call.Arg(1), call, nullptr));
     });
@@ -842,9 +948,13 @@ void GuestPthread::State::Register() {
             call.Return(kEinval);
             return;
         }
+        if (!ValidTimespec(absolute)) {
+            call.Return(kEinval);
+            return;
+        }
         struct timespec relative{};
-        if (!RelativeTimeout(absolute, true, &relative)) {
-            call.Return(CondWait(call.Arg(0), call.Arg(1), call, &relative));
+        if (!RelativeTimeout(absolute, CondClock(call.Arg(0)) == CLOCK_REALTIME, &relative)) {
+            call.Return(kEtimedout);
             return;
         }
         call.Return(CondWait(call.Arg(0), call.Arg(1), call, &relative));
@@ -906,10 +1016,51 @@ void GuestPthread::State::Register() {
     });
 
     // --- attributes ---------------------------------------------------------
+    // The clock lives in the attribute and has to reach the wait: a MONOTONIC
+    // deadline compared against CLOCK_REALTIME lies in the past, so such a wait
+    // would expire immediately instead of blocking. Rejecting unknown clocks is
+    // louder than silently waiting on the wrong base.
+    registry.Add("pthread_condattr_init", [](HleCall& call) {
+        if (std::uint32_t* attr = Word(call, call.Arg(0))) {
+            *attr = static_cast<std::uint32_t>(CLOCK_REALTIME);
+        }
+        call.Return(kSuccess);
+    });
+    registry.Add("pthread_condattr_destroy", [](HleCall& call) { call.Return(kSuccess); });
+    registry.Add("pthread_condattr_setclock", [](HleCall& call) {
+        const std::uint32_t clock = call.Arg(1);
+        if (clock != static_cast<std::uint32_t>(CLOCK_REALTIME) &&
+            clock != static_cast<std::uint32_t>(CLOCK_MONOTONIC)) {
+            call.Return(kEinval);
+            return;
+        }
+        // bionic keeps the clock in bit 1 of a plain int attribute (the same value as
+        // `clock << 1`), not as the clock id: writing CLOCK_MONOTONIC directly sets
+        // bit 0, which nothing reads as monotonic.
+        constexpr std::uint32_t kClockMonotonicMask = 2;
+        if (std::uint32_t* attr = Word(call, call.Arg(0))) {
+            *attr = (*attr & ~kClockMonotonicMask) |
+                    (clock == static_cast<std::uint32_t>(CLOCK_MONOTONIC) ? kClockMonotonicMask
+                                                                        : 0u);
+        }
+        call.Return(kSuccess);
+    });
+    registry.Add("pthread_condattr_getclock", [](HleCall& call) {
+        constexpr std::uint32_t kClockMonotonicMask = 2;
+        std::uint32_t* attr = Word(call, call.Arg(0));
+        std::uint32_t* out = Word(call, call.Arg(1));
+        if (attr == nullptr || out == nullptr) {
+            call.Return(kEinval);
+            return;
+        }
+        *out = (*attr & kClockMonotonicMask) != 0 ? static_cast<std::uint32_t>(CLOCK_MONOTONIC)
+                                                 : static_cast<std::uint32_t>(CLOCK_REALTIME);
+        call.Return(kSuccess);
+    });
+
     for (const char* name : {"pthread_mutexattr_destroy",
                              "pthread_mutexattr_setpshared", "pthread_mutexattr_setprotocol",
-                             "pthread_mutexattr_setrobust", "pthread_condattr_init",
-                             "pthread_condattr_destroy", "pthread_condattr_setclock",
+                             "pthread_mutexattr_setrobust",
                              "pthread_rwlockattr_init", "pthread_rwlockattr_destroy",
                              "pthread_attr_init", "pthread_attr_destroy",
                              "pthread_attr_setdetachstate", "pthread_attr_setstacksize",
@@ -1207,6 +1358,23 @@ std::vector<std::string> GuestThreadLocations() {
                       hle != nullptr ? hle : "-", elapsed, entry.machine->Busy() ? 1 : 0,
                       entry.machine->LastSyscall(), blocked ? " (blocked)" : "");
         out.emplace_back(line);
+        // A busy thread outside HLE is inside guest code: the register line
+        // names where it is, and the stack names how it got there. Without this
+        // a hang in native code has no call chain to read.
+        if (!blocked && hle == nullptr && entry.machine->Busy()) {
+            const std::uint32_t sp = entry.machine->Reg(13);
+            std::string frames;
+            int named = 0;
+            for (std::uint32_t address : entry.machine->GuestReturnAddresses(sp, 0x4000)) {
+                frames += " " + DescribeGuestAddress(address);
+                if (++named == 24) {
+                    break;
+                }
+            }
+            if (!frames.empty()) {
+                out.emplace_back("tid " + std::to_string(entry.tid) + " frames:" + frames);
+            }
+        }
     }
     char total[64];
     std::snprintf(total, sizeof(total), "(%zu live, %u blocked)", g_live.size(), parked);
