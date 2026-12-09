@@ -46,6 +46,24 @@ final class GuestPackageManager extends PackageManager {
     private final String presentedNativeLibraryDir;
     private volatile java.util.Map<String, android.content.pm.ActivityInfo> archiveActivities;
     private volatile android.content.pm.Signature[] archiveSignatureCache;
+    /**
+     * The permissions the archive's manifest defines. They exist wherever the
+     * archive is installed; the platform knows only the container's.
+     */
+    private final android.content.pm.PermissionInfo[] declaredPermissions;
+    private volatile java.util.List<ArchiveReceiver> archiveReceivers;
+
+    /** A receiver the archive declares, with the filters only its manifest carries. */
+    private static final class ArchiveReceiver {
+        final android.content.pm.ActivityInfo info;
+        final java.util.List<android.content.IntentFilter> filters;
+
+        ArchiveReceiver(android.content.pm.ActivityInfo info,
+                        java.util.List<android.content.IntentFilter> filters) {
+            this.info = info;
+            this.filters = filters;
+        }
+    }
 
     @SuppressWarnings("deprecation")
     GuestPackageManager(PackageManager base, ApplicationInfo archive, String archivePath,
@@ -63,12 +81,14 @@ final class GuestPackageManager extends PackageManager {
         // package, however, has to see the manifest it was built with, or an SDK
         // takes a path for a permission the application never asked for.
         String[] permissions = null;
+        android.content.pm.PermissionInfo[] declared = null;
         String presentedLibraryDir = nativeLibraryDir;
         try {
-            PackageInfo archived =
-                    base.getPackageArchiveInfo(archivePath, PackageManager.GET_PERMISSIONS);
+            PackageInfo archived = base.getPackageArchiveInfo(archivePath,
+                    PackageManager.GET_PERMISSIONS | PackageManager.GET_META_DATA);
             if (archived != null) {
                 permissions = archived.requestedPermissions;
+                declared = archived.permissions;
                 if (archived.packageName != null) {
                     String installed = "/data/app/" + archived.packageName + "-"
                             + archived.versionCode;
@@ -79,6 +99,7 @@ final class GuestPackageManager extends PackageManager {
             // An archive the platform cannot parse keeps the container's answer.
         }
         this.requestedPermissions = permissions;
+        this.declaredPermissions = declared;
         this.presentedNativeLibraryDir = presentedLibraryDir;
     }
 
@@ -231,6 +252,80 @@ final class GuestPackageManager extends PackageManager {
     }
 
     /**
+     * The receivers the archive declares, read once: the platform parses the
+     * components, the manifest supplies their filters. Like activities, the
+     * platform only knows the container's.
+     */
+    private java.util.List<ArchiveReceiver> archiveReceivers() {
+        java.util.List<ArchiveReceiver> receivers = archiveReceivers;
+        if (receivers != null) {
+            return receivers;
+        }
+        synchronized (this) {
+            receivers = archiveReceivers;
+            if (receivers == null) {
+                receivers = new java.util.ArrayList<>();
+                try {
+                    @SuppressWarnings("deprecation")
+                    PackageInfo archived = archive == null || archivePath == null ? null
+                            : base.getPackageArchiveInfo(archivePath,
+                                    PackageManager.GET_RECEIVERS | PackageManager.GET_META_DATA);
+                    if (archived != null && archived.receivers != null) {
+                        java.util.Map<String, java.util.List<android.content.IntentFilter>> filters =
+                                ApkManifest.INSTANCE.receiverFilters(archivePath);
+                        for (android.content.pm.ActivityInfo info : archived.receivers) {
+                            java.util.List<android.content.IntentFilter> declared =
+                                    filters.get(info.name);
+                            receivers.add(new ArchiveReceiver(info, declared != null
+                                    ? declared : java.util.Collections.emptyList()));
+                        }
+                    }
+                } catch (RuntimeException ignored) {
+                    // An archive the platform cannot parse declares nothing.
+                    receivers.clear();
+                }
+                archiveReceivers = receivers;
+            }
+            return receivers;
+        }
+    }
+
+    /**
+     * The archive's receiver a component names, or null. A disabled one counts
+     * only when the caller asks for disabled components, as on a device.
+     */
+    private ArchiveReceiver archiveReceiver(android.content.ComponentName component, int flags) {
+        if (component == null || !isArchivePackage(component.getPackageName())) {
+            return null;
+        }
+        for (ArchiveReceiver receiver : archiveReceivers()) {
+            if (receiver.info.name.equals(component.getClassName())
+                    && isListed(receiver, flags)) {
+                return receiver;
+            }
+        }
+        return null;
+    }
+
+    private static boolean isListed(ArchiveReceiver receiver, int flags) {
+        return receiver.info.enabled
+                || (flags & PackageManager.MATCH_DISABLED_COMPONENTS) != 0;
+    }
+
+    /** A receiver answered as an installed package's: a copy under the guest's name. */
+    private android.content.pm.ActivityInfo receiverInfo(ArchiveReceiver receiver, int flags) {
+        android.content.pm.ActivityInfo copy = new android.content.pm.ActivityInfo(receiver.info);
+        copy.packageName = guestPackage();
+        copy.applicationInfo = merged(
+                receiver.info.applicationInfo != null ? receiver.info.applicationInfo : archive,
+                flags);
+        if ((flags & PackageManager.GET_META_DATA) == 0) {
+            copy.metaData = null;
+        }
+        return copy;
+    }
+
+    /**
      * Whether a query names the archive's own package, the name its manifest
      * declares.
      */
@@ -325,6 +420,9 @@ final class GuestPackageManager extends PackageManager {
                 }
                 if ((flags & PackageManager.GET_PROVIDERS) != 0) {
                     info.providers = archived.providers;
+                }
+                if ((flags & PackageManager.GET_PERMISSIONS) != 0) {
+                    info.permissions = archived.permissions;
                 }
             }
             if (requestedPermissions != null) {
@@ -768,6 +866,18 @@ final class GuestPackageManager extends PackageManager {
 
     @Override
     public android.content.pm.PermissionInfo getPermissionInfo(java.lang.String arg0, int arg1) throws android.content.pm.PackageManager.NameNotFoundException {
+        if (declaredPermissions != null) {
+            for (android.content.pm.PermissionInfo declared : declaredPermissions) {
+                if (declared.name.equals(arg0)) {
+                    android.content.pm.PermissionInfo copy =
+                            new android.content.pm.PermissionInfo(declared);
+                    if ((arg1 & PackageManager.GET_META_DATA) == 0) {
+                        copy.metaData = null;
+                    }
+                    return copy;
+                }
+            }
+        }
         return base.getPermissionInfo(arg0, arg1);
     }
 
@@ -788,6 +898,10 @@ final class GuestPackageManager extends PackageManager {
 
     @Override
     public android.content.pm.ActivityInfo getReceiverInfo(android.content.ComponentName arg0, int arg1) throws android.content.pm.PackageManager.NameNotFoundException {
+        ArchiveReceiver declared = archiveReceiver(arg0, arg1);
+        if (declared != null) {
+            return receiverInfo(declared, arg1);
+        }
         return base.getReceiverInfo(arg0, arg1);
     }
 
@@ -902,7 +1016,52 @@ final class GuestPackageManager extends PackageManager {
 
     @Override
     public java.util.List<android.content.pm.ResolveInfo> queryBroadcastReceivers(android.content.Intent arg0, int arg1) {
-        return base.queryBroadcastReceivers(arg0, arg1);
+        android.content.ComponentName component = arg0.getComponent();
+        String target = component != null ? component.getPackageName() : arg0.getPackage();
+        if (target != null && !isArchivePackage(target)) {
+            return base.queryBroadcastReceivers(arg0, arg1);
+        }
+        java.util.List<android.content.pm.ResolveInfo> found = new java.util.ArrayList<>();
+        if (component != null) {
+            // An explicit intent names its receiver; filters do not apply.
+            ArchiveReceiver declared = archiveReceiver(component, arg1);
+            if (declared != null) {
+                android.content.pm.ResolveInfo resolved = new android.content.pm.ResolveInfo();
+                resolved.activityInfo = receiverInfo(declared, arg1);
+                found.add(resolved);
+            }
+            return found;
+        }
+        // An intent that names no package is answered by every package, the
+        // archive's receivers among them.
+        if (target == null) {
+            found.addAll(base.queryBroadcastReceivers(arg0, arg1));
+        }
+        for (ArchiveReceiver receiver : archiveReceivers()) {
+            if (!isListed(receiver, arg1)) {
+                continue;
+            }
+            // One answer per receiver, from the first filter that matches. The
+            // type is the intent's own: a content: URI is not resolved here.
+            for (android.content.IntentFilter filter : receiver.filters) {
+                int match = filter.match(arg0.getAction(), arg0.getType(), arg0.getScheme(),
+                        arg0.getData(), arg0.getCategories(), "GuestPackageManager");
+                if (match >= 0) {
+                    android.content.pm.ResolveInfo resolved = new android.content.pm.ResolveInfo();
+                    resolved.activityInfo = receiverInfo(receiver, arg1);
+                    resolved.priority = filter.getPriority();
+                    resolved.match = match;
+                    if ((arg1 & PackageManager.GET_RESOLVED_FILTER) != 0) {
+                        resolved.filter = new android.content.IntentFilter(filter);
+                    }
+                    found.add(resolved);
+                    break;
+                }
+            }
+        }
+        // The platform orders receivers by priority, highest first.
+        found.sort((a, b) -> Integer.compare(b.priority, a.priority));
+        return found;
     }
 
     @Override
