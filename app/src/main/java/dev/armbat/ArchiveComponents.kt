@@ -20,9 +20,9 @@ import android.content.res.Resources
  * intent is matched against both. Read once; an archive that cannot be read
  * declares nothing.
  *
- * Every answer is a copy under [packageName], in the application [application]
- * gives for the query's flags, so a caller never holds what the next query
- * returns.
+ * Every answer is a copy under [packageName], in its own copy of the
+ * application [application] gives for the query's flags (asked once per
+ * call), so a caller never holds what the next query returns.
  */
 internal class ArchiveComponents(
     base: PackageManager,
@@ -66,13 +66,15 @@ internal class ArchiveComponents(
             return null
         }
         val found = list.firstOrNull { it.info.name == name.className && listed(it.info, flags) }
-        return found?.let { answer(it.info, flags) }
+        return found?.let { answer(it.info, flags, application(flags)) }
     }
 
     /**
      * The archive's components an intent resolves to. An explicit intent names
-     * its component and filters do not apply; otherwise one answer per
-     * component, from its first filter that matches, in the platform's [ORDER].
+     * its component and filters do not apply. Otherwise one answer per
+     * component, from the first of its filters in manifest order that
+     * matches, as the platform's resolver keeps it
+     * (IntentResolver.buildResolveList), listed in the platform's [ORDER].
      * With MATCH_DEFAULT_ONLY a filter counts only if it has CATEGORY_DEFAULT,
      * for every kind of component, as the platform's resolvers read the flag.
      * The type is the intent's own: a content: URI is not resolved here.
@@ -82,6 +84,7 @@ internal class ArchiveComponents(
             return listOfNotNull(find(list, component, flags)?.let { resolved(it) })
         }
         val defaultOnly = flags and PackageManager.MATCH_DEFAULT_ONLY != 0
+        val owner by lazy(LazyThreadSafetyMode.NONE) { application(flags) }
         val found = ArrayList<ResolveInfo>()
         for (declared in list) {
             if (!listed(declared.info, flags)) {
@@ -95,7 +98,7 @@ internal class ArchiveComponents(
                 if (match < 0 || (defaultOnly && !filter.hasCategory(Intent.CATEGORY_DEFAULT))) {
                     continue
                 }
-                found += resolved(answer(declared.info, flags)).apply {
+                found += resolved(answer(declared.info, flags, owner)).apply {
                     priority = filter.priority
                     this.match = match
                     isDefault = filter.hasCategory(Intent.CATEGORY_DEFAULT)
@@ -113,15 +116,23 @@ internal class ArchiveComponents(
     fun provider(authority: String?, flags: Int): ProviderInfo? = providers.firstOrNull { declared ->
         listed(declared.info, flags) &&
             declared.info.authority?.split(';')?.contains(authority) == true
-    }?.let { answer(it.info, flags) }
+    }?.let { answer(it.info, flags, application(flags)) }
 
     /** The providers that run in [processName], or all of them for null. */
-    fun providers(processName: String?, flags: Int): List<ProviderInfo> = providers
-        .filter { listed(it.info, flags) && (processName == null || it.info.processName == processName) }
-        .map { answer(it.info, flags) }
+    fun providers(processName: String?, flags: Int): List<ProviderInfo> {
+        val found = providers.filter {
+            listed(it.info, flags) && (processName == null || it.info.processName == processName)
+        }
+        if (found.isEmpty()) {
+            return emptyList()
+        }
+        val owner = application(flags)
+        return found.map { answer(it.info, flags, owner) }
+    }
 
+    /** A copy of [info] in its own copy of [owner]. */
     @Suppress("UNCHECKED_CAST")
-    private fun <T : ComponentInfo> answer(info: T, flags: Int): T {
+    private fun <T : ComponentInfo> answer(info: T, flags: Int, owner: ApplicationInfo): T {
         val copy = when (info) {
             is ActivityInfo -> ActivityInfo(info)
             is ServiceInfo -> ServiceInfo(info)
@@ -129,7 +140,7 @@ internal class ArchiveComponents(
             else -> error("unexpected component ${info.javaClass}")
         } as T
         copy.packageName = packageName
-        copy.applicationInfo = application(flags)
+        copy.applicationInfo = ApplicationInfo(owner)
         if (flags and PackageManager.GET_META_DATA == 0) {
             copy.metaData = null
         }
