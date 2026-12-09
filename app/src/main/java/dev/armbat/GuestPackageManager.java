@@ -873,19 +873,25 @@ final class GuestPackageManager extends PackageManager {
 
     @Override
     public android.content.pm.PermissionInfo getPermissionInfo(java.lang.String arg0, int arg1) throws android.content.pm.PackageManager.NameNotFoundException {
-        if (declaredPermissions != null) {
-            for (android.content.pm.PermissionInfo declared : declaredPermissions) {
-                if (declared.name.equals(arg0)) {
-                    android.content.pm.PermissionInfo copy =
-                            new android.content.pm.PermissionInfo(declared);
-                    if ((arg1 & PackageManager.GET_META_DATA) == 0) {
-                        copy.metaData = null;
+        try {
+            return base.getPermissionInfo(arg0, arg1);
+        } catch (NameNotFoundException missing) {
+            // The platform's answer stands; only a name it does not know can be
+            // one the archive defines.
+            if (declaredPermissions != null) {
+                for (android.content.pm.PermissionInfo declared : declaredPermissions) {
+                    if (declared.name.equals(arg0)) {
+                        android.content.pm.PermissionInfo copy =
+                                new android.content.pm.PermissionInfo(declared);
+                        if ((arg1 & PackageManager.GET_META_DATA) == 0) {
+                            copy.metaData = null;
+                        }
+                        return copy;
                     }
-                    return copy;
                 }
             }
+            throw missing;
         }
-        return base.getPermissionInfo(arg0, arg1);
     }
 
     @Override
