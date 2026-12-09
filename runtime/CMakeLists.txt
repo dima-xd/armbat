@@ -352,6 +352,10 @@ set(_sysroot_embeds
     "libdl:lib/libdl.so:sysroot_libdl:kLibdl"
     "libstdcxx:lib/libstdc++.so:sysroot_libstdcpp:kLibstdcpp"
     "libz:lib/libz.so:sysroot_libz:kLibz"
+    # AOSP C++ runtime and the utility library that older launchers list in
+    # DT_NEEDED; libcutils itself needs libc++, so the two travel together.
+    "libcxx:lib/libc++.so:sysroot_libcxx:kLibcxx"
+    "libcutils:lib/libcutils.so:sysroot_libcutils:kLibcutils"
 )
 
 set(_sysroot_header_list "")

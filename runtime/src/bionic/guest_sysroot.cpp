@@ -28,6 +28,8 @@
 #include "shim_libopensles.h"
 #include "shim_libtsec_wrapper.h"
 #include "sysroot_libc.h"
+#include "sysroot_libcxx.h"
+#include "sysroot_libcutils.h"
 #include "sysroot_libdl.h"
 #include "sysroot_libm.h"
 #include "sysroot_linker.h"
@@ -57,6 +59,14 @@ const Image kImages[] = {
     {"libstdc++.so", "/system/lib/libstdc++.so", sysroot_libstdcpp::kLibstdcppImage,
      sysroot_libstdcpp::kLibstdcppSize},
     {"libz.so", "/system/lib/libz.so", sysroot_libz::kLibzImage, sysroot_libz::kLibzSize},
+    // Real AOSP libraries, not shims: a launcher that lists libcutils.so in
+    // DT_NEEDED without importing anything from it still has to find the file,
+    // or the linker aborts the whole library (Capcom's libbio4af.so does this).
+    // libcutils links against libc++, so the C++ runtime ships with it.
+    {"libc++.so", "/system/lib/libc++.so", sysroot_libcxx::kLibcxxImage,
+     sysroot_libcxx::kLibcxxSize},
+    {"libcutils.so", "/system/lib/libcutils.so", sysroot_libcutils::kLibcutilsImage,
+     sysroot_libcutils::kLibcutilsSize},
     {"libEGL.so", "/system/lib/libEGL.so", shims::kEglImage, shims::kEglSize},
     {"libGLESv1_CM.so", "/system/lib/libGLESv1_CM.so", shims::kGlesv1Image, shims::kGlesv1Size},
     {"libGLESv2.so", "/system/lib/libGLESv2.so", shims::kGlesv2Image, shims::kGlesv2Size},
