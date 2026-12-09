@@ -150,6 +150,21 @@ int CurrentContextVersion() {
     return version;
 }
 
+// The EGL context current on this thread, or null when EGL cannot say. The
+// extension list belongs to a context, not to the process, so it is cached by
+// this pointer: a process can hold contexts of different versions, and the
+// guest asks index by index through glGetStringi.
+void* CurrentEglContext() {
+    using GetCurrentContext = void* (*)(void);
+    static void* library = dlopen("libEGL.so", RTLD_NOW | RTLD_LOCAL);
+    if (library == nullptr) {
+        return nullptr;
+    }
+    static const auto get_context =
+        reinterpret_cast<GetCurrentContext>(::dlsym(library, "eglGetCurrentContext"));
+    return get_context != nullptr ? get_context() : nullptr;
+}
+
 float FloatArg(HleCall& call, std::size_t index) {
     const std::uint32_t bits = call.Arg(index);
     float value = 0.0f;
@@ -495,15 +510,130 @@ std::size_t FixedQueryCount(unsigned pname) {
     }
 }
 
+// ETC1 is advertised to the guest unconditionally, and the extension spec
+// requires the format in both GL_NUM_COMPRESSED_TEXTURE_FORMATS and
+// GL_COMPRESSED_TEXTURE_FORMATS. A driver that does not list it would otherwise
+// answer with a list that contradicts the extension string the guest was just
+// given, and a guest that cross-checks the two skips the pages it was told it
+// could upload.
+constexpr unsigned kEtc1Format = 0x8d64;  // GL_ETC1_RGB8_OES
+
+// One cap for the count, for the guest buffer sizing and for the append below.
+// The three used to read different limits, so a driver listing a full table
+// could be told "65 formats" while the list it then filled held 64.
+constexpr int kMaxCompressedFormats = 64;
+
+// Above this the driver's list is not read at all: the temporary buffer would be
+// sized from a number no real driver produces, and a wrong number would have the
+// host call write past whatever was allocated.
+constexpr int kMaxDriverFormats = 1024;
+
+// A driver error the container caused itself, held until the guest asks. Objects
+// of this live in GlesState, one per context, because the host error state is per
+// context as well.
+struct PendingGlError {
+    std::atomic<unsigned int> value{0};
+};
+
+// These two queries are the container's own. Whatever the driver reports for one
+// of them must not be picked up by the guest: a query that fails without a
+// current host context leaves an error, and the guest reads it as the answer to
+// its own glGetError, which makes a perfectly good draw call look broken.
+//
+// Taking it away is not enough either: the guest may have an error of its own
+// waiting, and glGetError has no way to put one back. So the container keeps an
+// error of its own instead. Whatever this code pulls out of the driver is held
+// aside, and the guest's glGetError answer is the older of the two -- the error
+// the guest earned keeps its place, and the container's own probe is never
+// visible to it.
+void StashHostError(PendingGlError& pending) {
+    const auto take_error = Gl<unsigned int (*)(void)>("glGetError");
+    if (take_error == nullptr) {
+        return;
+    }
+    const unsigned int error = take_error();
+    if (error == 0) {
+        return;
+    }
+    unsigned int expected = 0;
+    pending.value.compare_exchange_strong(expected, error);
+}
+
+// The driver's own count, left exactly as the driver reports it: the list below
+// is read into a buffer sized from it, so the host call never writes more
+// entries than the buffer holds. The caller compares it with kMaxDriverFormats
+// before it allocates anything.
+int DriverCompressedFormatCountRaw(PendingGlError& pending) {
+    const auto get_integer = Gl<void (*)(unsigned int, int*)>("glGetIntegerv");
+    if (get_integer == nullptr) {
+        return 0;
+    }
+    int count = 0;
+    get_integer(0x86a2 /* GL_NUM_COMPRESSED_TEXTURE_FORMATS */, &count);
+    StashHostError(pending);
+    return count > 0 ? count : 0;
+}
+
+// The driver's list, read into a buffer sized from its own count. Handing the
+// host call a fixed 64-entry array is an overflow the moment a driver lists
+// more; the caller decides how many of these entries the guest may see.
+std::vector<int> DriverCompressedFormats(PendingGlError& pending, int raw) {
+    std::vector<int> formats(static_cast<std::size_t>(raw), 0);
+    if (raw <= 0) {
+        return formats;
+    }
+    const auto get_integer = Gl<void (*)(unsigned int, int*)>("glGetIntegerv");
+    if (get_integer == nullptr) {
+        formats.clear();
+        return formats;
+    }
+    get_integer(0x86a3 /* GL_COMPRESSED_TEXTURE_FORMATS */, formats.data());
+    StashHostError(pending);
+    return formats;
+}
+
+// The one list the guest is ever shown. ETC1 goes in first and cannot be pushed
+// out by the cap, because the container serves it in software on any driver:
+// listing it here is what makes the advertised extension string true. The count
+// returned by GL_NUM_COMPRESSED_TEXTURE_FORMATS and the entries written by
+// GL_COMPRESSED_TEXTURE_FORMATS both come from this vector, so the two answers
+// cannot disagree -- a guest that cross-checked them used to find the extension
+// present and the format missing whenever the driver's own table was full.
+std::vector<int> AdvertisedCompressedFormats(PendingGlError& pending) {
+    std::vector<int> out;
+    out.reserve(kMaxCompressedFormats);
+    out.push_back(static_cast<int>(kEtc1Format));
+    const int raw = DriverCompressedFormatCountRaw(pending);
+    if (raw > 0 && raw <= kMaxDriverFormats) {
+        for (const int format : DriverCompressedFormats(pending, raw)) {
+            if (static_cast<unsigned>(format) == kEtc1Format) {
+                continue;
+            }
+            if (static_cast<int>(out.size()) >= kMaxCompressedFormats) {
+                break;
+            }
+            out.push_back(format);
+        }
+    }
+    // A driver that claims more entries than the bounded buffer above can hold
+    // is not queried at all: the guest then sees only the format this container
+    // decodes itself, which is honest and cannot overrun anything.
+    return out;
+}
+
+int AdvertisedCompressedFormatCount(PendingGlError& pending) {
+    return static_cast<int>(AdvertisedCompressedFormats(pending).size());
+}
+
 // The format lists have no fixed length: the driver answers how many entries it
 // has, and the guest's buffer is sized from that same number. The number is
 // capped so a broken answer cannot ask for an unbounded check.
-std::size_t ValueCountQuery(unsigned pname) {
+std::size_t ValueCountQuery(PendingGlError& pending, unsigned pname) {
     unsigned int count_name = 0;
     switch (pname) {
-        case 0x86a3:  // GL_COMPRESSED_TEXTURE_FORMATS
-            count_name = 0x86a2;  // GL_NUM_COMPRESSED_TEXTURE_FORMATS
-            break;
+        case 0x86a3: {  // GL_COMPRESSED_TEXTURE_FORMATS
+            return static_cast<std::size_t>(AdvertisedCompressedFormatCount(pending));
+        }
         case 0x87ff:  // GL_PROGRAM_BINARY_FORMATS
             count_name = 0x87fe;  // GL_NUM_PROGRAM_BINARY_FORMATS
             break;
@@ -519,6 +649,7 @@ std::size_t ValueCountQuery(unsigned pname) {
     }
     int count = 0;
     get_integer(count_name, &count);
+    StashHostError(pending);
     if (count <= 0) {
         return 0;
     }
@@ -550,6 +681,9 @@ struct StringCell {
 
 struct GlesState {
     std::mutex mutex;
+    // Driver errors the container caused while answering the guest: the guest's
+    // own pending error keeps precedence, see StashHostError.
+    PendingGlError pending_error;
     std::unordered_map<unsigned int, StringCell> strings;
     std::unordered_map<unsigned long long, StringCell> indexed_strings;
     std::uint32_t array_buffer = 0;
@@ -1093,11 +1227,105 @@ public:
 
     void* bytes() const { return bytes_; }
     bool ok() const { return ok_; }
+    // False when a pixel unpack buffer was bound: the address is then an offset
+    // inside the buffer object, not a pointer into guest memory, and only GL may
+    // read it. Code that needs the bytes on the CPU has to refuse such a call.
+    bool cpu() const { return staged_ != nullptr; }
 
 private:
     std::unique_ptr<StagedRead> staged_;
     void* bytes_ = nullptr;
     bool ok_ = false;
+};
+
+// A texture this container decoded is one tightly packed array of RGBA rows.
+// A plain glTexImage2D/glTexSubImage2D does not read it that way: it honours
+// whatever unpack state the guest left behind -- alignment, row length, the
+// skip values, and on ES 3 the pixel unpack buffer -- none of which applied to
+// the compressed call that produced these pixels. Each parameter the guest
+// actually changed is reset for the upload and put back afterwards; the ones it
+// never touched are never sent to the driver, so an ES 2 context is not handed
+// a name it would reject.
+class TightUnpack {
+public:
+    explicit TightUnpack(const std::shared_ptr<GlesState>& state) {
+        // The store is owned by GlesState and is written by glPixelStorei and
+        // glBindBuffer from whichever thread the guest runs them on: read it
+        // under the same lock those handlers take, once, and work from the
+        // snapshot. UnpackStoreLocked() expects that lock to be held.
+        {
+            const std::lock_guard lock(state->mutex);
+            saved_ = UnpackStoreLocked(*state);
+            buffer_ = state->unpack_buffer;
+        }
+        // The same library question as the upload below: on a GLES 1.x context
+        // the entry points live in libGLESv1_CM, and a driver that does not
+        // export them elsewhere would leave the unpack state set -- with
+        // GL_UNPACK_ALIGNMENT at 8 an odd-width RGBA row reads wrong.
+        const bool legacy = CurrentContextVersion() == 1;
+        store_ = legacy ? Gl1<void (*)(unsigned int, int)>("glPixelStorei")
+                        : Gl<void (*)(unsigned int, int)>("glPixelStorei");
+        bind_ = legacy ? Gl1<void (*)(unsigned int, unsigned int)>("glBindBuffer")
+                       : Gl<void (*)(unsigned int, unsigned int)>("glBindBuffer");
+        if (store_ == nullptr) {
+            return;
+        }
+        if (saved_.alignment != 1) {
+            store_(0x0cf5 /* GL_UNPACK_ALIGNMENT */, 1);
+        }
+        if (saved_.row_length != 0) {
+            store_(0x0cf2 /* GL_UNPACK_ROW_LENGTH */, 0);
+        }
+        if (saved_.skip_rows != 0) {
+            store_(0x0cf3 /* GL_UNPACK_SKIP_ROWS */, 0);
+        }
+        if (saved_.skip_pixels != 0) {
+            store_(0x0cf4 /* GL_UNPACK_SKIP_PIXELS */, 0);
+        }
+        if (saved_.image_height != 0) {
+            store_(0x806e /* GL_UNPACK_IMAGE_HEIGHT */, 0);
+        }
+        if (saved_.skip_images != 0) {
+            store_(0x806d /* GL_UNPACK_SKIP_IMAGES */, 0);
+        }
+        if (buffer_ != 0 && bind_ != nullptr) {
+            bind_(0x88ec /* GL_PIXEL_UNPACK_BUFFER */, 0);
+        }
+    }
+    TightUnpack(const TightUnpack&) = delete;
+    TightUnpack& operator=(const TightUnpack&) = delete;
+    ~TightUnpack() {
+        if (store_ == nullptr) {
+            return;
+        }
+        if (saved_.alignment != 1) {
+            store_(0x0cf5, saved_.alignment);
+        }
+        if (saved_.row_length != 0) {
+            store_(0x0cf2, saved_.row_length);
+        }
+        if (saved_.skip_rows != 0) {
+            store_(0x0cf3, saved_.skip_rows);
+        }
+        if (saved_.skip_pixels != 0) {
+            store_(0x0cf4, saved_.skip_pixels);
+        }
+        if (saved_.image_height != 0) {
+            store_(0x806e, saved_.image_height);
+        }
+        if (saved_.skip_images != 0) {
+            store_(0x806d, saved_.skip_images);
+        }
+        if (buffer_ != 0 && bind_ != nullptr) {
+            bind_(0x88ec, buffer_);
+        }
+    }
+
+private:
+    PixelStore saved_;
+    std::uint32_t buffer_ = 0;
+    void (*store_)(unsigned int, int) = nullptr;
+    void (*bind_)(unsigned int, unsigned int) = nullptr;
 };
 
 // Copies `text` into a guest cell and returns its address. The cell is reused as
@@ -1119,82 +1347,266 @@ std::uint32_t StringCellAddress(HleRegistry& registry, StringCell& cell,
     return cell.address;
 }
 
-// Extensions are filtered down to the ones whose advertised surface is fully
-// supported. GL_OES_framebuffer_object is safe because its entry points are
-// forwarded through the GLES 1.x host library below. The list must not be
-// empty, though -- engines probe it to pick internal formats for their
-// off-screen targets. Without packed_depth_stencil Unity builds a depth-only
-// renderbuffer, attaches it at the stencil point and keeps drawing into an
-// incomplete framebuffer: every draw then fails with
+// The capability table. `core_version` is the context version whose core API
+// already contains the extension's functionality: a driver on that version does
+// not have to repeat the old name, and a driver that stopped repeating it is not
+// missing the feature. Demanding the driver name for everything is what made
+// packed_depth_stencil disappear on an ES 3 context -- and without it an engine
+// builds a depth-only renderbuffer, attaches it at the stencil point and keeps
+// drawing into an incomplete framebuffer: every draw fails with
 // GL_INVALID_FRAMEBUFFER_OPERATION and the window presents pure black while all
-// the call counters look healthy.
-constexpr const char* kSafeExtensions[] = {
-    "GL_OES_framebuffer_object",
-    "GL_OES_packed_depth_stencil",
-    "GL_OES_depth24",
-    "GL_OES_stencil8",
-    "GL_OES_stencil4",
-    "GL_OES_rgb8_rgba8",
-    "GL_OES_fbo_render_mipmap",
-    "GL_OES_standard_derivatives",
-    "GL_EXT_texture_format_BGRA8888",
+// counters look healthy. The tokens are the same numbers in both worlds
+// (GL_DEPTH24_STENCIL8_OES == GL_DEPTH24_STENCIL8), so reporting the name is
+// enough; nothing else has to change.
+//
+// 0 in `core_version` means "only when the driver lists it". The list must not
+// be empty: engines probe it to pick internal formats for off-screen targets.
+//
+// `max_version` bounds a name to the API that actually serves it. GL_OES_frame-
+// buffer_object is the case that forced the field: its entry points are the
+// OES-suffixed ones, and the handlers below reach them through libGLESv1_CM
+// only. Announcing it on an ES 2 or 3 context tells the guest that
+// glBindFramebufferOES works there, and the guest then picks that call instead
+// of the core one. The functionality is core from ES 2 on, so nothing is lost.
+struct SafeExtension {
+    const char* name;
+    int core_version;
+    int max_version;  // 0 = no upper bound
 };
 
-bool ListsExtension(const std::string& driver, const char* name) {
-    const std::size_t at = driver.find(name);
-    if (at == std::string::npos) {
-        return false;
+constexpr SafeExtension kSafeExtensions[] = {
+    {"GL_OES_framebuffer_object", 0, 1},
+    {"GL_OES_packed_depth_stencil", 3, 0},
+    {"GL_OES_depth24", 3, 0},
+    {"GL_OES_rgb8_rgba8", 3, 0},
+    {"GL_OES_fbo_render_mipmap", 3, 0},
+    {"GL_OES_standard_derivatives", 3, 0},
+    {"GL_OES_stencil8", 3, 0},
+    {"GL_OES_stencil4", 0, 0},
+    {"GL_EXT_texture_format_BGRA8888", 0, 0},
+    // Compressed formats are advertised only when the driver lists them, with
+    // one exception: ETC1 is decoded by the container itself (DecodeEtc1), so
+    // the claim holds on any GPU. Hiding the compressed names made an engine
+    // that picks its page by capability skip every compressed page without a GL
+    // call and without an error.
+    {"GL_OES_compressed_ETC1_RGB8_texture", 0, 0},
+    {"GL_IMG_texture_compression_pvrtc", 0, 0},
+    {"GL_AMD_compressed_ATC_texture", 0, 0},
+    {"GL_EXT_texture_compression_dxt1", 0, 0},
+    {"GL_EXT_texture_compression_s3tc", 0, 0},
+};
+
+// ETC1 (GL_ETC1_RGB8_OES). The container decodes it instead of forwarding it,
+// which is what makes the advertised name true on a driver that has no ETC1 of
+// its own: old games ship ETC1 pages and a newer GPU need not accept them.
+constexpr unsigned kEtc1Rgb8Oes = 0x8d64;
+
+// Four modifiers per table: the two index bits are magnitude and sign, so each
+// table holds +small, +large, -small, -large. A two-value table was both short
+// by half and had no negative arm at all, which turned every block into a
+// brightened copy of its base color.
+constexpr int kEtc1Modifiers[8][4] = {
+    {2, 8, -2, -8},       {5, 17, -5, -17},     {9, 29, -9, -29},
+    {13, 42, -13, -42},   {18, 60, -18, -60},   {24, 80, -24, -80},
+    {33, 106, -33, -106}, {47, 183, -47, -183},
+};
+
+// One ETC1 page decodes into RGBA, four bytes per pixel, so the size the guest
+// may ask for is bounded by memory, not by taste: 4096x4096 is already 64 MiB.
+// Past this the page is refused and reported, never dropped silently.
+constexpr std::size_t kEtc1MaxBytes = 64u << 20;
+
+// The largest side the decoder accepts: the driver's own GL_MAX_TEXTURE_SIZE,
+// bounded by the allocation budget above. Querying it keeps the answer
+// consistent with what the guest was told about the device, instead of a
+// constant that quietly disagrees with the advertised limit. 4096 when the
+// driver cannot say, which every GPU this container runs on exceeds.
+int Etc1MaxDimension() {
+    // Per context, like the extension list: two contexts of different versions
+    // can report different GL_MAX_TEXTURE_SIZE, and a limit computed once per
+    // process would hand the second one the first one's answer.
+    const int version = CurrentContextVersion();
+    void* const context = CurrentEglContext();
+    static std::mutex cache_mutex;
+    static void* cached_context = nullptr;
+    static int cached_version = -1;
+    static int cached_limit = 0;
+    const std::lock_guard lock(cache_mutex);
+    if (context != nullptr && context == cached_context && version == cached_version) {
+        return cached_limit;
     }
-    // A prefix of a longer name is not the same extension.
-    const std::size_t end = at + std::strlen(name);
-    if (end < driver.size() && driver[end] != ' ') {
-        return false;
+    int max = 4096;
+    const auto get_integer = Gl<void (*)(unsigned int, int*)>("glGetIntegerv");
+    int reported = 0;
+    if (get_integer != nullptr) {
+        get_integer(0x0d33 /* GL_MAX_TEXTURE_SIZE */, &reported);
     }
-    return at == 0 || driver[at - 1] == ' ';
+    if (reported >= 64) {
+        max = reported;
+    }
+    while (max > 64 && static_cast<std::size_t>(max) * static_cast<std::size_t>(max) * 4u >
+                           kEtc1MaxBytes) {
+        max /= 2;
+    }
+    if (context != nullptr) {
+        cached_context = context;
+        cached_version = version;
+        cached_limit = max;
+    }
+    return max;
 }
 
-std::string FilterExtensions(const std::string& driver) {
-    std::string out;
-    for (const char* name : kSafeExtensions) {
-        if (!ListsExtension(driver, name)) {
-            continue;
+int ClampByte(int value) {
+    return value < 0 ? 0 : (value > 255 ? 255 : value);
+}
+
+// Differential channels are 5 bits wide; the top three are replicated into the
+// low ones so that the full scale reaches 255, the same way a 4-bit channel is
+// scaled by 17.
+int ExpandEtc1FiveBit(int value) {
+    return (value << 3) | (value >> 2);
+}
+
+// One 64-bit ETC1 block into a 4x4 RGBA8888 tile of 64 bytes. From the most
+// significant byte the layout is: the three color pairs, then the two table
+// codewords with the differential and flip flags, then the 32-bit index map.
+// The index of a pixel is bit x*4+y of the low 16-bit plane (index bit 0) and of
+// the plane at +16 (index bit 1) -- column-major, not row-major.
+void DecodeEtc1Block(std::uint64_t block, unsigned char* out) {
+    const bool differential = ((block >> 33) & 1u) != 0;
+    const bool flip = ((block >> 32) & 1u) != 0;
+    const int table1 = static_cast<int>((block >> 37) & 7u);
+    const int table2 = static_cast<int>((block >> 34) & 7u);
+    int palette1[3];
+    int palette2[3];
+    if (differential) {
+        // Five-bit base plus a signed three-bit delta for the second palette.
+        for (int c = 0; c < 3; ++c) {
+            const int shift = 59 - c * 8;
+            const int base = static_cast<int>((block >> shift) & 0x1fu);
+            const int raw = static_cast<int>((block >> (shift - 3)) & 7u);
+            const int delta = (raw & 4) != 0 ? raw - 8 : raw;  // sign-extend 3 bits
+            const int other = base + delta;
+            palette1[c] = ExpandEtc1FiveBit(base);
+            palette2[c] = ExpandEtc1FiveBit(other < 0 ? 0 : (other > 31 ? 31 : other));
         }
-        if (!out.empty()) {
-            out += ' ';
+    } else {
+        for (int c = 0; c < 3; ++c) {
+            const int shift = 60 - c * 8;
+            palette1[c] = static_cast<int>((block >> shift) & 0xfu) * 17;
+            palette2[c] = static_cast<int>((block >> (shift - 4)) & 0xfu) * 17;
         }
-        out += name;
+    }
+    const auto* mods1 = kEtc1Modifiers[table1];
+    const auto* mods2 = kEtc1Modifiers[table2];
+    const std::uint32_t indices = static_cast<std::uint32_t>(block & 0xffffffffu);
+    for (int y = 0; y < 4; ++y) {
+        for (int x = 0; x < 4; ++x) {
+            const int bit = x * 4 + y;
+            const unsigned index = ((indices >> (16 + bit)) & 1u) * 2u | ((indices >> bit) & 1u);
+            const bool second = flip ? (y >= 2) : (x >= 2);
+            const int* base = second ? palette2 : palette1;
+            const int modifier = (second ? mods2 : mods1)[index];
+            unsigned char* pixel = out + static_cast<std::size_t>(y * 4 + x) * 4;
+            pixel[0] = static_cast<unsigned char>(ClampByte(base[0] + modifier));
+            pixel[1] = static_cast<unsigned char>(ClampByte(base[1] + modifier));
+            pixel[2] = static_cast<unsigned char>(ClampByte(base[2] + modifier));
+            pixel[3] = 255;
+        }
+    }
+}
+
+// Decodes a whole ETC1 image into a tightly packed RGBA8888 buffer, `width*4`
+// bytes per row. The last block column and row may cover pixels the image does
+// not have: those are dropped here rather than left in the buffer, because the
+// upload passes `width` and `height` and the driver then reads rows of exactly
+// `width*4` bytes -- a block-aligned stride would shear every row.
+std::vector<unsigned char> DecodeEtc1(const void* data, std::size_t size, int width, int height) {
+    std::vector<unsigned char> out;
+    if (data == nullptr || width <= 0 || height <= 0) {
+        return out;
+    }
+    const int limit = Etc1MaxDimension();
+    if (width > limit || height > limit) {
+        // The guest chose this size from the GL_MAX_TEXTURE_SIZE it was given,
+        // so a refusal here is the container's limit, not a broken request. Say
+        // so once: the texture is lost either way, and a lost texture with no
+        // line explaining it is what took days to find the last time.
+        static std::atomic<bool> reported{false};
+        if (!reported.exchange(true)) {
+            ARMBAT_LOG_WARN("Armbat",
+                            "gles: ETC1 %dx%d refused, this container decodes up to %d",
+                            width, height, limit);
+        }
+        return out;
+    }
+    const int blocks_x = (width + 3) / 4;
+    const int blocks_y = (height + 3) / 4;
+    const std::size_t blocks = static_cast<std::size_t>(blocks_x) * static_cast<std::size_t>(blocks_y);
+    if (size < blocks * 8) {  // the guest buffer must hold every block we read
+        return out;
+    }
+    out.assign(static_cast<std::size_t>(width) * static_cast<std::size_t>(height) * 4, 255);
+    const auto* bytes = static_cast<const unsigned char*>(data);
+    unsigned char tile[64];
+    for (int by = 0; by < blocks_y; ++by) {
+        for (int bx = 0; bx < blocks_x; ++bx) {
+            std::uint64_t block = 0;
+            const std::size_t at = (static_cast<std::size_t>(by) * blocks_x + bx) * 8;
+            for (int i = 0; i < 8; ++i) {
+                block = (block << 8) | bytes[at + i];
+            }
+            DecodeEtc1Block(block, tile);
+            const int columns = (bx * 4 + 4 <= width) ? 4 : width - bx * 4;
+            for (int y = 0; y < 4; ++y) {
+                const int row = by * 4 + y;
+                if (row >= height || columns <= 0) {
+                    break;
+                }
+                std::memcpy(out.data() + (static_cast<std::size_t>(row) * width + bx * 4) * 4,
+                            tile + y * 16, static_cast<std::size_t>(columns) * 4);
+            }
+        }
     }
     return out;
 }
 
-// The driver's extension list, read the way the current context allows. ES 3.0
-// removed the single GL_EXTENSIONS string: asking for it there raises
-// GL_INVALID_ENUM, and the error the container left behind is then read by the
-// guest as the failure of whatever it checked next.
+// The driver's extension list, read the way the current context allows. An ES 3
+// context keeps glGetString(GL_EXTENSIONS) valid; glGetStringi is an additional
+// indexed way to enumerate the same list, so on ES 3 the indexed path is tried
+// first and the single string is the fallback when it yields nothing. Before
+// ES 3 that indexed path must not run at all: GL_NUM_EXTENSIONS is not a valid
+// glGetIntegerv pname there, the call would fail and leave GL_INVALID_ENUM
+// behind, and the guest reads that error as the failure of whatever it checks
+// next. A GLES 1.x context answers only through libGLESv1_CM -- its entry points
+// are a different library and a different surface -- so the resolver follows the
+// context version, the same way the glGetString handler does.
 std::vector<std::string> DriverExtensions() {
     std::vector<std::string> out;
     const int version = CurrentContextVersion();
-    const auto get_string = Gl<const unsigned char* (*)(unsigned int)>("glGetString");
+    const bool legacy = version == 1;
+    const auto get_string =
+        legacy ? Gl1<const unsigned char* (*)(unsigned int)>("glGetString")
+               : Gl<const unsigned char* (*)(unsigned int)>("glGetString");
     const auto get_string_i =
-        Gl<const unsigned char* (*)(unsigned int, unsigned int)>("glGetStringi");
-    const auto get_integer = Gl<void (*)(unsigned int, int*)>("glGetIntegerv");
-    const bool indexed = version >= 3 || get_string == nullptr;
-    if (indexed) {
-        if (get_string_i != nullptr && get_integer != nullptr) {
-            int count = 0;
-            get_integer(0x821d, &count);  // GL_NUM_EXTENSIONS
-            if (count > 0 && count < 4096) {
-                for (int i = 0; i < count; ++i) {
-                    const unsigned char* name = get_string_i(0x1f03, i);
-                    if (name != nullptr) {
-                        out.emplace_back(reinterpret_cast<const char*>(name));
-                    }
+        legacy ? nullptr
+               : Gl<const unsigned char* (*)(unsigned int, unsigned int)>("glGetStringi");
+    const auto get_integer =
+        legacy ? nullptr : Gl<void (*)(unsigned int, int*)>("glGetIntegerv");
+    if (get_string_i != nullptr && get_integer != nullptr && version >= 3) {
+        int count = 0;
+        get_integer(0x821d, &count);  // GL_NUM_EXTENSIONS
+        if (count > 0 && count < 4096) {
+            for (int i = 0; i < count; ++i) {
+                const unsigned char* name = get_string_i(0x1f03, i);
+                if (name != nullptr) {
+                    out.emplace_back(reinterpret_cast<const char*>(name));
                 }
             }
         }
     }
-    if (!indexed || (out.empty() && version == 0)) {
-        const unsigned char* all = get_string != nullptr ? get_string(0x1f03) : nullptr;
+    if (out.empty() && get_string != nullptr) {
+        const unsigned char* all = get_string(0x1f03);
         if (all != nullptr) {
             const char* text = reinterpret_cast<const char*>(all);
             const std::size_t length = std::strlen(text);
@@ -1214,22 +1626,117 @@ std::vector<std::string> DriverExtensions() {
     return out;
 }
 
-// What the container tells the guest it supports. On an ES 2.0 context the
-// driver lists extensions in one string; on an ES 3.0 context the guest
-// enumerates them through GL_NUM_EXTENSIONS and glGetStringi, and that is the
-// path Unity 5.3 takes. Answering zero there made it believe the GPU had no
+// What the container tells the guest it supports: the core capabilities of the
+// context version plus the extensions the driver really lists. On an ES 2.0
+// context the driver lists extensions in one string; on an ES 3.0 context the
+// guest enumerates them through GL_NUM_EXTENSIONS and glGetStringi, and that is
+// the path Unity 5.3 takes. Answering zero there made it believe the GPU had no
 // packed_depth_stencil -- and no other extension at all -- so it fell back to a
 // framebuffer the driver rejects every draw against: black window, healthy
 // counters.
+//
+// Cached per EGL context. The guest asks once per index, and re-reading the
+// whole driver list on every index is quadratic traffic in the middle of
+// graphics initialisation. A process may hold contexts with different versions,
+// so the cache key is the context pointer, not the process.
 std::vector<std::string> AdvertisedExtensions() {
+    const int version = CurrentContextVersion();
+    void* const context = CurrentEglContext();
+    static std::mutex cache_mutex;
+    static std::vector<std::string> cached;
+    static void* cached_context = nullptr;
+    static int cached_version = -1;
+    {
+        const std::lock_guard lock(cache_mutex);
+        if (context != nullptr && context == cached_context && version == cached_version &&
+            !cached.empty()) {
+            return cached;
+        }
+    }
     const std::vector<std::string> driver = DriverExtensions();
     std::vector<std::string> out;
-    for (const char* name : kSafeExtensions) {
+    const auto listed = [&driver](const char* name) {
         for (const std::string& have : driver) {
             if (have == name) {
-                out.emplace_back(name);
-                break;
+                return true;
             }
+        }
+        return false;
+    };
+    for (const SafeExtension& entry : kSafeExtensions) {
+        if (entry.max_version != 0 && version > entry.max_version) {
+            continue;
+        }
+        const bool core = entry.core_version != 0 && version >= entry.core_version;
+        if (!core && !listed(entry.name)) {
+            continue;
+        }
+        out.emplace_back(entry.name);
+    }
+    // ETC1 is decoded by the container itself, so it does not depend on the
+    // driver at all. An engine that cannot see it picks no compressed page and
+    // waits for artwork nobody will upload -- silently, with healthy counters.
+    bool has_etc1 = false;
+    for (const std::string& name : out) {
+        if (name == "GL_OES_compressed_ETC1_RGB8_texture") {
+            has_etc1 = true;
+            break;
+        }
+    }
+    if (!has_etc1) {
+        // The extended path serves ETC1 in software on any driver, and the list
+        // above always carries the matching format, so the claim is true here.
+        // Forced only when the compressed-format list can carry the format too:
+        // a guest that cross-checks the two answers must not find the extension
+        // without a matching entry, which is the same silent skip again.
+        out.emplace_back("GL_OES_compressed_ETC1_RGB8_texture");
+    }
+    {
+        const std::lock_guard lock(cache_mutex);
+        cached = out;
+        cached_context = context;
+        cached_version = version;
+    }
+    // One line at startup: the guest's whole capability answer, which is what
+    // decides whether a compressed page is ever requested. The second line
+    // lists what the driver really offers but the allow-list above hides. An
+    // engine never complains about a capability it cannot see: it silently
+    // takes another path, and the only visible symptom is a screen that waits
+    // forever for content that will never be produced. Both lines exist so that
+    // a missing name is visible in the first seconds of a log instead of after
+    // days of tracing.
+    static std::atomic<bool> logged{false};
+    if (!logged.exchange(true)) {
+        std::string all;
+        for (const std::string& name : out) {
+            all += name;
+            all += ' ';
+        }
+        ARMBAT_LOG_INFO("Armbat", "gles: advertising %u of %u driver extensions: %s",
+                        static_cast<unsigned>(out.size()),
+                        static_cast<unsigned>(driver.size()), all.c_str());
+        std::string hidden;
+        unsigned hidden_count = 0;
+        for (const std::string& name : driver) {
+            bool advertised = false;
+            for (const std::string& shown : out) {
+                if (shown == name) {
+                    advertised = true;
+                    break;
+                }
+            }
+            if (advertised) {
+                continue;
+            }
+            ++hidden_count;
+            if (hidden_count <= 48) {
+                hidden += name;
+                hidden += ' ';
+            }
+        }
+        if (hidden_count != 0) {
+            ARMBAT_LOG_INFO("Armbat", "gles: hidden from the guest (%u): %s%s", hidden_count,
+                            hidden.c_str(), hidden_count > 48 ? "..." : "");
         }
     }
     return out;
@@ -1558,14 +2065,17 @@ void RegisterGlesFunctions(HleRegistry& registry) {
         }
         const unsigned int name = call.Arg(0);
         const unsigned char* text = function(name);
-        if (text == nullptr) {
+        // GL_EXTENSIONS is answered from the container's own list below, so a
+        // driver that has no single extension string (any ES 3.0 context) still
+        // gives the guest an answer instead of "no extensions at all".
+        if (text == nullptr && name != 0x1f03) {
             call.Return(0);
             return;
         }
-        std::string value(reinterpret_cast<const char*>(text));
+        std::string value(text != nullptr ? reinterpret_cast<const char*>(text) : "");
         // The version string tells loaders what to resolve; the extension list
-		// stays filtered to the subset this container implements, including
-        // the OES framebuffer entry points registered below.
+        // is answered from the advertised set (see below), which is the same set
+        // glGetStringi enumerates and GL_NUM_EXTENSIONS counts.
         if (name == 0x1f02) {  // GL_VERSION
             // Loaders parse this string to decide which entry points to fetch,
             // so it has to describe the surface this container serves and match
@@ -1593,7 +2103,15 @@ void RegisterGlesFunctions(HleRegistry& registry) {
             // about and falls back to a path the container does not serve.
             value = "OpenGL ES GLSL ES 3.00";
         } else if (name == 0x1f03) {  // GL_EXTENSIONS
-            value = FilterExtensions(value);
+            // The same list glGetStringi enumerates and GL_NUM_EXTENSIONS
+            // counts, so every query path agrees whatever the driver answers.
+            value.clear();
+            for (const std::string& have : AdvertisedExtensions()) {
+                if (!value.empty()) {
+                    value += ' ';
+                }
+                value += have;
+            }
         }
         const std::lock_guard lock(state->mutex);
         const std::uint32_t cell = StringCellAddress(registry, state->strings[name], value);
@@ -1634,16 +2152,28 @@ void RegisterGlesFunctions(HleRegistry& registry) {
             StringCellAddress(registry, state->indexed_strings[key], value);
         call.Return(cell);
     });
-    registry.Add("glGetError", [](HleCall& call) {
+    registry.Add("glGetError", [state](HleCall& call) {
         static const auto function = Gl<unsigned int (*)(void)>("glGetError");
-        call.Return(function != nullptr ? function() : 0);
+        if (function == nullptr) {
+            call.Return(0u);
+            return;
+        }
+        // The container's own probes take their errors aside instead of dropping
+        // them, so the driver may hold nothing while the guest is still owed one.
+        // GL keeps the first error, so the older of the two is the answer.
+        const unsigned int fresh = function();
+        if (fresh != 0) {
+            unsigned int expected = 0;
+            state->pending_error.value.compare_exchange_strong(expected, fresh);
+        }
+        call.Return(state->pending_error.value.exchange(0));
     });
-    registry.Add("glGetIntegerv", [](HleCall& call) {
+    registry.Add("glGetIntegerv", [state](HleCall& call) {
         static const auto function = Gl<void (*)(unsigned int, int*)>("glGetIntegerv");
         if (function == nullptr) {
             return;
         }
-        const std::size_t length = ValueCountQuery(call.Arg(0)) * sizeof(int);
+        const std::size_t length = ValueCountQuery(state->pending_error, call.Arg(0)) * sizeof(int);
         int* out = length != 0
                        ? reinterpret_cast<int*>(call.Mapped(call.Arg(1), length))
                        : nullptr;
@@ -1670,6 +2200,18 @@ void RegisterGlesFunctions(HleRegistry& registry) {
                     *out = 0;
                 }
                 return;
+            case 0x0d33: {  // GL_MAX_TEXTURE_SIZE
+                // The guest sizes its pages from this answer, and every ETC1 page
+                // is decoded here on the CPU: a limit above the decoder's own
+                // would let an engine pick a page that is then refused. Advertise
+                // the one value both halves can honour.
+                function(call.Arg(0), out);
+                const int limit = Etc1MaxDimension();
+                if (*out > limit) {
+                    *out = limit;
+                }
+                return;
+            }
             case 0x821b:  // GL_MAJOR_VERSION
                 *out = context_version == 1 ? 1 : 3;
                 return;
@@ -1682,17 +2224,37 @@ void RegisterGlesFunctions(HleRegistry& registry) {
                 // enumerated path sees no extensions at all.
                 *out = static_cast<int>(AdvertisedExtensions().size());
                 return;
+            case 0x86a2: {  // GL_NUM_COMPRESSED_TEXTURE_FORMATS
+                // Same reason as the list below: the count has to include the
+                // ETC1 entry this container adds when the driver omits it, and
+                // it must be the same number the list can actually hold.
+                *out = AdvertisedCompressedFormatCount(state->pending_error);
+                return;
+            }
+            case 0x86a3: {  // GL_COMPRESSED_TEXTURE_FORMATS
+                if (out == nullptr) {
+                    return;
+                }
+                // The same vector the count above was derived from, so the guest
+                // that sizes its buffer from the count always finds exactly that
+                // many entries here, ETC1 included.
+                const std::vector<int> formats = AdvertisedCompressedFormats(state->pending_error);
+                for (std::size_t i = 0; i < formats.size(); ++i) {
+                    out[i] = formats[i];
+                }
+                return;
+            }
             default:
                 function(call.Arg(0), out);
                 return;
         }
     });
-    registry.Add("glGetFloatv", [](HleCall& call) {
+    registry.Add("glGetFloatv", [state](HleCall& call) {
         static const auto function = Gl<void (*)(unsigned int, float*)>("glGetFloatv");
         if (function == nullptr) {
             return;
         }
-        const std::size_t length = ValueCountQuery(call.Arg(0)) * sizeof(float);
+        const std::size_t length = ValueCountQuery(state->pending_error, call.Arg(0)) * sizeof(float);
         float* out = length != 0
                          ? reinterpret_cast<float*>(call.Mapped(call.Arg(1), length))
                          : nullptr;
@@ -1702,13 +2264,13 @@ void RegisterGlesFunctions(HleRegistry& registry) {
         }
         function(call.Arg(0), out);
     });
-    registry.Add("glGetBooleanv", [](HleCall& call) {
+    registry.Add("glGetBooleanv", [state](HleCall& call) {
         static const auto function =
             Gl<void (*)(unsigned int, unsigned char*)>("glGetBooleanv");
         if (function == nullptr) {
             return;
         }
-        const std::size_t length = ValueCountQuery(call.Arg(0));
+        const std::size_t length = ValueCountQuery(state->pending_error, call.Arg(0));
         unsigned char* out =
             length != 0
                 ? reinterpret_cast<unsigned char*>(call.Mapped(call.Arg(1), length))
@@ -4595,12 +5157,6 @@ void RegisterGlesFunctions(HleRegistry& registry) {
                  static_cast<int>(call.Arg(3)));
     });
     registry.Add("glCompressedTexImage2D", [&registry, state](HleCall& call) {
-        static const auto function =
-            Gl<void (*)(unsigned int, int, unsigned int, int, int, int, int, const void*)>(
-                "glCompressedTexImage2D");
-        if (function == nullptr) {
-            return;
-        }
         const int size = static_cast<int>(call.Arg(6));
         if (size < 0) {
             return;
@@ -4610,17 +5166,63 @@ void RegisterGlesFunctions(HleRegistry& registry) {
         if (!data.ok()) {
             return;
         }
+        // ETC1 is decoded by the container: an old engine ships ETC1 pages, and a
+        // newer GPU is not required to accept them. The advertised name is true
+        // because this path exists, not because Android promises it.
+        // With a pixel unpack buffer bound the argument is an offset inside that
+        // buffer object, not a pointer into guest memory. The bytes are read back
+        // rather than handed to the driver: a texture needs one representation
+        // for its whole life, and an uncompressed update into compressed storage
+        // (or the reverse) is not something a driver has to accept. Decoding
+        // every ETC1 page here is also what makes the advertised name true on a
+        // GPU that has no ETC1 of its own.
+        if (call.Arg(2) == kEtc1Rgb8Oes) {
+            std::vector<unsigned char> staged;
+            const void* source = data.bytes();
+            if (!data.cpu()) {
+                staged.resize(static_cast<std::size_t>(size));
+                if (!ReadBackRange(0x88ec /* GL_PIXEL_UNPACK_BUFFER */,
+                                   static_cast<std::intptr_t>(call.Arg(7)),
+                                   static_cast<std::intptr_t>(size), staged.data())) {
+                    return;
+                }
+                source = staged.data();
+            }
+            const std::vector<unsigned char> pixels =
+                DecodeEtc1(source, static_cast<std::size_t>(size),
+                           static_cast<int>(call.Arg(3)), static_cast<int>(call.Arg(4)));
+            static const auto upload =
+                Gl<void (*)(unsigned int, int, int, int, int, int, unsigned int, unsigned int,
+                            const void*)>("glTexImage2D");
+            // ETC1 is advertised on GLES 1.x too, and there the entry point lives
+            // in libGLESv1_CM: resolving it through the ES 2 library is a bet on
+            // how the driver exports its symbols.
+            static const auto upload_legacy =
+                Gl1<void (*)(unsigned int, int, int, int, int, int, unsigned int, unsigned int,
+                             const void*)>("glTexImage2D");
+            const auto upload_fn = CurrentContextVersion() == 1 ? upload_legacy : upload;
+            if (pixels.empty() || upload_fn == nullptr) {
+                return;
+            }
+            // The decode is tightly packed; whatever unpack state the guest left
+            // behind is not its layout.
+            const TightUnpack tight(state);
+            upload_fn(call.Arg(0), static_cast<int>(call.Arg(1)), 0x1908 /* GL_RGBA */,
+                      static_cast<int>(call.Arg(3)), static_cast<int>(call.Arg(4)), 0,
+                      0x1908 /* GL_RGBA */, 0x1401 /* GL_UNSIGNED_BYTE */, pixels.data());
+            return;
+        }
+        static const auto function =
+            Gl<void (*)(unsigned int, int, unsigned int, int, int, int, int, const void*)>(
+                "glCompressedTexImage2D");
+        if (function == nullptr) {
+            return;
+        }
         function(call.Arg(0), static_cast<int>(call.Arg(1)), call.Arg(2),
                  static_cast<int>(call.Arg(3)), static_cast<int>(call.Arg(4)),
                  static_cast<int>(call.Arg(5)), size, data.bytes());
     });
     registry.Add("glCompressedTexSubImage2D", [&registry, state](HleCall& call) {
-        static const auto function =
-            Gl<void (*)(unsigned int, int, int, int, int, int, unsigned int, int, const void*)>(
-                "glCompressedTexSubImage2D");
-        if (function == nullptr) {
-            return;
-        }
         const int size = static_cast<int>(call.Arg(7));
         if (size < 0) {
             return;
@@ -4628,6 +5230,48 @@ void RegisterGlesFunctions(HleRegistry& registry) {
         const UploadPixels data(registry, call, state, call.Arg(8),
                                 static_cast<std::size_t>(size), "glCompressedTexSubImage2D");
         if (!data.ok()) {
+            return;
+        }
+        // Same decode as glCompressedTexImage2D, uploaded as a rectangle: the
+        // sub-image stride is its own width because ETC1 blocks start at its
+        // origin. A call that addresses a pixel unpack buffer is read back for
+        // the same reason as the image call above.
+        if (call.Arg(6) == kEtc1Rgb8Oes) {
+            std::vector<unsigned char> staged;
+            const void* source = data.bytes();
+            if (!data.cpu()) {
+                staged.resize(static_cast<std::size_t>(size));
+                if (!ReadBackRange(0x88ec /* GL_PIXEL_UNPACK_BUFFER */,
+                                   static_cast<std::intptr_t>(call.Arg(8)),
+                                   static_cast<std::intptr_t>(size), staged.data())) {
+                    return;
+                }
+                source = staged.data();
+            }
+            const std::vector<unsigned char> pixels =
+                DecodeEtc1(source, static_cast<std::size_t>(size),
+                           static_cast<int>(call.Arg(4)), static_cast<int>(call.Arg(5)));
+            static const auto upload =
+                Gl<void (*)(unsigned int, int, int, int, int, int, unsigned int, unsigned int,
+                            const void*)>("glTexSubImage2D");
+            static const auto upload_legacy =
+                Gl1<void (*)(unsigned int, int, int, int, int, int, unsigned int, unsigned int,
+                             const void*)>("glTexSubImage2D");
+            const auto upload_fn = CurrentContextVersion() == 1 ? upload_legacy : upload;
+            if (pixels.empty() || upload_fn == nullptr) {
+                return;
+            }
+            const TightUnpack tight(state);
+            upload_fn(call.Arg(0), static_cast<int>(call.Arg(1)), static_cast<int>(call.Arg(2)),
+                      static_cast<int>(call.Arg(3)), static_cast<int>(call.Arg(4)),
+                      static_cast<int>(call.Arg(5)), 0x1908 /* GL_RGBA */,
+                      0x1401 /* GL_UNSIGNED_BYTE */, pixels.data());
+            return;
+        }
+        static const auto function =
+            Gl<void (*)(unsigned int, int, int, int, int, int, unsigned int, int, const void*)>(
+                "glCompressedTexSubImage2D");
+        if (function == nullptr) {
             return;
         }
         function(call.Arg(0), static_cast<int>(call.Arg(1)), static_cast<int>(call.Arg(2)),
