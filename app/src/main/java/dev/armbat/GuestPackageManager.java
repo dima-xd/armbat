@@ -298,7 +298,8 @@ final class GuestPackageManager extends PackageManager {
 
     /**
      * The archive's receiver a component names, or null. A disabled one counts
-     * only when the caller asks for disabled components, as on a device.
+     * only when the caller asks for disabled components, as on a device, and a
+     * receiver of a disabled application is disabled (ComponentInfo.isEnabled).
      */
     private ArchiveReceiver archiveReceiver(android.content.ComponentName component, int flags) {
         if (component == null || !isArchivePackage(component.getPackageName())) {
@@ -314,7 +315,7 @@ final class GuestPackageManager extends PackageManager {
     }
 
     private static boolean isListed(ArchiveReceiver receiver, int flags) {
-        return receiver.info.enabled
+        return receiver.info.isEnabled()
                 || (flags & PackageManager.MATCH_DISABLED_COMPONENTS) != 0;
     }
 
@@ -1067,16 +1068,21 @@ final class GuestPackageManager extends PackageManager {
             found.addAll(base.queryBroadcastReceivers(arg0, arg1));
         }
         ApplicationInfo application = null;
+        boolean defaultOnly = (arg1 & PackageManager.MATCH_DEFAULT_ONLY) != 0;
         for (ArchiveReceiver receiver : archiveReceivers()) {
             if (!isListed(receiver, arg1)) {
                 continue;
             }
-            // One answer per receiver, from the first filter that matches. The
-            // type is the intent's own: a content: URI is not resolved here.
+            // One answer per receiver, from the first filter in manifest order
+            // that matches, as the platform's resolver keeps it
+            // (IntentResolver.buildResolveList); with MATCH_DEFAULT_ONLY only a
+            // filter with CATEGORY_DEFAULT counts. The type is the intent's own:
+            // a content: URI is not resolved here.
             for (android.content.IntentFilter filter : receiver.filters) {
                 int match = filter.match(arg0.getAction(), arg0.getType(), arg0.getScheme(),
                         arg0.getData(), arg0.getCategories(), "GuestPackageManager");
-                if (match >= 0) {
+                boolean isDefault = filter.hasCategory(android.content.Intent.CATEGORY_DEFAULT);
+                if (match >= 0 && (!defaultOnly || isDefault)) {
                     if (application == null) {
                         application = componentApplication(arg1);
                     }
@@ -1084,6 +1090,7 @@ final class GuestPackageManager extends PackageManager {
                     resolved.activityInfo = receiverInfo(receiver, application, arg1);
                     resolved.priority = filter.getPriority();
                     resolved.match = match;
+                    resolved.isDefault = isDefault;
                     if ((arg1 & PackageManager.GET_RESOLVED_FILTER) != 0) {
                         resolved.filter = new android.content.IntentFilter(filter);
                     }
