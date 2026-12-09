@@ -1091,6 +1091,15 @@ class GuestLauncher(private val host: Activity) {
     private var hosted: Hosted? = null
 
     /**
+     * Whether an archive activity has reached the host's window (see [settle]).
+     *
+     * Before the first one the host still shows its launch splash, so a
+     * failure there has nowhere to appear and is passed to the launcher
+     * instead of being logged and dropped (see [pump]).
+     */
+    private var settled = false
+
+    /**
      * Watches the panel turn while the guest runs.
      *
      * The panel's rotation is not part of the window's shape: a flip through 180
@@ -1796,6 +1805,20 @@ class GuestLauncher(private val host: Activity) {
             }
         } catch (error: Throwable) {
             ArmbatLog.e(TAG, "guest activity failed", error)
+            // Nothing of the archive is on screen yet, so the host still shows
+            // its launch splash and this failure would leave it there forever:
+            // launch() would also see start() return normally and report
+            // success. Once a first activity was settled the container keeps
+            // whatever it has, as before. A request posted from the guest
+            // reaches the main looper as an uncaught exception, which is what a
+            // device does with a throwing onCreate as well.
+            if (!settled) {
+                // lifecycle() calls the callback through reflection, so the
+                // archive's own exception is the target: it carries the name
+                // the user is shown.
+                throw (error as? java.lang.reflect.InvocationTargetException)
+                    ?.targetException ?: error
+            }
         } finally {
             pumping = false
         }
@@ -2150,6 +2173,9 @@ class GuestLauncher(private val host: Activity) {
         frame.setOnApplyWindowInsetsListener { _, _ -> android.view.WindowInsets.CONSUMED }
         stage(LaunchStage.READY)
         host.setContentView(frame)
+        // The archive is visible from here, so a later failure keeps what the
+        // session already has instead of taking the splash down with it.
+        settled = true
         // The queue a native activity reads its touches from. It belongs to the
         // window, and the container hands it over with every window the archive
         // names to it (see windowCreated); this call is for an archive that
