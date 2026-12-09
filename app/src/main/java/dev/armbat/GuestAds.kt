@@ -3,7 +3,6 @@ package dev.armbat
 import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
-import java.net.HttpURLConnection
 import java.net.InetAddress
 import java.net.URL
 import java.net.URLConnection
@@ -33,10 +32,10 @@ object GuestAds {
         // Unity Ads.
         "unityads.unity3d.com",
         "unityads.unity3dusercontent.com",
-        // Facebook Audience Network. `graph.facebook.com` also carries the ad
-        // auction; the rest of facebook.com is left alone.
+        // Facebook Audience Network. `graph.facebook.com` is left alone on
+        // purpose: it is the Graph API, which Facebook login and progress sync
+        // use, and a host block cannot tell an auction request from a login one.
         "an.facebook.com",
-        "graph.facebook.com",
         // Vungle.
         "vungle.com",
         // Fuse / Mopub-style mediators.
@@ -70,6 +69,9 @@ object GuestAds {
     /** Hosts already reported, so a retry loop does not flood the log. */
     private val reported = ConcurrentHashMap.newKeySet<String>()
 
+    /** Callbacks with no matching method, reported once each. */
+    private val missed = ConcurrentHashMap.newKeySet<String>()
+
     /** Whether [host] belongs to an ad network. */
     @JvmStatic
     fun isAdHost(host: String?): Boolean {
@@ -88,14 +90,12 @@ object GuestAds {
      */
     @JvmStatic
     fun skipAd(ad: Any) {
-        try {
-            val type = ad.javaClass
-            type.getMethod("onAdShown").invoke(ad)
-            type.getMethod("onAdHidden", java.lang.Boolean.TYPE).invoke(ad, true)
-            ArmbatLog.i(TAG, "ad display skipped")
-        } catch (error: Throwable) {
-            ArmbatLog.w(TAG, "ad skip failed: $error")
-        }
+        deliver(ad, "onAdShown", null, null)
+        // `true` is the "the player earned the reward" arm of the same callback
+        // the SDK fires when its ad closes; a skipped ad has to count as one the
+        // player watched, otherwise the game keeps the flow blocked.
+        deliver(ad, "onAdHidden", java.lang.Boolean.TYPE, true)
+        ArmbatLog.i(TAG, "ad display skipped")
     }
 
     /**
@@ -107,11 +107,31 @@ object GuestAds {
      */
     @JvmStatic
     fun skipLoad(ad: Any) {
+        deliver(ad, "onAdReady", java.lang.Boolean.TYPE, true)
+        ArmbatLog.i(TAG, "ad load skipped")
+    }
+
+    /**
+     * Fires one listener callback on the ads object the SDK handed out.
+     *
+     * `AdsSdk` implements `AdsSdkBase$Listener` and declares these callbacks
+     * itself, so the reflective call lands on the same path the SDK uses to
+     * notify the game. If the shipped SDK spells the callback differently, the
+     * game would otherwise wait for an event that never comes with nothing in
+     * the log to show for it: report the class and the missing callback once.
+     */
+    private fun deliver(ad: Any, name: String, parameter: Class<*>?, value: Any?) {
+        val type = ad.javaClass
         try {
-            ad.javaClass.getMethod("onAdReady", java.lang.Boolean.TYPE).invoke(ad, true)
-            ArmbatLog.i(TAG, "ad load skipped")
+            val method = if (parameter == null) type.getMethod(name) else type.getMethod(name, parameter)
+            method.invoke(ad, value)
         } catch (error: Throwable) {
-            ArmbatLog.w(TAG, "ad load skip failed: $error")
+            if (missed.add("$type.$name")) {
+                ArmbatLog.w(
+                    TAG,
+                    "no $name(${parameter?.name ?: ""}) on $type, the game may wait for it: $error",
+                )
+            }
         }
     }
 
@@ -132,20 +152,20 @@ object GuestAds {
 
     /** Guards connections that were built without [openConnection]. */
     @JvmStatic
-    fun connect(connection: HttpURLConnection) {
+    fun connect(connection: URLConnection) {
         check(connection)
         connection.connect()
     }
 
     /** Guards connections that connect implicitly on the first read. */
     @JvmStatic
-    fun getInputStream(connection: HttpURLConnection): InputStream {
+    fun getInputStream(connection: URLConnection): InputStream {
         check(connection)
         return connection.inputStream
     }
 
     @JvmStatic
-    fun getOutputStream(connection: HttpURLConnection): OutputStream {
+    fun getOutputStream(connection: URLConnection): OutputStream {
         check(connection)
         return connection.outputStream
     }
@@ -174,41 +194,12 @@ object GuestAds {
         return InetAddress.getAllByName(host)
     }
 
-    private fun check(connection: HttpURLConnection) {
+    private fun check(connection: URLConnection) {
         val host = connection.url?.host ?: return
         if (isAdHost(host)) {
             report(host)
             throw IOException("armbat: ad host blocked: $host")
         }
-    }
-
-    /** Temporary: which ad player classes the native SDK actually constructs. */
-    @JvmStatic
-    fun diagRcsVideoPlayer() = diagnosed("rcs.ads.VideoPlayer")
-
-    @JvmStatic
-    fun diagRcsVideoAdsUi() = diagnosed("rcs.ads.VideoAdsUI")
-
-    @JvmStatic
-    fun diagRcsWebViewAd() = diagnosed("rcs.ads.WebViewAd")
-
-    @JvmStatic
-    fun diagFusionVideoPlayer() = diagnosed("fusion.VideoPlayer")
-
-    @JvmStatic
-    fun diagWebViewAdShow() = diagnosed("rcs.ads.WebViewAd.show")
-
-    @JvmStatic
-    fun diagWebViewAdLoad() = diagnosed("rcs.ads.WebViewAd.load")
-
-    @JvmStatic
-    fun diagWebViewAdSetRoot() = diagnosed("rcs.ads.WebViewAd.setRootViewGroup")
-
-    @JvmStatic
-    fun diagWebViewAdPlayVideo() = diagnosed("rcs.ads.WebViewAd.playVideo")
-
-    private fun diagnosed(name: String) {
-        ArmbatLog.i("adsdiag", "$name created")
     }
 
     private fun report(host: String) {
