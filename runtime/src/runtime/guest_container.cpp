@@ -513,6 +513,13 @@ struct GuestContainer::Impl {
                 if (!progressed && ticks % 12 != 0) {
                     continue;
                 }
+                // The per-thread dumps are dozens of lines and, on a guest that
+                // is clearly working, they say nothing new every five seconds.
+                // They also cost logd budget: the container logs from the guest
+                // process, so the guest app's own log lines get dropped once the
+                // per-process quota is hit. Keep the full dump for quiet ticks
+                // and for the once-a-minute tick.
+                const bool verbose = !progressed || ticks % 12 == 0;
                 ARMBAT_LOG_INFO("Armbat", "guest: calls=%llu syscall=%llu imports: %s",
                                     dispatches,
                                     static_cast<unsigned long long>(kernel->LastNumber()),
@@ -531,8 +538,50 @@ struct GuestContainer::Impl {
                     ARMBAT_LOG_INFO("Armbat", "gfx counts: %s",
                                         graphics.c_str());
                 }
-                for (const std::string& tail : hle->ThreadTails(6)) {
-                    ARMBAT_LOG_INFO("Armbat", "thread %s", tail.c_str());
+                // Frames without a new texture are worth one line: an engine
+                // that draws and never uploads is usually waiting for content
+                // the platform never delivered, and nothing else reports it.
+                {
+                    static std::uint32_t last_uploads = 0;
+                    static std::uint32_t last_draws = 0;
+                    static int quiet_ticks = 0;
+                    static int reported_at = -1000;
+                    const std::uint32_t uploads =
+                        GraphicCallCount("glTexImage2D") +
+                        GraphicCallCount("glCompressedTexImage2D") +
+                        GraphicCallCount("glTexSubImage2D") +
+                        GraphicCallCount("glCompressedTexSubImage2D");
+                    const std::uint32_t draws = GraphicCallCount("glDrawElements") +
+                                                GraphicCallCount("glDrawArrays");
+                    // No "uploads != 0" guard: zero uploads for the whole life of
+                    // the process is the worst case, not an exempt one.
+                    if (uploads == last_uploads && draws != last_draws) {
+                        ++quiet_ticks;
+                    } else {
+                        quiet_ticks = 0;
+                    }
+                    last_uploads = uploads;
+                    last_draws = draws;
+                    // Repeat at most once a minute: a screen that genuinely
+                    // waits for a server would otherwise fill the log.
+                    if (quiet_ticks >= 4 && quiet_ticks - reported_at >= 12) {
+                        reported_at = quiet_ticks;
+                        ARMBAT_LOG_WARN(
+                            "Armbat",
+                            "guest draws (draws=%u) with no new texture for %d s: "
+                            "either it waits on content the platform never delivered "
+                            "or it draws a scene it already has",
+                            draws, quiet_ticks * 5);
+                    }
+                }
+                // A guest that opens sockets and never reads them is invisible
+                // from the syscall counters: the connections stay open and the
+                // close line never comes.
+                kernel->NetTraceSummary();
+                if (verbose) {
+                    for (const std::string& tail : hle->ThreadTails(6)) {
+                        ARMBAT_LOG_INFO("Armbat", "thread %s", tail.c_str());
+                    }
                 }
                 const char* main_hle = machine->HleCallName();
                 // Same duration rule as the per-thread dump: a host call that is
@@ -569,8 +618,10 @@ struct GuestContainer::Impl {
                     ARMBAT_LOG_INFO("Armbat", "main frames:%s",
                                         frames.c_str());
                 }
-                for (const std::string& location : GuestThreadLocations()) {
-                    ARMBAT_LOG_INFO("Armbat", "guest %s", location.c_str());
+                if (verbose) {
+                    for (const std::string& location : GuestThreadLocations()) {
+                        ARMBAT_LOG_INFO("Armbat", "guest %s", location.c_str());
+                    }
                 }
                 RequestGuestSample();
                 machine->SampleNow();
