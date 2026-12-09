@@ -40,6 +40,11 @@
 namespace {
 
 std::mutex g_mutex;
+// System.loadLibrary and System.load as the archive's Java side calls them
+// (libraryLoaded, loadFromPath). java.lang.Runtime runs them one at a time, and
+// so does this lock: their calls into the guest's linker share one machine.
+// Recursive, since a library's JNI_OnLoad may load another.
+ARMBAT_LOCKABLE(std::recursive_mutex, g_load_mutex);
 std::unique_ptr<armbat::GuestContainer> g_container;
 
 // Whether the archive's native world is up. A touch can only arrive once its
@@ -235,8 +240,8 @@ Java_dev_armbat_GuestNatives_registerNatives(JNIEnv* env, jobject /*self*/, jobj
 //
 // This method is reached from inside a guest Java call that may already hold
 // g_mutex (an Activity constructor runs under the lifecycle entry), so it must
-// not take that mutex. A guest entry may load another library from the same
-// thread, hence the recursive one: re-entry is the platform's own behaviour.
+// not take that mutex; it takes g_load_mutex, which a guest entry loading
+// another library from the same thread takes again: the platform's own re-entry.
 // Answers the version the archive returned, or -1 when the library has no
 // pending entry (no JNI_OnLoad, or it already ran).
 extern "C" JNIEXPORT jint JNICALL
@@ -245,12 +250,11 @@ Java_dev_armbat_GuestNatives_libraryLoaded(JNIEnv* env, jobject /*self*/, jstrin
     if (container == nullptr) {
         return -1;
     }
-    static ARMBAT_LOCKABLE(std::recursive_mutex, mutex);
-    const std::lock_guard lock(mutex);
+    const std::lock_guard lock(g_load_mutex);
     const std::string name = StringOf(env, library);
     // The launch bound every library's Java_* entry points, so of two that
-    // export one name the later one has it; the platform looks it up from the
-    // libraries loaded this way, so the one loaded here takes it.
+    // export one name the later one has it; ART looks it up only from the
+    // libraries loaded this way.
     LogLines(container->Jni().BindSharedExports(env, name));
     std::uint32_t version = 0;
     if (!container->CallOnLoad(name, &version)) {
@@ -287,8 +291,7 @@ Java_dev_armbat_GuestNatives_loadFromPath(JNIEnv* env, jobject /*self*/, jstring
     if (container == nullptr) {
         return env->NewStringUTF("no guest world");
     }
-    static ARMBAT_LOCKABLE(std::recursive_mutex, mutex);
-    const std::lock_guard lock(mutex);
+    const std::lock_guard lock(g_load_mutex);
     const std::string file = StringOf(env, path);
     std::string reason;
     const armbat::GuestContainer::LoadResult result = container->LoadGuestLibrary(file, &reason);
@@ -301,9 +304,9 @@ Java_dev_armbat_GuestNatives_loadFromPath(JNIEnv* env, jobject /*self*/, jstring
     if (result == armbat::GuestContainer::LoadResult::Failed) {
         return env->NewStringUTF(reason.c_str());
     }
-    // Loaded the way libraryLoaded's are, so it takes the Java_* names it shares
-    // with another library; the pass below binds them from it.
-    container->TakeSharedExports(file);
+    // A library loaded this way counts for the Java_* names two libraries
+    // export, as libraryLoaded's do, and they are bound before its JNI_OnLoad.
+    LogLines(container->Jni().BindSharedExports(env, file));
     // The platform runs JNI_OnLoad as part of System.load; the entry binds the
     // library's natives to the classes of the loader in use.
     std::uint32_t version = 0;

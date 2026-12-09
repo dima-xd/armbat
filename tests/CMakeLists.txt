@@ -17,6 +17,12 @@ add_executable(read_window_test read_window_test.cpp ../runtime/src/kernel/read_
 target_include_directories(read_window_test PRIVATE ../runtime/include)
 target_compile_features(read_window_test PRIVATE cxx_std_20)
 
+# Which library a Java_* name binds to when two loaded libraries export it, in
+# either load order: the lookup rule GuestContainer follows, without a guest.
+add_executable(native_lookup_test native_lookup_test.cpp)
+target_include_directories(native_lookup_test PRIVATE ../runtime/include)
+target_compile_features(native_lookup_test PRIVATE cxx_std_20)
+
 # The uniform precision match that glLinkProgram runs, against the device's own
 # GLES driver in a pbuffer context: whether a refused pair links, and whether the
 # shaders, which other programs can share, keep the guest's source.

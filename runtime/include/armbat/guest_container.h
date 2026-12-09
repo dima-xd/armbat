@@ -99,16 +99,16 @@ public:
     };
     std::vector<GuestExport> BionicExports() const;
 
-    // Of two guest libraries that export one Java_* name, the platform binds
-    // the one its Java side loaded: it looks natives up from the libraries
-    // System.loadLibrary and System.load loaded. Records that `library`, named
-    // as for CallOnLoad, was loaded that way, and answers the entry points it
-    // shares with another library, which are its own from now on.
-    std::vector<GuestExport> TakeSharedExports(const std::string& library);
+    // Records that the archive's Java side loaded `library`, named as for
+    // CallOnLoad or by path, through System.loadLibrary or System.load. ART
+    // looks a native up only from libraries loaded that way, so each Java_*
+    // name two guest libraries export binds where ResolveLoadedNative finds it
+    // among them. Answers the names whose binding this load changed, with the
+    // address each binds to now.
+    std::vector<GuestExport> LoadedByJava(const std::string& library);
 
-    // Whether a library other than the one `entry` comes from has taken its
-    // name (see TakeSharedExports).
-    bool TakenElsewhere(const GuestExport& entry) const;
+    // Whether `entry`'s name binds to another address (see LoadedByJava).
+    bool Shadowed(const GuestExport& entry) const;
 
     // Builds the guest's ANativeActivity and calls the archive's
     // ANativeActivity_onCreate. The activity's paths point into `data_path`.

@@ -4922,8 +4922,8 @@ struct JniBridge::Impl {
         const std::vector<GuestContainer::GuestExport> exports =
             only != nullptr ? *only : container.BionicExports();
         for (const GuestContainer::GuestExport& entry : exports) {
-            // Another library took the name when the Java side loaded it.
-            if (container.TakenElsewhere(entry)) {
+            // The name binds where ART would find it (GuestContainer::LoadedByJava).
+            if (container.Shadowed(entry)) {
                 continue;
             }
             consider(entry.symbol, entry.address);
@@ -5398,18 +5398,18 @@ std::string JniBridge::RegisterExports(JNIEnv* env, jobject loader) {
 
 std::string JniBridge::BindSharedExports(JNIEnv* env, const std::string& library) {
     const std::vector<GuestContainer::GuestExport> shared =
-        impl_->container.TakeSharedExports(library);
+        impl_->container.LoadedByJava(library);
     if (env == nullptr || shared.empty()) {
         return {};
     }
     const std::lock_guard lock(impl_->mutex);
     // Before the launch has bound the archive's classes there is nothing to
-    // bind into; the launch leaves the names to this library when it does.
+    // bind into; the launch binds the names the same way when it does.
     if (impl_->loader == nullptr) {
         return {};
     }
-    return "natives: " + library + " binds the " + std::to_string(shared.size()) +
-           " it shares with another library\n" +
+    return "natives: loading " + library + " binds " + std::to_string(shared.size()) +
+           " shared names as ART resolves them\n" +
            impl_->RegisterExports(env, impl_->loader, &shared);
 }
 
