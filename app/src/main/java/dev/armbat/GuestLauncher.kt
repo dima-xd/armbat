@@ -212,6 +212,33 @@ class GuestLauncher(private val host: Activity) {
         }
 
         /**
+         * The services the archive declares, hosted in this process (see
+         * GuestServices).
+         *
+         * The platform never installs a guest archive, so a bind or a start for
+         * one of its own services cannot be routed anywhere and answers like a
+         * call for a package that is absent. Resident Evil 4 asks its own
+         * downloader service to fetch the expansion file and never starts the
+         * download while that service does not exist.
+         *
+         * Created on first use and forgotten with the session: a service is
+         * part of the guest world, not of the container.
+         */
+        private var guestServicesHosted: GuestServices? = null
+
+        private val guestServices: GuestServices
+            get() = guestServicesHosted ?: GuestServices(
+                this,
+                guestLoader,
+                guestPackage,
+            ) { guestApplication }.also { guestServicesHosted = it }
+
+        /** Ends the services the guest left running, before its world goes. */
+        fun destroyGuestServices() {
+            guestServicesHosted?.destroyAll()
+        }
+
+        /**
          * A resolver that answers the archive's own authorities from those
          * hosted providers and everything else from the system, as the guest
          * would get on a device with the package installed.
@@ -587,19 +614,20 @@ class GuestLauncher(private val host: Activity) {
             super.getSharedPreferences(name, legacyMode(mode))
 
         /**
-         * The services a guest addresses do not exist on the device it is
-         * presented with.
+         * A service of another package does not exist on the device the guest
+         * is presented with.
          *
-         * That device has one package -- the archive -- and the archive is not
-         * installed, so the platform never instantiates a Service its manifest
-         * declares, and the container does not run one. The call must not be
-         * handed to the phone either: a component of the phone's own would
-         * start an application the guest is not allowed to see, while an intent
-         * that names no package at all is rejected by the platform since API 21
-         * with IllegalArgumentException ("Service Intent must be explicit").
-         * EA's push helper starts com.google.android.c2dm.intent.REGISTER with
-         * an action alone, and that exception on the guest's main thread ends
-         * the process before the game appears.
+         * That device has one package -- the archive -- and nothing else is
+         * installed there. A service of the archive itself is hosted in this
+         * process (see GuestServices); every other target is answered the way
+         * such a device answered for an uninstalled package, because forwarding
+         * it to the phone would start an application the guest is not allowed
+         * to see. An intent that names no package at all is rejected by the
+         * platform since API 21 with IllegalArgumentException ("Service Intent
+         * must be explicit"); EA's push helper starts
+         * com.google.android.c2dm.intent.REGISTER with an action alone, and
+         * that exception on the guest's main thread ends the process before the
+         * game appears.
          *
          * The answer is the one such a device gave when nothing installed
          * matched the intent: nothing starts, and the caller receives the
@@ -618,22 +646,41 @@ class GuestLauncher(private val host: Activity) {
         }
 
         override fun bindService(service: Intent, conn: ServiceConnection, flags: Int): Boolean {
+            if (guestServices.handles(service)) {
+                return guestServices.bind(service, conn, flags)
+            }
             refuseService("bindService", service)
             return false
         }
 
+        override fun unbindService(conn: ServiceConnection) {
+            if (guestServicesHosted?.unbind(conn) == true) {
+                return
+            }
+            super.unbindService(conn)
+        }
+
         override fun startService(service: Intent): ComponentName? {
+            if (guestServices.handles(service)) {
+                return guestServices.start(service)
+            }
             refuseService("startService", service)
             return null
         }
 
         /** A newer archive asks for a foreground service by a call of its own. */
         override fun startForegroundService(service: Intent): ComponentName? {
+            if (guestServices.handles(service)) {
+                return guestServices.start(service)
+            }
             refuseService("startForegroundService", service)
             return null
         }
 
         override fun stopService(service: Intent): Boolean {
+            if (guestServices.handles(service)) {
+                return guestServices.stop(service)
+            }
             refuseService("stopService", service)
             return false
         }
@@ -2692,6 +2739,9 @@ class GuestLauncher(private val host: Activity) {
         runCatching { session?.screen?.display?.release() }
         runCatching { session?.screen?.surface?.release() }
         runCatching { session?.screen?.texture?.release() }
+        // A hosted guest service belongs to the guest world: its threads and its
+        // callbacks must not outlive the session that started it.
+        runCatching { session?.context?.destroyGuestServices() }
         this.session = null
         // The library is a list, and a list belongs to whatever way the user
         // holds the phone; the archive's orientation only applies while it runs.
