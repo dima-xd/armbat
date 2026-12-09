@@ -248,7 +248,10 @@ final class GuestPackageManager extends PackageManager {
         if (archived.isEmpty()) {
             return platform;
         }
-        java.util.List<android.content.pm.ResolveInfo> found = new java.util.ArrayList<>(platform);
+        java.util.List<android.content.pm.ResolveInfo> found = new java.util.ArrayList<>();
+        if (platform != null) {
+            found.addAll(platform);
+        }
         found.addAll(archived);
         found.sort(ArchiveComponents.ORDER);
         return found;
@@ -1016,8 +1019,12 @@ final class GuestPackageManager extends PackageManager {
         if (archived.isEmpty()) {
             return platform;
         }
-        java.util.List<android.content.pm.ProviderInfo> found = new java.util.ArrayList<>(platform);
+        java.util.List<android.content.pm.ProviderInfo> found = new java.util.ArrayList<>();
+        if (platform != null) {
+            found.addAll(platform);
+        }
         found.addAll(archived);
+        found.sort(ArchiveComponents.INIT_ORDER);
         return found;
     }
 
@@ -1074,7 +1081,11 @@ final class GuestPackageManager extends PackageManager {
         java.util.List<android.content.pm.PermissionInfo> found = new java.util.ArrayList<>();
         NameNotFoundException unknown = null;
         try {
-            found.addAll(base.queryPermissionsByGroup(arg0, arg1));
+            java.util.List<android.content.pm.PermissionInfo> platform =
+                    base.queryPermissionsByGroup(arg0, arg1);
+            if (platform != null) {
+                found.addAll(platform);
+            }
         } catch (NameNotFoundException missing) {
             unknown = missing;
         }

@@ -57,36 +57,57 @@ internal object ApkManifest {
         fun integer(id: Int): Int?
     }
 
+    /**
+     * An intent filter and what the platform copies from it into each match
+     * (ComponentResolver's newResult): its label, a resource or text written
+     * out, and its icon.
+     */
+    class DeclaredFilter(
+        val filter: IntentFilter,
+        val labelRes: Int,
+        val nonLocalizedLabel: CharSequence?,
+        val icon: Int,
+    )
+
     /** The entry point declared by [manifest], or null when it declares none. */
     fun launcherActivity(manifest: ByteArray): String? =
-        runCatching { components(Bin(manifest), null)?.let(::chooseLauncher) }.getOrNull()
+        runCatching { components(Bin(manifest), null, false)?.let(::chooseLauncher) }.getOrNull()
 
     /**
      * The intent filters of each component the archive at [path] declares, by
      * kind and expanded class name, references read through [resources]. The
      * package manager answers an archive's components without them, and
-     * matching an intent to a component needs them. Empty when the archive or
-     * its manifest cannot be read.
+     * matching an intent to a component needs them. A filter's round icon is
+     * read first when [useRoundIcon], as the platform's parser does. Empty when
+     * the archive or its manifest cannot be read.
      */
-    fun componentFilters(path: String, resources: Resources?): Map<Kind, Map<String, List<IntentFilter>>> =
+    fun componentFilters(
+        path: String,
+        resources: Resources?,
+        useRoundIcon: Boolean,
+    ): Map<Kind, Map<String, List<DeclaredFilter>>> =
         runCatching {
             val manifest = ZipFile(path).use { zip ->
                 val entry = zip.getEntry(FILE) ?: return@runCatching emptyMap()
                 zip.getInputStream(entry).use { it.readBytes() }
             }
-            filters(manifest, resources?.let(::ResourceValues)).mapValues { (_, named) ->
-                named.mapValues { (_, filters) -> filters.map(Filter::toIntentFilter) }
+            filters(manifest, resources?.let(::ResourceValues), useRoundIcon).mapValues { (_, named) ->
+                named.mapValues { (_, filters) -> filters.map(Filter::toDeclaredFilter) }
             }
         }.getOrDefault(emptyMap())
 
     /** The filters of each component [manifest] declares, by kind and expanded class name. */
-    internal fun filters(manifest: ByteArray, values: Values?): Map<Kind, Map<String, List<Filter>>> =
+    internal fun filters(
+        manifest: ByteArray,
+        values: Values?,
+        useRoundIcon: Boolean = false,
+    ): Map<Kind, Map<String, List<Filter>>> =
         runCatching {
-            components(Bin(manifest), values).orEmpty().groupBy { it.kind }
+            components(Bin(manifest), values, useRoundIcon).orEmpty().groupBy { it.kind }
                 .mapValues { (_, declared) -> declared.associate { it.name to it.filters } }
         }.getOrDefault(emptyMap())
 
-    private fun components(bin: Bin, values: Values?): List<Candidate>? {
+    private fun components(bin: Bin, values: Values?, useRoundIcon: Boolean): List<Candidate>? {
         require(bin.u16(0) == CHUNK_XML)
         val end = minOf(bin.size, bin.u32(4))
         var strings: List<String>? = null
@@ -148,7 +169,17 @@ internal object ApkManifest {
                             val priority = attributes["priority"]?.let { value ->
                                 value.number ?: value.reference?.let { id -> values?.integer(id) }
                             }
-                            filter = Filter(priority ?: 0).also(it.filters::add)
+                            // As ParsedIntentInfoUtils reads them: a label that is
+                            // not a resource is its own text, and an icon is a
+                            // resource or nothing.
+                            val label = attributes["label"]
+                            val round = attributes["roundIcon"]?.reference?.takeIf { useRoundIcon }
+                            filter = Filter(
+                                priority = priority ?: 0,
+                                labelRes = label?.reference ?: 0,
+                                nonLocalizedLabel = label?.takeIf { it.reference == null }?.text,
+                                icon = round?.takeIf { it != 0 } ?: attributes["icon"]?.reference ?: 0,
+                            ).also(it.filters::add)
                         }
 
                         // Names are read as written: the package parser does not
@@ -335,7 +366,12 @@ internal object ApkManifest {
     }
 
     /** One <intent-filter> as the manifest writes it. */
-    internal class Filter(val priority: Int) {
+    internal class Filter(
+        val priority: Int,
+        val labelRes: Int = 0,
+        val nonLocalizedLabel: String? = null,
+        val icon: Int = 0,
+    ) {
         val actions = HashSet<String>()
         val categories = HashSet<String>()
 
@@ -373,6 +409,8 @@ internal object ApkManifest {
                 }
             }
         }
+
+        fun toDeclaredFilter() = DeclaredFilter(toIntentFilter(), labelRes, nonLocalizedLabel, icon)
     }
 
     private class Candidate(

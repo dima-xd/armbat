@@ -245,6 +245,49 @@ class ApkManifestTest {
     }
 
     @Test
+    fun readsFilterLabelAndIcon() {
+        val manifest = document(
+            element(
+                "manifest",
+                mapOf("package" to "com.example"),
+                element(
+                    "application",
+                    element(
+                        "activity",
+                        mapOf("name" to ".Share"),
+                        element(
+                            "intent-filter",
+                            mapOf("label" to "@0x7f060001", "icon" to "@0x7f020001", "roundIcon" to "@0x7f020002"),
+                            element("action", mapOf("name" to "android.intent.action.SEND")),
+                        ),
+                        element(
+                            "intent-filter",
+                            mapOf("label" to "Send to the game", "icon" to "@0x7f020003"),
+                            element("action", mapOf("name" to "android.intent.action.VIEW")),
+                        ),
+                    ),
+                ),
+            ),
+        )
+
+        val plain = ApkManifest.filters(manifest, null)
+            .getValue(ApkManifest.Kind.ACTIVITY).getValue("com.example.Share")
+        assertEquals(0x7f060001, plain[0].labelRes)
+        assertEquals(null, plain[0].nonLocalizedLabel)
+        assertEquals(0x7f020001, plain[0].icon)
+        // A label written out is its own text, with no resource.
+        assertEquals(0, plain[1].labelRes)
+        assertEquals("Send to the game", plain[1].nonLocalizedLabel)
+        assertEquals(0x7f020003, plain[1].icon)
+
+        // Where the platform reads round icons, a filter without one keeps its icon.
+        val round = ApkManifest.filters(manifest, null, useRoundIcon = true)
+            .getValue(ApkManifest.Kind.ACTIVITY).getValue("com.example.Share")
+        assertEquals(0x7f020002, round[0].icon)
+        assertEquals(0x7f020003, round[1].icon)
+    }
+
+    @Test
     fun receiverIsNeverTheLauncher() {
         val manifest = document(
             element(

@@ -32,7 +32,7 @@ internal class ArchiveComponents(
     private val application: (Int) -> ApplicationInfo,
 ) {
     /** A component and the filters its manifest gives it. */
-    class Declared<T : ComponentInfo>(val info: T, val filters: List<IntentFilter>)
+    class Declared<T : ComponentInfo>(val info: T, val filters: List<ApkManifest.DeclaredFilter>)
 
     val activities: List<Declared<ActivityInfo>>
     val receivers: List<Declared<ActivityInfo>>
@@ -51,7 +51,7 @@ internal class ArchiveComponents(
                 )
             }.getOrNull()
         }
-        val filters = path?.let { ApkManifest.componentFilters(it, resources) }.orEmpty()
+        val filters = path?.let { ApkManifest.componentFilters(it, resources, useRoundIcon(base)) }.orEmpty()
         fun <T : ComponentInfo> declared(infos: Array<T>?, kind: ApkManifest.Kind) =
             infos?.map { Declared(it, filters[kind]?.get(it.name).orEmpty()) }.orEmpty()
         activities = declared(archived?.activities, ApkManifest.Kind.ACTIVITY)
@@ -90,7 +90,8 @@ internal class ArchiveComponents(
             if (!listed(declared.info, flags)) {
                 continue
             }
-            for (filter in declared.filters) {
+            for (declaredFilter in declared.filters) {
+                val filter = declaredFilter.filter
                 val match = filter.match(
                     intent.action, intent.type, intent.scheme, intent.data,
                     intent.categories, TAG,
@@ -105,6 +106,11 @@ internal class ArchiveComponents(
                     if (flags and PackageManager.GET_RESOLVED_FILTER != 0) {
                         this.filter = IntentFilter(filter)
                     }
+                    // The platform also copies the icon into the hidden
+                    // iconResourceId, which apps are denied (max-target-o).
+                    labelRes = declaredFilter.labelRes
+                    nonLocalizedLabel = declaredFilter.nonLocalizedLabel
+                    icon = declaredFilter.icon
                 }
                 break
             }
@@ -174,6 +180,24 @@ internal class ArchiveComponents(
 
         private fun component(info: ResolveInfo): ComponentInfo? =
             info.activityInfo ?: info.serviceInfo ?: info.providerInfo
+
+        /**
+         * The order of a provider list (ComputerEngine's sProviderInitOrderSorter):
+         * descending initOrder, stable.
+         */
+        @JvmField
+        val INIT_ORDER: Comparator<ProviderInfo> = compareByDescending { it.initOrder }
+
+        /**
+         * Whether the platform's parser reads a round icon first: the
+         * framework's config_useRoundIcon, overlays included
+         * (ParsingPackageUtils.readConfigUseRoundIcon).
+         */
+        private fun useRoundIcon(base: PackageManager): Boolean = runCatching {
+            val framework = base.getResourcesForApplication("android")
+            val id = framework.getIdentifier("config_useRoundIcon", "bool", "android")
+            id != 0 && framework.getBoolean(id)
+        }.getOrDefault(false)
 
         /**
          * A disabled component is listed only for MATCH_DISABLED_COMPONENTS, as
