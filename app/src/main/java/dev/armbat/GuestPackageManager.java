@@ -238,9 +238,9 @@ final class GuestPackageManager extends PackageManager {
 
     /**
      * The platform's answer to an intent that names no package, with the
-     * archive's own components added, ordered by priority as the platform
-     * orders a resolution. Without an archive match the platform's answer is
-     * returned as it is.
+     * archive's own components added, in the order the platform gives a
+     * resolution. Without an archive match the platform's answer is returned
+     * as it is.
      */
     private static java.util.List<android.content.pm.ResolveInfo> withArchive(
             java.util.List<android.content.pm.ResolveInfo> platform,
@@ -250,7 +250,7 @@ final class GuestPackageManager extends PackageManager {
         }
         java.util.List<android.content.pm.ResolveInfo> found = new java.util.ArrayList<>(platform);
         found.addAll(archived);
-        found.sort((a, b) -> Integer.compare(b.priority, a.priority));
+        found.sort(ArchiveComponents.ORDER);
         return found;
     }
 
@@ -996,12 +996,12 @@ final class GuestPackageManager extends PackageManager {
         // Nothing delivers a broadcast to these receivers; getPackageInfo has
         // always listed them, and the queries agree with it.
         if (targetsArchive(arg0)) {
-            return components().query(components().getReceivers(), arg0, arg1, false);
+            return components().query(components().getReceivers(), arg0, arg1);
         }
         java.util.List<android.content.pm.ResolveInfo> platform =
                 base.queryBroadcastReceivers(arg0, arg1);
         return namesNoPackage(arg0)
-                ? withArchive(platform, components().query(components().getReceivers(), arg0, arg1, false))
+                ? withArchive(platform, components().query(components().getReceivers(), arg0, arg1))
                 : platform;
     }
 
@@ -1012,8 +1012,12 @@ final class GuestPackageManager extends PackageManager {
         if (arg0 != null && arg1 != android.os.Process.myUid()) {
             return platform;
         }
+        java.util.List<android.content.pm.ProviderInfo> archived = components().providers(arg0, arg2);
+        if (archived.isEmpty()) {
+            return platform;
+        }
         java.util.List<android.content.pm.ProviderInfo> found = new java.util.ArrayList<>(platform);
-        found.addAll(components().providers(arg0, arg2));
+        found.addAll(archived);
         return found;
     }
 
@@ -1028,8 +1032,7 @@ final class GuestPackageManager extends PackageManager {
         // those (GuestLauncher.startGuestActivity), and one that names no
         // package goes to the platform, which does not know the archive.
         if (targetsArchive(arg0)) {
-            return components().query(components().getActivities(), arg0, arg1,
-                    (arg1 & PackageManager.MATCH_DEFAULT_ONLY) != 0);
+            return components().query(components().getActivities(), arg0, arg1);
         }
         return base.queryIntentActivities(arg0, arg1);
     }
@@ -1042,12 +1045,12 @@ final class GuestPackageManager extends PackageManager {
     @Override
     public java.util.List<android.content.pm.ResolveInfo> queryIntentContentProviders(android.content.Intent arg0, int arg1) {
         if (targetsArchive(arg0)) {
-            return components().query(components().getProviders(), arg0, arg1, false);
+            return components().query(components().getProviders(), arg0, arg1);
         }
         java.util.List<android.content.pm.ResolveInfo> platform =
                 base.queryIntentContentProviders(arg0, arg1);
         return namesNoPackage(arg0)
-                ? withArchive(platform, components().query(components().getProviders(), arg0, arg1, false))
+                ? withArchive(platform, components().query(components().getProviders(), arg0, arg1))
                 : platform;
     }
 
@@ -1056,11 +1059,11 @@ final class GuestPackageManager extends PackageManager {
         // The container starts no service of the archive's (see GuestLauncher's
         // refuseService); getPackageInfo has always listed them all the same.
         if (targetsArchive(arg0)) {
-            return components().query(components().getServices(), arg0, arg1, false);
+            return components().query(components().getServices(), arg0, arg1);
         }
         java.util.List<android.content.pm.ResolveInfo> platform = base.queryIntentServices(arg0, arg1);
         return namesNoPackage(arg0)
-                ? withArchive(platform, components().query(components().getServices(), arg0, arg1, false))
+                ? withArchive(platform, components().query(components().getServices(), arg0, arg1))
                 : platform;
     }
 
@@ -1136,12 +1139,12 @@ final class GuestPackageManager extends PackageManager {
         // The platform answers the first service its query finds.
         if (targetsArchive(arg0)) {
             java.util.List<android.content.pm.ResolveInfo> found =
-                    components().query(components().getServices(), arg0, arg1, false);
+                    components().query(components().getServices(), arg0, arg1);
             return found.isEmpty() ? null : found.get(0);
         }
         if (namesNoPackage(arg0)) {
             java.util.List<android.content.pm.ResolveInfo> archived =
-                    components().query(components().getServices(), arg0, arg1, false);
+                    components().query(components().getServices(), arg0, arg1);
             if (!archived.isEmpty()) {
                 return withArchive(base.queryIntentServices(arg0, arg1), archived).get(0);
             }

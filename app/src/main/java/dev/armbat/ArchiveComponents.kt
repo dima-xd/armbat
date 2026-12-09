@@ -45,9 +45,9 @@ internal class ArchiveComponents(
             runCatching {
                 base.getPackageArchiveInfo(
                     it,
-                PackageManager.GET_ACTIVITIES or PackageManager.GET_RECEIVERS or
-                    PackageManager.GET_SERVICES or PackageManager.GET_PROVIDERS or
-                    PackageManager.GET_META_DATA,
+                    PackageManager.GET_ACTIVITIES or PackageManager.GET_RECEIVERS or
+                        PackageManager.GET_SERVICES or PackageManager.GET_PROVIDERS or
+                        PackageManager.GET_META_DATA,
                 )
             }.getOrNull()
         }
@@ -72,20 +72,16 @@ internal class ArchiveComponents(
     /**
      * The archive's components an intent resolves to. An explicit intent names
      * its component and filters do not apply; otherwise one answer per
-     * component, from its first filter that matches, in priority order. With
-     * [defaultOnly] a filter counts only if it has CATEGORY_DEFAULT, as for
-     * MATCH_DEFAULT_ONLY. The type is the intent's own: a content: URI is not
-     * resolved here.
+     * component, from its first filter that matches, in the platform's [ORDER].
+     * With MATCH_DEFAULT_ONLY a filter counts only if it has CATEGORY_DEFAULT,
+     * for every kind of component, as the platform's resolvers read the flag.
+     * The type is the intent's own: a content: URI is not resolved here.
      */
-    fun <T : ComponentInfo> query(
-        list: List<Declared<T>>,
-        intent: Intent,
-        flags: Int,
-        defaultOnly: Boolean = false,
-    ): List<ResolveInfo> {
+    fun <T : ComponentInfo> query(list: List<Declared<T>>, intent: Intent, flags: Int): List<ResolveInfo> {
         intent.component?.let { component ->
             return listOfNotNull(find(list, component, flags)?.let { resolved(it) })
         }
+        val defaultOnly = flags and PackageManager.MATCH_DEFAULT_ONLY != 0
         val found = ArrayList<ResolveInfo>()
         for (declared in list) {
             if (!listed(declared.info, flags)) {
@@ -110,7 +106,7 @@ internal class ArchiveComponents(
                 break
             }
         }
-        return found.sortedByDescending { it.priority }
+        return found.sortedWith(ORDER)
     }
 
     /** The provider that serves [authority]; a provider may list several, separated by ';'. */
@@ -148,11 +144,28 @@ internal class ArchiveComponents(
         }
     }
 
-    private companion object {
-        const val TAG = "ArchiveComponents"
+    companion object {
+        private const val TAG = "ArchiveComponents"
+
+        /**
+         * The order the platform gives a resolution of any component kind
+         * (ComponentResolver.RESOLVE_PRIORITY_SORTER): priority, preferred
+         * order, default category, match quality, system, then package name.
+         */
+        @JvmField
+        val ORDER: Comparator<ResolveInfo> = compareByDescending<ResolveInfo> { it.priority }
+            .thenByDescending { it.preferredOrder }
+            .thenByDescending { it.isDefault }
+            .thenByDescending { it.match }
+            // ResolveInfo.system is hidden; the platform sets it from this flag.
+            .thenByDescending { (component(it)?.applicationInfo?.flags ?: 0) and ApplicationInfo.FLAG_SYSTEM != 0 }
+            .thenBy { component(it)?.packageName.orEmpty() }
+
+        private fun component(info: ResolveInfo): ComponentInfo? =
+            info.activityInfo ?: info.serviceInfo ?: info.providerInfo
 
         /** A disabled component is listed only for MATCH_DISABLED_COMPONENTS, as on a device. */
-        fun listed(info: ComponentInfo, flags: Int) =
+        private fun listed(info: ComponentInfo, flags: Int) =
             info.enabled || flags and PackageManager.MATCH_DISABLED_COMPONENTS != 0
     }
 }
