@@ -188,6 +188,7 @@ class GuestLauncher(private val host: Activity) {
                 guestResources,
                 guestLibraryDir,
                 baseContext.packageName,
+                GuestServicesFramework.shown(baseContext, guestPackage),
             )
         }
 
@@ -230,7 +231,7 @@ class GuestLauncher(private val host: Activity) {
          * that exception is on the main thread and ends the process.
          */
         override fun createPackageContext(packageName: String, flags: Int): Context {
-            if (GuestPackageManager.isAbsentPackage(packageName)) {
+            if (guestPackageManager.isAbsentPackage(packageName)) {
                 throw android.content.pm.PackageManager.NameNotFoundException(
                     "$packageName is not installed",
                 )

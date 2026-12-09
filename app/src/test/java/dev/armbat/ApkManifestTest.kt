@@ -117,6 +117,71 @@ class ApkManifestTest {
     @Test
     fun malformedManifestAnswersNothing() {
         assertNull(ApkManifest.launcherActivity(byteArrayOf(1, 2, 3)))
+        assertEquals(emptyMap<String, Any>(), ApkManifest.receivers(byteArrayOf(1, 2, 3)))
+    }
+
+    @Test
+    fun readsReceiverFilters() {
+        val manifest = document(
+            element(
+                "manifest",
+                mapOf("package" to "com.example"),
+                element(
+                    "application",
+                    element("activity", mapOf("name" to ".Main"), launcherFilter()),
+                    element(
+                        "receiver",
+                        mapOf("name" to ".Push"),
+                        element(
+                            "intent-filter",
+                            mapOf("priority" to "5"),
+                            element("action", mapOf("name" to "com.google.android.c2dm.intent.RECEIVE")),
+                            element("category", mapOf("name" to "com.example")),
+                        ),
+                    ),
+                    element(
+                        "receiver",
+                        mapOf("name" to "com.example.Installs"),
+                        element(
+                            "intent-filter",
+                            element("action", mapOf("name" to "android.intent.action.PACKAGE_ADDED")),
+                            element("data", mapOf("scheme" to "package")),
+                            element("data", mapOf("host" to "example.com", "port" to "80")),
+                        ),
+                    ),
+                ),
+            ),
+        )
+
+        val receivers = ApkManifest.receivers(manifest)
+        assertEquals(setOf("com.example.Push", "com.example.Installs"), receivers.keys)
+        val push = receivers.getValue("com.example.Push").single()
+        assertEquals(setOf("com.google.android.c2dm.intent.RECEIVE"), push.actions)
+        assertEquals(setOf("com.example"), push.categories)
+        assertEquals(5, push.priority)
+        val installs = receivers.getValue("com.example.Installs").single()
+        assertEquals(0, installs.priority)
+        assertEquals(
+            listOf(mapOf("scheme" to "package"), mapOf("host" to "example.com", "port" to "80")),
+            installs.data,
+        )
+    }
+
+    @Test
+    fun receiverIsNeverTheLauncher() {
+        val manifest = document(
+            element(
+                "manifest",
+                element(
+                    "application",
+                    element("receiver", mapOf("name" to "com.example.Boot"), launcherFilter()),
+                    element("receiver", launcherFilter()),
+                    element("activity", mapOf("name" to "com.example.Launcher"), launcherFilter()),
+                ),
+            ),
+        )
+
+        assertEquals("com.example.Launcher", ApkManifest.launcherActivity(manifest))
     }
 
     /** The shape Resident Evil 5 has: a Play Games wrapper first, the launcher second. */
@@ -163,7 +228,8 @@ class ApkManifestTest {
     /**
      * Encodes a manifest the way aapt does: one string pool, then a start chunk
      * and an end chunk per element, each attribute held as an index into the
-     * pool. `enabled` is typed as a boolean, as a build tool compiles it.
+     * pool. `enabled` is typed as a boolean and `priority` as an integer, as a
+     * build tool compiles them.
      */
     private fun document(root: Node, utf8: Boolean = false): ByteArray {
         val strings = collect(root)
@@ -190,7 +256,7 @@ class ApkManifestTest {
             intern(node.name)
             for ((name, value) in node.attributes) {
                 intern(name)
-                if (name != "enabled") {
+                if (name != "enabled" && name != "priority") {
                     intern(value)
                 }
             }
@@ -214,18 +280,22 @@ class ApkManifestTest {
         body.i16(0)
         body.i16(0)
         for ((name, value) in attributes) {
-            val boolean = name == "enabled"
-            val data = if (boolean) {
-                if (value == "true") -1 else 0
-            } else {
-                strings.indexOf(value)
+            val type = when (name) {
+                "enabled" -> TYPE_INT_BOOLEAN
+                "priority" -> TYPE_INT_DEC
+                else -> TYPE_STRING
+            }
+            val data = when (type) {
+                TYPE_INT_BOOLEAN -> if (value == "true") -1 else 0
+                TYPE_INT_DEC -> value.toInt()
+                else -> strings.indexOf(value)
             }
             body.i32(-1)
             body.i32(strings.indexOf(name))
-            body.i32(if (boolean) -1 else data)
+            body.i32(if (type == TYPE_STRING) data else -1)
             body.i16(8)
             body.write(0)
-            body.write(if (boolean) TYPE_INT_BOOLEAN else TYPE_STRING)
+            body.write(type)
             body.i32(data)
         }
         out.chunk(START_ELEMENT, body)
@@ -298,6 +368,7 @@ class ApkManifestTest {
         const val START_ELEMENT = 0x0102
         const val END_ELEMENT = 0x0103
         const val TYPE_STRING = 0x03
+        const val TYPE_INT_DEC = 0x10
         const val TYPE_INT_BOOLEAN = 0x12
         const val UTF8_FLAG = 0x100
     }

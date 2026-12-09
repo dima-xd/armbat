@@ -131,6 +131,9 @@
     <string name="network">Network</string>
     <string name="network_on">Internet</string>
     <string name="network_off">Offline</string>
+    <string name="services_framework" translatable="false">Google Services Framework</string>
+    <string name="services_framework_hidden">Hidden</string>
+    <string name="services_framework_shown">Shown</string>
     <string name="silence_hint">One entry per line. Empty means off.</string>
     <string name="silence_save">SAVE</string>
     <string name="silence_reset">RESET</string>

@@ -1,9 +1,14 @@
 package dev.armbat
 
+import android.content.IntentFilter
+import android.os.PatternMatcher
+import java.util.zip.ZipFile
+
 /**
- * The activity an archive declares as the one its icon starts.
+ * The activity an archive declares as the one its icon starts, and the intent
+ * filters of its receivers.
  *
- * The package manager answers an archive's activities but drops their intent
+ * The package manager answers an archive's components but drops their intent
  * filters, so the entry point cannot be recognised from PackageInfo alone. The
  * container started the first activity the manifest lists, and an archive may
  * list a helper before its entry point -- a store sign-in wrapper, a licence
@@ -12,7 +17,7 @@ package dev.armbat
  *
  * Only the manifest knows, and only in its compiled form, so that form is read
  * here: the string pool, the element names, and the handful of attributes that
- * identify a component. Anything malformed answers null and the caller keeps
+ * identify a component. Anything malformed answers nothing and the caller keeps
  * its own fallback.
  */
 internal object ApkManifest {
@@ -22,6 +27,8 @@ internal object ApkManifest {
     private const val CHUNK_END_ELEMENT = 0x0103
 
     private const val TYPE_STRING = 0x03
+    private const val TYPE_INT_DEC = 0x10
+    private const val TYPE_INT_HEX = 0x11
     private const val TYPE_INT_BOOLEAN = 0x12
 
     private const val ACTION_MAIN = "android.intent.action.MAIN"
@@ -33,9 +40,28 @@ internal object ApkManifest {
 
     /** The entry point declared by [manifest], or null when it declares none. */
     fun launcherActivity(manifest: ByteArray): String? =
-        runCatching { parse(Bin(manifest)) }.getOrNull()
+        runCatching { components(Bin(manifest))?.let(::chooseLauncher) }.getOrNull()
 
-    private fun parse(bin: Bin): String? {
+    /**
+     * The intent filters of each receiver the archive at [path] declares, by
+     * expanded class name. The package manager answers an archive's receivers
+     * without them, and matching a broadcast to a receiver needs them. Empty
+     * when the archive or its manifest cannot be read.
+     */
+    fun receiverFilters(path: String): Map<String, List<IntentFilter>> = runCatching {
+        val manifest = ZipFile(path).use { zip ->
+            val entry = zip.getEntry(FILE) ?: return@runCatching emptyMap()
+            zip.getInputStream(entry).use { it.readBytes() }
+        }
+        receivers(manifest).mapValues { (_, filters) -> filters.map(Filter::toIntentFilter) }
+    }.getOrDefault(emptyMap())
+
+    /** The filters of each receiver [manifest] declares, by expanded class name. */
+    internal fun receivers(manifest: ByteArray): Map<String, List<Filter>> = runCatching {
+        components(Bin(manifest)).orEmpty().filter { it.receiver }.associate { it.name to it.filters }
+    }.getOrDefault(emptyMap())
+
+    private fun components(bin: Bin): List<Candidate>? {
         require(bin.u16(0) == CHUNK_XML)
         val end = minOf(bin.size, bin.u32(4))
         var strings: List<String>? = null
@@ -71,15 +97,35 @@ internal object ApkManifest {
                                     resolve(it, packageName)
                                 },
                                 enabled = attributes["enabled"]?.flag ?: true,
+                                receiver = false,
                             )
                         }
 
+                        // A receiver that cannot be named is skipped; it must not
+                        // cost the archive its entry point.
+                        "receiver" -> if (current == null) {
+                            current = attributes["name"]?.text?.let {
+                                Candidate(
+                                    name = resolve(it, packageName),
+                                    alias = false,
+                                    target = null,
+                                    enabled = attributes["enabled"]?.flag ?: true,
+                                    receiver = true,
+                                )
+                            }
+                        }
+
                         "intent-filter" -> current?.let {
-                            filter = Filter().also(it.filters::add)
+                            filter = Filter(attributes["priority"]?.number ?: 0)
+                                .also(it.filters::add)
                         }
 
                         "action" -> attributes["name"]?.text?.let { filter?.actions?.add(it) }
                         "category" -> attributes["name"]?.text?.let { filter?.categories?.add(it) }
+                        "data" -> filter?.data?.add(
+                            attributes.mapNotNull { (key, value) -> value.text?.let { key to it } }
+                                .toMap(),
+                        )
                     }
                 }
 
@@ -87,7 +133,7 @@ internal object ApkManifest {
                     val pool = strings ?: return null
                     when (pool[bin.u32(offset + header + 4)]) {
                         "intent-filter" -> filter = null
-                        "activity", "activity-alias" -> {
+                        "activity", "activity-alias", "receiver" -> {
                             current?.let(candidates::add)
                             current = null
                         }
@@ -96,7 +142,10 @@ internal object ApkManifest {
             }
             offset += size
         }
+        return candidates
+    }
 
+    private fun chooseLauncher(candidates: List<Candidate>): String? {
         var chosen: Candidate? = null
         var chosenRank = Int.MAX_VALUE
         for (candidate in candidates) {
@@ -117,7 +166,7 @@ internal object ApkManifest {
      * both beat a bare MAIN filter, which no launcher shows.
      */
     private fun rank(candidate: Candidate): Int? {
-        if (!candidate.enabled) {
+        if (!candidate.enabled || candidate.receiver) {
             return null
         }
         var best: Int? = null
@@ -212,13 +261,14 @@ internal object ApkManifest {
             val raw = bin.u32(at + 8)
             val valueType = bin.u8(at + 15)
             val data = bin.u32(at + 16)
+            val number = data.takeIf { valueType == TYPE_INT_DEC || valueType == TYPE_INT_HEX }
             attributes[name] = when {
                 // A string attribute keeps its text in the pool, named either
                 // by the raw value or by the typed value.
-                raw != -1 -> Attribute(strings[raw], null)
-                valueType == TYPE_STRING -> Attribute(strings[data], null)
-                valueType == TYPE_INT_BOOLEAN -> Attribute(null, data != 0)
-                else -> Attribute(null, null)
+                raw != -1 -> Attribute(strings[raw], null, number)
+                valueType == TYPE_STRING -> Attribute(strings[data], null, null)
+                valueType == TYPE_INT_BOOLEAN -> Attribute(null, data != 0, null)
+                else -> Attribute(null, null, number)
             }
         }
         return attributes
@@ -226,11 +276,47 @@ internal object ApkManifest {
 
     private const val UTF8_FLAG = 0x100
 
-    private class Attribute(val text: String?, val flag: Boolean?)
+    private class Attribute(val text: String?, val flag: Boolean?, val number: Int?)
 
-    private class Filter {
+    /** One <intent-filter> as the manifest writes it. */
+    internal class Filter(val priority: Int) {
         val actions = HashSet<String>()
         val categories = HashSet<String>()
+
+        /** The attributes of each <data> element, by name. */
+        val data = ArrayList<Map<String, String>>()
+
+        /**
+         * The filter the platform's package parser builds from the same
+         * elements (ParsedIntentInfoUtils.parseData): every <data> adds to the
+         * one filter, and a port counts only next to a host. A mimeGroup is
+         * filled at run time by the installed package, which an archive never
+         * is, so it stays empty, as if absent.
+         */
+        fun toIntentFilter(): IntentFilter = IntentFilter().also { filter ->
+            actions.forEach(filter::addAction)
+            categories.forEach(filter::addCategory)
+            filter.priority = priority
+            for (element in data) {
+                element["mimeType"]?.let(filter::addDataType)
+                element["scheme"]?.let(filter::addDataScheme)
+                element["host"]?.let { filter.addDataAuthority(it, element["port"]) }
+                for ((name, value) in element) {
+                    when (name) {
+                        "ssp" -> filter.addDataSchemeSpecificPart(value, PatternMatcher.PATTERN_LITERAL)
+                        "sspPrefix" -> filter.addDataSchemeSpecificPart(value, PatternMatcher.PATTERN_PREFIX)
+                        "sspPattern" -> filter.addDataSchemeSpecificPart(value, PatternMatcher.PATTERN_SIMPLE_GLOB)
+                        "sspAdvancedPattern" -> filter.addDataSchemeSpecificPart(value, PatternMatcher.PATTERN_ADVANCED_GLOB)
+                        "sspSuffix" -> filter.addDataSchemeSpecificPart(value, PatternMatcher.PATTERN_SUFFIX)
+                        "path" -> filter.addDataPath(value, PatternMatcher.PATTERN_LITERAL)
+                        "pathPrefix" -> filter.addDataPath(value, PatternMatcher.PATTERN_PREFIX)
+                        "pathPattern" -> filter.addDataPath(value, PatternMatcher.PATTERN_SIMPLE_GLOB)
+                        "pathAdvancedPattern" -> filter.addDataPath(value, PatternMatcher.PATTERN_ADVANCED_GLOB)
+                        "pathSuffix" -> filter.addDataPath(value, PatternMatcher.PATTERN_SUFFIX)
+                    }
+                }
+            }
+        }
     }
 
     private class Candidate(
@@ -238,6 +324,7 @@ internal object ApkManifest {
         val alias: Boolean,
         val target: String?,
         val enabled: Boolean,
+        val receiver: Boolean,
     ) {
         val filters = ArrayList<Filter>()
     }

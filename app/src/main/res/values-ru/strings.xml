@@ -131,6 +131,8 @@
     <string name="network">Сеть</string>
     <string name="network_on">Интернет</string>
     <string name="network_off">Без интернета</string>
+    <string name="services_framework_hidden">Скрыт</string>
+    <string name="services_framework_shown">Показан</string>
     <string name="silence_hint">По одной записи на строку. Пусто - выключено.</string>
     <string name="silence_save">СОХРАНИТЬ</string>
     <string name="silence_reset">СБРОСИТЬ</string>

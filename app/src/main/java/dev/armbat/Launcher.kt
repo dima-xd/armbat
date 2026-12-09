@@ -839,6 +839,10 @@ fun PackageSettingsScreen(app: ApkInfo, onSilence: () -> Unit) {
         mutableStateOf(GuestNetwork.enabled(context, app.packageName))
     }
     var networkOpen by remember(app.packageName) { mutableStateOf(false) }
+    var frameworkShown by remember(app.packageName) {
+        mutableStateOf(GuestServicesFramework.shown(context, app.packageName))
+    }
+    var frameworkOpen by remember(app.packageName) { mutableStateOf(false) }
     val globalResolution = GuestScreen.resolution(context, null)
     val globalRefreshRate = GuestScreen.refreshRate(context, null)
 
@@ -884,6 +888,20 @@ fun PackageSettingsScreen(app: ApkInfo, onSilence: () -> Unit) {
                         },
                     ),
                     onClick = onSilence,
+                )
+                HoloDivider()
+                // An archive whose push client refuses to start without the
+                // framework can be shown the phone's copy; see GuestServicesFramework.
+                SettingsRow(
+                    title = stringResource(R.string.services_framework),
+                    summary = stringResource(
+                        if (frameworkShown) {
+                            R.string.services_framework_shown
+                        } else {
+                            R.string.services_framework_hidden
+                        },
+                    ),
+                    onClick = { frameworkOpen = true },
                 )
                 HoloDivider()
                 // The container answers the guest's own sockets, so one archive
@@ -937,6 +955,23 @@ fun PackageSettingsScreen(app: ApkInfo, onSilence: () -> Unit) {
                     GuestNetwork.setEnabled(context, app.packageName, it)
                 },
                 onDismiss = { networkOpen = false },
+            )
+        }
+
+        if (frameworkOpen) {
+            ChoiceDialog(
+                title = stringResource(R.string.services_framework),
+                options = listOf(
+                    false to stringResource(R.string.services_framework_hidden),
+                    true to stringResource(R.string.services_framework_shown),
+                ),
+                selected = frameworkShown,
+                onPick = {
+                    frameworkOpen = false
+                    frameworkShown = it
+                    GuestServicesFramework.setShown(context, app.packageName, it)
+                },
+                onDismiss = { frameworkOpen = false },
             )
         }
     }
