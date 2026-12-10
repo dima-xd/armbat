@@ -83,7 +83,7 @@ import java.util.zip.ZipFile
 object GuestDex {
 
     /** Bump when the rewrite rules or the cache layout change. */
-    private const val CACHE_VERSION = 27
+    private const val CACHE_VERSION = 28
 
     private const val CACHE_MARKER = ".ok"
     private const val DEX_CLASS_LOADER_CLASS = "Ldalvik/system/DexClassLoader;"
@@ -127,6 +127,7 @@ object GuestDex {
     private const val GUEST_PLAY_SERVICES = "Ldev/armbat/GuestPlayServices;"
 
     private const val DISPLAY_CLASS = "Landroid/view/Display;"
+    private const val WINDOW_MANAGER_CLASS = "Landroid/view/WindowManager;"
     private const val GUEST_DISPLAY = "Ldev/armbat/GuestDisplay;"
 
     private const val SSL_SOCKET_CLASS = "Ljavax/net/ssl/SSLSocket;"
@@ -340,6 +341,7 @@ object GuestDex {
                     DEX_CLASS_LOADER_CLASS,
                     CONNECTIVITY_MANAGER_CLASS,
                     DISPLAY_CLASS,
+                    WINDOW_MANAGER_CLASS,
                     EGL10_CLASS,
                     EGL11_CLASS,
                     EGL14_CLASS,
@@ -443,6 +445,7 @@ object GuestDex {
                         connectivityQuery(instruction)?.let { return it }
                         tlsProtocols(instruction)?.let { return it }
                         displayRotation(instruction)?.let { return it }
+                        defaultDisplay(instruction)?.let { return it }
                         playServices(instruction)?.let { return it }
                         adNetwork(instruction)?.let { return it }
                         redirect(instruction)?.let { return it }
@@ -1123,6 +1126,61 @@ object GuestDex {
             }
             is Instruction3rc -> {
                 if (instruction.opcode != Opcode.INVOKE_VIRTUAL_RANGE) {
+                    return null
+                }
+                ImmutableInstruction3rc(
+                    Opcode.INVOKE_STATIC_RANGE,
+                    instruction.startRegister,
+                    instruction.registerCount,
+                    target,
+                )
+            }
+            else -> null
+        }
+    }
+
+    /**
+     * Redirects `WindowManager.getDefaultDisplay()` to [GuestDisplay].
+     *
+     * The guest has to read the virtual screen it is drawn on, not the panel:
+     * engines size their frame and map touches from it. The launcher's own
+     * window manager answers that on releases where WindowManagerImpl can be
+     * subclassed, and Android 17 made it final. The interface call becomes
+     * static with the receiver as its first argument, as in [displayRotation].
+     */
+    private fun defaultDisplay(instruction: Instruction): Instruction? {
+        val reference = (instruction as? ReferenceInstruction)?.reference
+            as? MethodReference ?: return null
+        if (reference.definingClass != WINDOW_MANAGER_CLASS ||
+            reference.name != "getDefaultDisplay" ||
+            reference.parameterTypes.isNotEmpty()
+        ) {
+            return null
+        }
+        val target = ImmutableMethodReference(
+            GUEST_DISPLAY,
+            reference.name,
+            listOf(WINDOW_MANAGER_CLASS),
+            DISPLAY_CLASS,
+        )
+        return when (instruction) {
+            is Instruction35c -> {
+                if (instruction.opcode != Opcode.INVOKE_INTERFACE) {
+                    return null
+                }
+                ImmutableInstruction35c(
+                    Opcode.INVOKE_STATIC,
+                    instruction.registerCount,
+                    instruction.registerC,
+                    instruction.registerD,
+                    instruction.registerE,
+                    instruction.registerF,
+                    instruction.registerG,
+                    target,
+                )
+            }
+            is Instruction3rc -> {
+                if (instruction.opcode != Opcode.INVOKE_INTERFACE_RANGE) {
                     return null
                 }
                 ImmutableInstruction3rc(
