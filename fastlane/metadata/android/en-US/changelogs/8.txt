@@ -1,0 +1,20 @@
+New
+
+- Background services now run: apps that start a service get a working one instead of nothing.
+- The system now sees the app's own activities, receivers and permissions, so internal screens, permission checks and "open with" answers work.
+- Dialogs, popups and other extra windows open instead of crashing.
+- Apps that load more native libraries at runtime now find them, including libraries kept in the app's data folder, and system C++ and utility libraries are shipped for apps that need them.
+- Compressed textures (ETC1) are decoded, so more older apps show their graphics instead of black or missing textures.
+- The language and region come from the phone, so text and number formats match the system.
+- Apps that check for Google Play services or load ads no longer hang or fail on them.
+
+Fixes
+
+- Fixed a crash in apps that read the system TLS settings.
+- Fixed native crashes with long strings, direct buffers, pending exceptions and media metadata.
+- Fixed broken graphics in apps that use transform feedback, shared shader precision or several graphics contexts.
+- Fixed fragment screens that could stay blank or land in a wrong state.
+- Fixed expansion files (OBB) not being found where the app looks for them.
+- Fixed wrong app names and icons in share and open-with lists.
+- Fixed timers and sleeps that could run too long.
+- Fixed the app hanging on the splash screen when the first screen fails: the error is now reported instead.

@@ -2,7 +2,7 @@ Armbat runs 32-bit ARM Android apps and games on phones that have no 32-bit supp
 
 You import an APK from your storage, launch it, and delete it when you no longer need it. Imported apps are never installed into the system; they run inside Armbat. Java code runs on the device's own ART, and native ARM32 code is translated to ARM64 on the fly by a JIT based on Dynarmic.
 
-The app downloads nothing. Every APK is a file you provide yourself, and the app works offline.
+Armbat never downloads apps: every APK is a file you provide, and imported apps run offline.
 
 Requirements:
 
