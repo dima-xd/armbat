@@ -122,7 +122,7 @@ jobs:
             echo "- APK: \`$APK_NAME\`"
             echo "- APK SHA-256: \`$sha256\`"
             echo "- Signing certificate SHA-256: \`$SIGNING_CERT_SHA256\`"
-            echo "- Binaries: https://github.com/${GITHUB_REPOSITORY}/releases/download/fdroid/${APK_NAME}"
+            echo "- Binaries: https://github.com/${GITHUB_REPOSITORY}/releases/download/fdroid-repro/${APK_NAME}"
           } >> "$GITHUB_STEP_SUMMARY"
           {
             echo "commit: $(git rev-parse HEAD)"
@@ -142,13 +142,13 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          if gh release view fdroid >/dev/null 2>&1; then
-            gh release upload fdroid "out/$APK_NAME" --clobber
+          if gh release view fdroid-repro >/dev/null 2>&1; then
+            gh release upload fdroid-repro "out/$APK_NAME" --clobber
           else
-            gh release create fdroid "out/$APK_NAME" \
+            gh release create fdroid-repro "out/$APK_NAME" \
               --target "$(git rev-parse HEAD)" \
               --title "F-Droid reproducibility builds" \
               --prerelease \
               --notes-file out/release-notes.md
           fi
-          gh release edit fdroid --notes-file out/release-notes.md
+          gh release edit fdroid-repro --notes-file out/release-notes.md
