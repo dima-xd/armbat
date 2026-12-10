@@ -35,16 +35,10 @@
 #include "armbat/hle.h"
 #include "armbat/image_enhance.h"
 #include "armbat/jni_bridge.h"
-#include "armbat/trace.h"
 
 namespace {
 
 std::mutex g_mutex;
-// System.loadLibrary and System.load as the archive's Java side calls them
-// (libraryLoaded, loadFromPath). java.lang.Runtime runs them one at a time, and
-// so does this lock: their calls into the guest's linker share one machine.
-// Recursive, since a library's JNI_OnLoad may load another.
-ARMBAT_LOCKABLE(std::recursive_mutex, g_load_mutex);
 std::unique_ptr<armbat::GuestContainer> g_container;
 
 // Whether the archive's native world is up. A touch can only arrive once its
@@ -240,8 +234,10 @@ Java_dev_armbat_GuestNatives_registerNatives(JNIEnv* env, jobject /*self*/, jobj
 //
 // This method is reached from inside a guest Java call that may already hold
 // g_mutex (an Activity constructor runs under the lifecycle entry), so it must
-// not take that mutex; it takes g_load_mutex, which a guest entry loading
-// another library from the same thread takes again: the platform's own re-entry.
+// not take that mutex. It runs under java.lang.Runtime's monitor, as
+// loadFromPath does (findLibrary takes it, like Runtime.loadLibrary0): loads go
+// one at a time under the platform's own lock, with no second lock to take in
+// the other order, and a JNI_OnLoad that loads another library re-enters it.
 // Answers the version the archive returned, or -1 when the library has no
 // pending entry (no JNI_OnLoad, or it already ran).
 extern "C" JNIEXPORT jint JNICALL
@@ -250,7 +246,6 @@ Java_dev_armbat_GuestNatives_libraryLoaded(JNIEnv* env, jobject /*self*/, jstrin
     if (container == nullptr) {
         return -1;
     }
-    const std::lock_guard lock(g_load_mutex);
     const std::string name = StringOf(env, library);
     // The launch bound every library's Java_* entry points, so of two that
     // export one name the later one has it; ART looks it up only from the
@@ -280,7 +275,8 @@ Java_dev_armbat_GuestNatives_libraryLoaded(JNIEnv* env, jobject /*self*/, jstrin
 // linker cannot map an ARMv7 image, so the guest's own linker maps it here and
 // the platform's System.load never sees it. Reached from a guest Java call that
 // may already hold g_mutex (an Activity constructor runs under the lifecycle
-// entry), so it must not take that mutex, exactly like libraryLoaded.
+// entry), so it must not take that mutex, exactly like libraryLoaded; it runs
+// under java.lang.Runtime's monitor (GuestNatives.load, like Runtime.load0).
 //
 // Answers null when the guest's linker took the file, an empty string when the
 // file is not an ARMv7 image and the platform should answer instead, and the
@@ -291,7 +287,6 @@ Java_dev_armbat_GuestNatives_loadFromPath(JNIEnv* env, jobject /*self*/, jstring
     if (container == nullptr) {
         return env->NewStringUTF("no guest world");
     }
-    const std::lock_guard lock(g_load_mutex);
     const std::string file = StringOf(env, path);
     std::string reason;
     const armbat::GuestContainer::LoadResult result = container->LoadGuestLibrary(file, &reason);

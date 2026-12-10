@@ -143,7 +143,8 @@ class GuestLauncher(private val host: Activity) {
          * through untouched.
          */
         override fun findLibrary(name: String): String? {
-            GuestNatives.libraryLoaded(name)
+            // The monitor libraryLoaded needs; Runtime.loadLibrary0 already holds it.
+            synchronized(Runtime.getRuntime()) { GuestNatives.libraryLoaded(name) }
             return super.findLibrary(name)
         }
     }

@@ -2,6 +2,7 @@
 // Java side loaded, the first in path order whose dlsym finds a name binds it,
 // whatever order they were loaded in. dlsym is a stand-in here; on the device
 // it is the guest linker's, which also searches a library's dependencies.
+// Also checks armbat::NamesLibrary, which picks the image a load names.
 #include <stdio.h>
 
 #include <cstdint>
@@ -23,6 +24,11 @@ void Check(bool condition, const char* what, std::uint32_t got, std::uint32_t ex
     }
     printf("  FAIL %s: got 0x%x, expected 0x%x\n", what, got, expected);
     ++failures;
+}
+
+void Check(bool condition, const char* what) {
+    printf("  %s %s\n", condition ? "ok  " : "FAIL", what);
+    failures += condition ? 0 : 1;
 }
 
 constexpr std::uint32_t kA = 1;       // libdupa.so, exports the name
@@ -94,6 +100,31 @@ int main() {
         Check(none == 0, "nothing binds it", none, 0);
         const std::uint32_t empty = Resolve(Loaded({}));
         Check(empty == 0, "nothing loaded", empty, 0);
+    }
+
+    printf("a load names one image\n");
+    {
+        // The archive's libfoo.so, which calls itself libfoo_core.so, and a
+        // libfoo.so the archive unpacked at run time.
+        const std::string archive = "/app-libs/libfoo.so";
+        const std::string unpacked = "/data/files/libfoo.so";
+        const auto names_archive = [&](const std::string& library) {
+            return armbat::NamesLibrary(library, archive, "libfoo.so", "libfoo_core.so");
+        };
+        const auto names_unpacked = [&](const std::string& library) {
+            return armbat::NamesLibrary(library, unpacked, "libfoo.so", "libfoo.so");
+        };
+        Check(names_unpacked(unpacked) && !names_archive(unpacked),
+              "System.load names its own path, not the archive's file of that name");
+        Check(names_archive(archive) && !names_unpacked(archive),
+              "System.load of the archive's path names the archive's file");
+        Check(names_archive("foo") && names_archive("libfoo.so"),
+              "System.loadLibrary names the file by library or file name");
+        Check(names_archive("foo_core") && names_archive("libfoo_core.so"),
+              "System.loadLibrary names the image by its soname");
+        Check(!names_archive("/elsewhere/libfoo.so"),
+              "a path to another file of that name names nothing here");
+        Check(!names_archive("bar"), "another name names nothing");
     }
 
     printf("%s (%d failures)\n", failures == 0 ? "PASS" : "FAIL", failures);

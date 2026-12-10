@@ -77,6 +77,9 @@ internal object GuestNatives {
      * Answers the version the archive returned, or -1 when the library has no
      * pending entry. Throws [UnsatisfiedLinkError] when the entry refuses, the
      * way a failed load fails on the platform.
+     *
+     * Call it holding the [Runtime]'s monitor, as Runtime.loadLibrary0 holds it
+     * around findLibrary: [load] takes the same one, so loads run one at a time.
      */
     external fun libraryLoaded(name: String): Int
 
@@ -93,7 +96,10 @@ internal object GuestNatives {
      */
     @JvmStatic
     fun load(path: String) {
-        when (val answer = loadFromPath(path)) {
+        // Held as Runtime.load0, which this replaces, holds it. System.loadLibrary
+        // holds the same monitor, so the two loads cannot deadlock on each other.
+        val answer = synchronized(Runtime.getRuntime()) { loadFromPath(path) }
+        when (answer) {
             // Taken by the guest's linker.
             null -> Unit
             // Not an ARMv7 image: the platform names that problem precisely.
