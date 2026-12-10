@@ -26,7 +26,7 @@ Repo: https://github.com/dima-xd/armbat.git
 Builds:
   - versionName: 0.2.1
     versionCode: 8
-    commit: 38ee30b3d621c4f5f434729a4b495556353c2b2a
+    commit: eea03d1fe67c63dc1e408e90b1d49249c91d4a15
     subdir: app
     submodules: true
     gradle:
