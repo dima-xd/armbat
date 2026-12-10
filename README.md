@@ -206,12 +206,15 @@ through the SDK.
 
 ## Build
 
-Submodules are required: Dynarmic (a fork), Boost and the guest bionic sysroot.
+Submodules are required: Dynarmic (a fork) and Boost. The guest bionic sysroot
+is generated from the official Android 7.0 system image, so only the first
+build pays for the download.
 
 ```bash
 git clone https://github.com/dima-xd/armbat.git
 cd armbat
 git submodule update --init
+runtime/sysroot/tools/fetch-sysroot.sh   # Windows: pwsh runtime/sysroot/tools/fetch-sysroot.ps1
 
 ./gradlew :app:assembleRelease
 ```
@@ -252,7 +255,7 @@ runtime/
   src/jni/            JNI bridge and the Java-facing entry points
   src/runtime/        container, threads, watchdog, crash handler
   src/selftest/       JIT and loader suites
-  sysroot/            bionic-sysroot submodule: guest linker, libc, libm, ...
+  sysroot/            sysroot generator, checksums and license; the binaries are generated
 tests/guest/          ARMv7 test program, native test libraries, baseline
 tools/                generators, log analysis, APK packaging
 third_party/          dynarmic and boost submodules
@@ -266,15 +269,16 @@ the `third_party/dynarmic` submodule.
 
 ## Guest sysroot provenance
 
-`runtime/sysroot` is not built by Armbat. It is a submodule pinned to a commit of
-`dima-xd/bionic-sysroot`, which holds `linker`, `libc`, `libm`, `libdl`, `libc++`,
-`libstdc++` and `libz` copied byte for byte out of the official Android 7.0
-`armeabi-v7a` system image `system-images;android-24;default;armeabi-v7a`
-(package `armeabi-v7a-24_r07.zip`, SHA-1
-`3454546b4eed2d6c3dd06d47757d6da9f4176033`). The reproduction script lives at
-`runtime/sysroot/tools/fetch-sysroot.ps1`; it verifies that archive and extracts
-the files with `debugfs`. `runtime/sysroot/CHECKSUMS.txt` pins every extracted
-file. All of it is AOSP bionic under Apache-2.0; see `NOTICE`.
+`runtime/sysroot` contains no binaries. `runtime/sysroot/tools/fetch-sysroot.sh`
+installs the official Android 7.0 `armeabi-v7a` system image
+`system-images;android-24;default;armeabi-v7a` through the Android SDK manager,
+checks that it is revision 7 (package `armeabi-v7a-24_r07.zip`, SHA-1
+`3454546b4eed2d6c3dd06d47757d6da9f4176033`), and extracts `linker`, `libc`,
+`libm`, `libdl`, `libc++`, `libstdc++`, `libz` and `libcutils` with `debugfs`.
+`runtime/sysroot/CHECKSUMS.txt` pins every extracted file, so the script fails
+if Google ships a different image. The F-Droid recipe runs the same script in
+`prebuild`; a local build runs it once. All of it is AOSP bionic under
+Apache-2.0; see `NOTICE`.
 
 Building these libraries from AOSP sources for `armeabi-v7a` API 24 is the
 planned next step. Until then the pinned official image is the source of truth,
@@ -302,6 +306,6 @@ module-relative offsets, so it can be read without the exact APK.
 Armbat is licensed under the Apache License, Version 2.0; see `LICENSE`.
 
 Bundled components keep their own terms: Dynarmic is 0BSD, Boost comes from
-`Vita3K/ext-boost` (BSL-1.0), and `runtime/sysroot` is AOSP bionic (Apache-2.0),
-copied byte for byte from the Android 7.0 `armeabi-v7a` system image. All
-submodules are pinned to commits; `NOTICE` lists them.
+`Vita3K/ext-boost` (BSL-1.0), and the generated `runtime/sysroot` is AOSP bionic
+(Apache-2.0), copied byte for byte from the Android 7.0 `armeabi-v7a` system
+image. The remaining submodules are pinned to commits; `NOTICE` lists them.

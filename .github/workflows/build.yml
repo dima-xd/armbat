@@ -29,8 +29,8 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
         with:
-          # Dynarmic, boost and the guest bionic sysroot are submodules: the
-          # native build cannot be configured without them.
+          # Dynarmic and boost are submodules: the native build cannot be
+          # configured without them. The guest sysroot is generated below.
           submodules: recursive
           fetch-depth: 1
 
@@ -92,6 +92,11 @@ jobs:
             "build-tools;36.0.0" \
             "ndk;29.0.13113456" \
             "cmake;3.31.6"
+
+      - name: Guest bionic sysroot
+        # The sysroot is not checked in: it is extracted from the pinned
+        # official Android 7.0 system image, the same image F-Droid fetches.
+        run: bash runtime/sysroot/tools/fetch-sysroot.sh
 
       - name: Compiler cache
         # Dynarmic is the long part of a native build, and it changes rarely.

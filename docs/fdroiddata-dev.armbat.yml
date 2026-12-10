@@ -9,12 +9,12 @@ Changelog: https://github.com/dima-xd/armbat/releases
 AutoName: Armbat
 
 MaintainerNotes: |-
-  The guest sysroot in runtime/sysroot is a submodule of prebuilt AOSP bionic
-  binaries (linker, libc, libm, libdl, libc++, libcutils, libstdc++, libz)
-  extracted from the official Android 7.0 armeabi-v7a emulator image. Provenance,
-  archive hash and per-file checksums are in the "Guest sysroot provenance"
-  section of README.md. Nothing is downloaded during the build; the binaries are
-  listed in scanignore because they are prebuilt Android SDK artifacts.
+  The guest sysroot is not checked in. prebuild runs
+  runtime/sysroot/tools/fetch-sysroot.sh, which installs the official Android
+  7.0 armeabi-v7a SDK system image, checks revision 7, extracts the bionic
+  libraries (linker, libc, libm, libdl, libc++, libcutils, libstdc++, libz)
+  with debugfs, and verifies them against runtime/sysroot/CHECKSUMS.txt.
+  A different image makes the build fail instead of silently changing the ABI.
   The F-Droid build passes -ParmbatFdroid=true: F-Droid signs and updates the
   app itself, so the in-app GitHub updater is compiled out and the
   REQUEST_INSTALL_PACKAGES permission is removed by a manifest overlay.
@@ -33,10 +33,11 @@ Builds:
       - yes
     gradleprops:
       - armbatFdroid=true
+    prebuild: |-
+      sdkmanager 'cmake;3.31.6'
+      bash runtime/sysroot/tools/fetch-sysroot.sh
     ndk: 29.0.13113456
     timeout: 14400
-    scanignore:
-      - runtime/sysroot
 
 AutoUpdateMode: Version
 UpdateCheckMode: Tags

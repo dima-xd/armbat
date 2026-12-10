@@ -312,10 +312,15 @@ add_dependencies(armbat_core guest_props)
 
 # --- Guest bionic sysroot ----------------------------------------------------
 # The guest runs the real Android userland: the linker from the ARMv7 system
-# image plus the libc/libm/libdl family it loads. The files are pinned copies
-# from an official SDK image (see the sysroot repository); they are embedded so
-# the runtime does not depend on an asset pipeline or on the APK carrying them.
+# image plus the libc/libm/libdl family it loads. The files are extracted from
+# an official SDK image at build time; they are embedded so the runtime does not
+# depend on an asset pipeline or on the APK carrying them.
 set(_sysroot_dir "${PROJECT_SOURCE_DIR}/runtime/sysroot/armeabi-v7a")
+if(NOT EXISTS "${_sysroot_dir}/bin/linker")
+    message(FATAL_ERROR
+        "Guest sysroot is missing. Run runtime/sysroot/tools/fetch-sysroot.sh "
+        "(Windows: runtime/sysroot/tools/fetch-sysroot.ps1) before building.")
+endif()
 
 set(_sysroot_boot "${CMAKE_BINARY_DIR}/guest/armbat_boot")
 set(_crt_dir "${_tool_dir}/../sysroot/usr/lib/arm-linux-androideabi/21")
