@@ -33,6 +33,9 @@ Builds:
       - yes
     gradleprops:
       - armbatFdroid=true
+    sudo:
+      - apt-get update
+      - apt-get install -y e2fsprogs
     prebuild: "sdkmanager 'cmake;3.31.6'\nbash ../runtime/sysroot/tools/fetch-sysroot.sh"
     ndk: 29.0.13113456
     timeout: 14400
