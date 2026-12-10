@@ -11,7 +11,9 @@ local.properties
 .idea/
 .kotlin/
 
-/docs/
+/docs/*
+# F-Droid metadata draft belongs to the repository.
+!/docs/fdroiddata-dev.armbat.yml
 
 
 # Guest bionic sysroot source artifacts (see runtime/sysroot)

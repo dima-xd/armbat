@@ -77,12 +77,12 @@ object Updates {
 
     /**
      * Whether this package can update itself at all. The debug build installs
-     * beside the release one under another package name; an offer to replace
-     * `dev.armbat` from there would only end in a signature error, so it is not
-     * made.
+     * beside the release one under another package name, and F-Droid signs and
+     * updates its build with its own key; an offer to replace `dev.armbat`
+     * from either would only end in a signature error, so it is not made.
      */
     val enabled: Boolean
-        get() = BuildConfig.APPLICATION_ID == "dev.armbat"
+        get() = BuildConfig.APPLICATION_ID == "dev.armbat" && !BuildConfig.FDROID_BUILD
 
     data class Update(
         /** The version to show: a release's tag, or a nightly's commit. */

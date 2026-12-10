@@ -16,6 +16,8 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
+val fdroidBuild = (project.findProperty("armbatFdroid") as String?) == "true"
+
 android {
     namespace = "dev.armbat"
     compileSdk = 36
@@ -26,8 +28,8 @@ android {
         applicationId = "dev.armbat"
         minSdk = 31
         targetSdk = 36
-        versionCode = 7
-        versionName = "0.2.0"
+        versionCode = 8
+        versionName = "0.2.1"
         ndk {
             abiFilters += "arm64-v8a"
         }
@@ -40,6 +42,7 @@ android {
         val buildId = (project.findProperty("armbatBuildId") as String?) ?: ""
         buildConfigField("String", "CHANNEL", "\"$channel\"")
         buildConfigField("String", "BUILD_ID", "\"$buildId\"")
+        buildConfigField("boolean", "FDROID_BUILD", fdroidBuild.toString())
         externalNativeBuild {
             cmake {
                 targets += listOf("armbat_jni", "guestsdk")
@@ -129,6 +132,16 @@ android {
     packaging {
         jniLibs {
             useLegacyPackaging = false
+        }
+    }
+}
+
+// Removing a permission is a manifest merge operation, not a buildConfigField:
+// the overlay is added last, so it wins over the main manifest.
+androidComponents {
+    onVariants { variant ->
+        if (fdroidBuild) {
+            variant.sources.manifests.addStaticManifestFile("src/fdroid/AndroidManifest.xml")
         }
     }
 }

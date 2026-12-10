@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+
+    <!--
+        F-Droid signs and updates this package itself; an APK downloaded from
+        GitHub is signed with another key and cannot replace it. The updater is
+        compiled out (BuildConfig.FDROID_BUILD), and the permission it alone
+        needs goes with it.
+    -->
+    <uses-permission
+        android:name="android.permission.REQUEST_INSTALL_PACKAGES"
+        tools:node="remove" />
+
+</manifest>
