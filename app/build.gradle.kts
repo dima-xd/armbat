@@ -24,6 +24,11 @@ android {
     buildToolsVersion = "36.0.0"
     ndkVersion = "29.0.13113456"
 
+    dependenciesInfo {
+        includeInApk = false
+        includeInBundle = false
+    }
+
     defaultConfig {
         applicationId = "dev.armbat"
         minSdk = 31
