@@ -77,6 +77,20 @@ verify_sysroot() {
     done < <(tr -d '\r' < "$ROOT/CHECKSUMS.txt")
 }
 
+find_debugfs() {
+    if command -v debugfs >/dev/null 2>&1; then
+        command -v debugfs
+        return
+    fi
+    local candidate
+    for candidate in /usr/sbin/debugfs /sbin/debugfs /usr/bin/debugfs; do
+        if [ -x "$candidate" ]; then
+            echo "$candidate"
+            return
+        fi
+    done
+}
+
 if verify_sysroot; then
     echo "fetch-sysroot: $DEST is already present and verified"
     exit 0
@@ -118,8 +132,8 @@ if [ -f "$IMAGE_DIR/source.properties" ]; then
         die "unexpected $IMAGE_PACKAGE revision '$revision'; expected $IMAGE_REVISION"
 fi
 
-command -v debugfs >/dev/null 2>&1 ||
-    die "debugfs not found; install e2fsprogs"
+DEBUGFS=$(find_debugfs)
+[ -n "$DEBUGFS" ] || die "debugfs not found; install e2fsprogs"
 
 mkdir -p "$DEST/bin" "$DEST/lib"
 for entry in "${FILES[@]}"; do
@@ -131,7 +145,7 @@ for entry in "${FILES[@]}"; do
     echo "fetch-sysroot: $guest -> $relative"
     # debugfs prints prompts on stderr and can exit 0 after a failed dump;
     # the non-empty file is the actual success check.
-    debugfs -R "dump $guest $target" "$IMAGE" >/dev/null 2>&1 || true
+    "$DEBUGFS" -R "dump $guest $target" "$IMAGE" >/dev/null 2>&1 || true
     [ -s "$target" ] || die "failed to extract $guest from $IMAGE"
 done
 
