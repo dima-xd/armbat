@@ -1127,6 +1127,19 @@ struct GuestContainer::Impl {
         return attached_machine;
     }
 
+    // The guest context the calling platform thread borrows (RunOnGuestThread).
+    // Null when none is free.
+    A32Machine* BorrowedMachine();
+
+    // The machine guest code started on the calling thread runs on: the one the
+    // thread is inside now, else the context it borrows, where its JNI_OnLoad
+    // and native calls run too. Never the main machine from another thread: it
+    // is the main thread's, which may be inside a callback on it.
+    A32Machine* MachineHere() {
+        A32Machine* const current = CurrentGuestMachine();
+        return current != nullptr ? current : BorrowedMachine();
+    }
+
     // A platform thread that exits gives its context back. The machine goes back
     // to the slot it ran on, translations included: ART attaches a thread for
     // every native call, so rebuilding the machine here means rebuilding it again
@@ -1673,9 +1686,7 @@ DynamicLoader& GuestContainer::Modules() { return *impl_->dynamic; }
 Elf32Loader& GuestContainer::Loader() { return *impl_->loader; }
 JniBridge& GuestContainer::Jni() { return *impl_->jni; }
 
-bool GuestContainer::RunOnGuestThread(std::uint32_t entry, const std::vector<std::uint32_t>& args,
-                                      std::uint32_t* result, std::uint32_t* result_high) {
-    Impl& impl = *impl_;
+A32Machine* GuestContainer::Impl::BorrowedMachine() {
     // One guest context per platform thread, taken on its first native call and
     // kept while the thread lives: the guest keeps errno and the allocator's
     // thread cache in the TLS block, so a thread that swapped contexts would
@@ -1694,22 +1705,31 @@ bool GuestContainer::RunOnGuestThread(std::uint32_t entry, const std::vector<std
         }
     };
     thread_local ThreadContext mine;
-    if (mine.owner != &impl) {
+    if (mine.owner != this) {
         // The container was rebuilt under this thread (a second archive opened
         // in the same process): the old context belongs to the old one.
-        mine.owner = &impl;
+        mine.owner = this;
         mine.machine = nullptr;
         mine.slot = -1;
     }
     if (mine.machine == nullptr) {
         int slot = -1;
-        mine.machine = impl.AttachHere(&slot);
+        mine.machine = AttachHere(&slot);
         if (mine.machine == nullptr) {
-            return false;
+            return nullptr;
         }
         mine.slot = slot;
     }
-    A32Machine& target = *mine.machine;
+    return mine.machine;
+}
+
+bool GuestContainer::RunOnGuestThread(std::uint32_t entry, const std::vector<std::uint32_t>& args,
+                                      std::uint32_t* result, std::uint32_t* result_high) {
+    A32Machine* const machine = impl_->BorrowedMachine();
+    if (machine == nullptr) {
+        return false;
+    }
+    A32Machine& target = *machine;
     if (target.Executing()) {
         target.CallNested(entry, args);
     } else {
@@ -1750,13 +1770,19 @@ std::vector<GuestContainer::GuestExport> GuestContainer::LoadedByJava(
             }
         }
     }
-    // Outside the lock: the guest's linker answers dlsym by running guest code.
+    // Outside the lock: the guest's linker answers dlsym by running guest code,
+    // on the loading thread as in LoadGuestLibrary. Without a context for this
+    // thread nothing resolves, and every binding stays as it is.
     std::vector<std::pair<std::string, std::uint32_t>> resolved;
-    for (const std::string& name : shared) {
-        resolved.emplace_back(name, ResolveLoadedNative(loaded, name, [this](std::uint32_t handle,
-                                                                             const std::string& symbol) {
-                                  return impl_->bionic->Dlsym(handle, symbol);
-                              }));
+    A32Machine* const here = shared.empty() ? nullptr : impl_->MachineHere();
+    if (here != nullptr) {
+        for (const std::string& name : shared) {
+            resolved.emplace_back(
+                name, ResolveLoadedNative(loaded, name,
+                                          [this, here](std::uint32_t handle, const std::string& symbol) {
+                                              return impl_->bionic->Dlsym(*here, handle, symbol);
+                                          }));
+        }
     }
     std::vector<GuestExport> changed;
     const std::lock_guard lock(impl_->exports_mutex);
@@ -2154,14 +2180,26 @@ GuestContainer::LoadResult GuestContainer::LoadGuestLibrary(const std::string& p
             }
         }
     }
-    const std::uint32_t handle = impl_->bionic->Dlopen(path, 2 /*RTLD_NOW*/);
+    // The linker runs on the loading thread, as dlopen does on a device, and its
+    // own lock orders this thread against every other. The main machine is the
+    // main thread's, which may be inside a callback on it right now.
+    A32Machine* const here = impl_->MachineHere();
+    if (here == nullptr) {
+        *error = "no guest context for this thread";
+        return LoadResult::Failed;
+    }
+    const std::uint32_t handle = impl_->bionic->Dlopen(*here, path, 2 /*RTLD_NOW*/);
     if (handle == 0) {
-        *error = impl_->bionic->LastError();
+        // Never empty: the caller reads "" as an image that is not the guest's.
+        *error = impl_->bionic->LastError(*here);
+        if (error->empty()) {
+            *error = "the guest's linker refused " + path;
+        }
         return LoadResult::Failed;
     }
     const std::size_t slash = path.find_last_of('/');
     const std::string file = slash == std::string::npos ? path : path.substr(slash + 1);
-    const std::uint32_t on_load = impl_->bionic->Dlsym(handle, "JNI_OnLoad");
+    const std::uint32_t on_load = impl_->bionic->Dlsym(*here, handle, "JNI_OnLoad");
     {
         const std::lock_guard lock(impl_->exports_mutex);
         impl_->loaded_libraries.push_back(Impl::LoadedLibrary{handle, path, file, file, on_load});
@@ -2175,7 +2213,7 @@ GuestContainer::LoadResult GuestContainer::LoadGuestLibrary(const std::string& p
         if (name.rfind("Java_", 0) != 0) {
             continue;
         }
-        const std::uint32_t address = impl_->bionic->Dlsym(handle, name);
+        const std::uint32_t address = impl_->bionic->Dlsym(*here, handle, name);
         if (address != 0) {
             const std::lock_guard lock(impl_->exports_mutex);
             impl_->bionic_exports.push_back(GuestExport{name, address});
