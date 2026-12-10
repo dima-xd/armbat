@@ -105,7 +105,7 @@ jobs:
             exit 1
           fi
           "$apksigner" verify --print-certs "out/$APK_NAME" | tee out/certs.txt
-          fingerprint=$(sed -n 's/^Signer #1 certificate SHA-256 digest: //p' out/certs.txt | head -n1)
+          fingerprint=$(sed -n 's/^.*certificate SHA-256 digest: //p' out/certs.txt | head -n1)
           if [ -z "$fingerprint" ]; then
             echo "::error::Could not read the signing certificate fingerprint"
             exit 1
