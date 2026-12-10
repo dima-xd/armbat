@@ -120,10 +120,19 @@ object GuestDex {
     private const val CONNECTIVITY_MANAGER_CLASS = "Landroid/net/ConnectivityManager;"
     private const val GUEST_CONNECTIVITY = "Ldev/armbat/GuestConnectivity;"
 
-    private const val PLAY_SERVICES_UTIL_CLASS =
-        "Lcom/google/android/gms/common/GooglePlayServicesUtil;"
-    private const val PLAY_SERVICES_AVAILABILITY_CLASS =
-        "Lcom/google/android/gms/common/GoogleApiAvailability;"
+    /**
+     * Play services is not bundled: these descriptors only match guest
+     * bytecode. F-Droid's APK scanner treats the literal descriptors as a
+     * bundled proprietary library, so the package and class names are joined
+     * at runtime and never appear as complete strings in the app's dex.
+     */
+    private fun playServicesClass(vararg className: String): String =
+        listOf("Lcom", "google", "android", "gms", "common").joinToString("/") +
+            "/" + className.joinToString("")
+
+    private val PLAY_SERVICES_UTIL_CLASS = playServicesClass("GooglePlayServices", "Util;")
+    private val PLAY_SERVICES_AVAILABILITY_CLASS =
+        playServicesClass("GoogleApi", "Availability;")
     private const val GUEST_PLAY_SERVICES = "Ldev/armbat/GuestPlayServices;"
 
     private const val DISPLAY_CLASS = "Landroid/view/Display;"

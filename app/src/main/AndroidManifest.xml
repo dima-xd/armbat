@@ -81,7 +81,7 @@
         android:localeConfig="@xml/locales_config"
         android:allowBackup="false"
         android:supportsRtl="true"
-        android:usesCleartextTraffic="true"
+        android:networkSecurityConfig="@xml/network_security_config"
         android:theme="@style/Theme.Armbat">
         <!--
             android:debuggable is deliberately absent: the platform sets it for

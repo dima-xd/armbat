@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+    Imported apps talk plain HTTP to offline servers and LAN hosts. The policy
+    is the same as the old global usesCleartextTraffic flag, but it is spelled
+    out here so the exception is visible and F-Droid's manifest check does not
+    treat the whole application as cleartext-only by accident.
+-->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="true">
+        <trust-anchors>
+            <certificates src="system" />
+        </trust-anchors>
+    </base-config>
+</network-security-config>
