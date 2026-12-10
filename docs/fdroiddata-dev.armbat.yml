@@ -1,7 +1,7 @@
 Categories:
   - Emulator
 License: Apache-2.0
-WebSite: https://github.com/dima-xd/armbat
+WebSite: https://armbat.arcueid.space
 SourceCode: https://github.com/dima-xd/armbat
 IssueTracker: https://github.com/dima-xd/armbat/issues
 Changelog: https://github.com/dima-xd/armbat/releases
@@ -11,27 +11,35 @@ AutoName: Armbat
 MaintainerNotes: |-
   The guest sysroot in runtime/sysroot is a submodule of prebuilt AOSP bionic
   binaries (linker, libc, libm, libdl, libc++, libcutils, libstdc++, libz)
-  extracted from
-  the official Android 7.0 armeabi-v7a emulator image. Provenance, archive hash
-  and per-file checksums are described in the "Guest sysroot provenance" section
-  of README.md. Nothing is downloaded during the build. Building these libraries
-  from AOSP sources for API 24 is the next step.
+  extracted from the official Android 7.0 armeabi-v7a emulator image. Provenance,
+  archive hash and per-file checksums are in the "Guest sysroot provenance"
+  section of README.md. Nothing is downloaded during the build; the binaries are
+  listed in scanignore because they are prebuilt Android SDK artifacts.
+  The F-Droid build passes -ParmbatFdroid=true: F-Droid signs and updates the
+  app itself, so the in-app GitHub updater is compiled out and the
+  REQUEST_INSTALL_PACKAGES permission is removed by a manifest overlay.
+  The native build (Dynarmic JIT) is CPU-heavy; the timeout is raised to 4 hours.
 
 RepoType: git
 Repo: https://github.com/dima-xd/armbat.git
 
 Builds:
-  - versionName: 0.1.1
-    versionCode: 2
-    commit: v0.1.1
+  - versionName: 0.2.1
+    versionCode: 8
+    commit: d6ab7462f10c98e8063a0eef3223d0ccdf90d672
     subdir: app
     submodules: true
     gradle:
       - yes
+    gradleprops:
+      - armbatFdroid=true
     ndk: 29.0.13113456
+    timeout: 14400
+    scanignore:
+      - runtime/sysroot
 
 AutoUpdateMode: Version
 UpdateCheckMode: Tags
-CurrentVersion: 0.1.1
-CurrentVersionCode: 2
+CurrentVersion: 0.2.1
+CurrentVersionCode: 8
 RequiresRoot: false
