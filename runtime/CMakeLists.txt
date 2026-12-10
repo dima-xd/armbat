@@ -217,7 +217,11 @@ add_library(armbat_jni SHARED src/jni/armbat_jni.cpp src/jni/armbat_container.cp
 target_link_libraries(armbat_jni PRIVATE armbat_core log armbat_warnings)
 target_compile_options(armbat_jni PRIVATE
     -ffunction-sections -fdata-sections -fvisibility=hidden)
-target_link_options(armbat_jni PRIVATE -Wl,--gc-sections)
+# The F-Droid build and the developer build have to be byte identical. The
+# linker would otherwise embed a build-id derived from the link inputs, which
+# differ between the two build trees.
+set(ARMBAT_REPRODUCIBLE_LINK_OPTIONS -Wl,--build-id=none)
+target_link_options(armbat_jni PRIVATE -Wl,--gc-sections ${ARMBAT_REPRODUCIBLE_LINK_OPTIONS})
 if(ARMBAT_SELFTEST_IN_APK)
     target_link_libraries(armbat_jni PRIVATE armbat_selftest)
     target_compile_definitions(armbat_jni PRIVATE ARMBAT_SELFTEST_IN_APK=1)
@@ -227,6 +231,7 @@ endif()
 # loader has to find a file for the name. This is that file: empty on purpose.
 add_library(guestsdk SHARED src/jni/guestsdk.cpp)
 target_link_libraries(guestsdk PRIVATE armbat_warnings)
+target_link_options(guestsdk PRIVATE ${ARMBAT_REPRODUCIBLE_LINK_OPTIONS})
 
 # NVIDIA ports link libnvsi.so against the trust-zone wrapper their system image
 # ships. Without that file a device cannot load the archive's libraries at all,
@@ -234,6 +239,7 @@ target_link_libraries(guestsdk PRIVATE armbat_warnings)
 # points and they report that the secure world is not there.
 add_library(tsec_wrapper SHARED src/runtime/tsec_wrapper.c)
 target_link_libraries(tsec_wrapper PRIVATE armbat_warnings)
+target_link_options(tsec_wrapper PRIVATE ${ARMBAT_REPRODUCIBLE_LINK_OPTIONS})
 # The build only runs the targets the JNI library pulls in, so the stub is
 # attached to it: a library nothing depends on is configured but never linked.
 add_dependencies(armbat_jni tsec_wrapper)
