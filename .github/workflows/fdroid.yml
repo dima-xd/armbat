@@ -1,0 +1,154 @@
+name: fdroid
+
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: Commit to build for the F-Droid reproducibility check
+        required: true
+        default: eea03d1fe67c63dc1e408e90b1d49249c91d4a15
+        type: string
+
+concurrency:
+  group: fdroid-${{ inputs.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  fdroid:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref }}
+          fetch-depth: 0
+          submodules: recursive
+
+      - name: Version
+        run: |
+          version_name=$(sed -n 's/.*versionName = "\(.*\)".*/\1/p' app/build.gradle.kts | head -n1)
+          version_code=$(sed -n 's/.*versionCode = \([0-9]*\).*/\1/p' app/build.gradle.kts | head -n1)
+          echo "ANDROID_VERSION_NAME=$version_name" >> "$GITHUB_ENV"
+          echo "ANDROID_VERSION_CODE=$version_code" >> "$GITHUB_ENV"
+
+      - name: JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Android cmdline tools
+        uses: android-actions/setup-android@v3
+        with:
+          packages: platform-tools
+
+      - name: SDK components
+        run: |
+          sdkmanager --install \
+            "platforms;android-36" \
+            "build-tools;36.0.0" \
+            "ndk;29.0.13113456" \
+            "cmake;3.31.6"
+
+      - name: Guest bionic sysroot
+        run: bash runtime/sysroot/tools/fetch-sysroot.sh
+
+      - name: Signing key
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEYSTORE_ALIAS: ${{ secrets.KEYSTORE_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          if [ -z "$ANDROID_KEYSTORE_BASE64" ]; then
+            echo "::error::ANDROID_KEYSTORE_BASE64 is required for the F-Droid reference build"
+            exit 1
+          fi
+          mkdir -p build/apk
+          echo "$ANDROID_KEYSTORE_BASE64" | base64 --decode > build/apk/upload-keystore.jks
+          {
+            echo "ANDROID_KEYSTORE=$PWD/build/apk/upload-keystore.jks"
+            echo "KEYSTORE_PASSWORD=$KEYSTORE_PASSWORD"
+            echo "KEYSTORE_ALIAS=$KEYSTORE_ALIAS"
+            echo "KEY_PASSWORD=$KEY_PASSWORD"
+          } >> "$GITHUB_ENV"
+
+      - name: Build F-Droid variant
+        run: ./gradlew --no-daemon :app:assembleRelease -ParmbatFdroid=true
+
+      - name: Stage APK
+        run: |
+          mkdir -p out
+          apk=$(find app/build/outputs/apk/release -maxdepth 1 -name 'app-release*.apk' ! -name '*unsigned*' | head -n1)
+          if [ -z "$apk" ]; then
+            echo "::error::No signed release APK produced"
+            exit 1
+          fi
+          apk_name="armbat-${ANDROID_VERSION_NAME}-${ANDROID_VERSION_CODE}-fdroid.apk"
+          cp "$apk" "out/$apk_name"
+          echo "APK_NAME=$apk_name" >> "$GITHUB_ENV"
+
+      - name: Certificate fingerprint
+        run: |
+          apksigner=$(find "$ANDROID_HOME/build-tools" -maxdepth 2 -name apksigner -type f | sort -V | tail -n1)
+          if [ -z "$apksigner" ]; then
+            echo "::error::apksigner not found"
+            exit 1
+          fi
+          "$apksigner" verify --print-certs "out/$APK_NAME" | tee out/certs.txt
+          fingerprint=$(sed -n 's/^Signer #1 certificate SHA-256 digest: //p' out/certs.txt | head -n1)
+          if [ -z "$fingerprint" ]; then
+            echo "::error::Could not read the signing certificate fingerprint"
+            exit 1
+          fi
+          echo "SIGNING_CERT_SHA256=$fingerprint" >> "$GITHUB_ENV"
+
+      - name: Summary
+        run: |
+          sha256=$(sha256sum "out/$APK_NAME" | awk '{print $1}')
+          {
+            echo "### F-Droid reproducibility build"
+            echo
+            echo "- commit: \`$(git rev-parse HEAD)\`"
+            echo "- APK: \`$APK_NAME\`"
+            echo "- APK SHA-256: \`$sha256\`"
+            echo "- Signing certificate SHA-256: \`$SIGNING_CERT_SHA256\`"
+            echo "- Binaries: https://github.com/${GITHUB_REPOSITORY}/releases/download/fdroid-repro/${APK_NAME}"
+          } >> "$GITHUB_STEP_SUMMARY"
+          {
+            echo "commit: $(git rev-parse HEAD)"
+            echo "apk: $APK_NAME"
+            echo "apk sha256: $sha256"
+            echo "signing certificate sha256: $SIGNING_CERT_SHA256"
+          } > out/release-notes.md
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.APK_NAME }}
+          path: out/${{ env.APK_NAME }}
+          if-no-files-found: error
+
+      - name: Publish reproducibility asset
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view fdroid-repro >/dev/null 2>&1; then
+            gh release upload fdroid-repro "out/$APK_NAME" --clobber
+          else
+            gh release create fdroid-repro "out/$APK_NAME" \
+              --target "$(git rev-parse HEAD)" \
+              --title "F-Droid reproducibility builds" \
+              --prerelease \
+              --notes-file out/release-notes.md
+          fi
+          gh release edit fdroid-repro --notes-file out/release-notes.md
