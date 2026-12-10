@@ -54,11 +54,12 @@ public:
     HleRegistry& Imports();
     DynamicLoader& Modules();
     // Runs the JNI_OnLoad of the mapped library the archive's Java side is
-    // loading, named as System.loadLibrary names it ("unity") or as the file
-    // does ("libunity.so"). The platform calls the entry at that point, not at
-    // map time: a library reads the Java state its own caller has set up by
-    // then. Answers false when no entry is pending -- the library has none, or
-    // it already ran -- and stores the version the entry returned otherwise.
+    // loading, named as System.loadLibrary names it ("unity"), as the file does
+    // ("libunity.so"), or by the path System.load was given (NamesLibrary).
+    // The platform calls the entry at that point, not at map time: a library
+    // reads the Java state its own caller has set up by then. Answers false
+    // when no entry is pending -- the library has none, or it already ran --
+    // and stores the version the entry returned otherwise.
     // It needs the archive's class loader, so it must follow RegisterExports.
     bool CallOnLoad(const std::string& library, std::uint32_t* version);
 
@@ -95,7 +96,20 @@ public:
         std::string symbol;
         std::uint32_t address;
     };
-    const std::vector<GuestExport>& BionicExports() const;
+    std::vector<GuestExport> BionicExports() const;
+
+    // Records that the archive's Java side loaded `library`, a name through
+    // System.loadLibrary or a path through System.load (NamesLibrary picks the
+    // image). ART looks a native up only from libraries loaded that way, so
+    // each Java_* name two guest libraries export binds where
+    // ResolveLoadedNative finds it among them. Answers the names whose binding
+    // this load changed, with the address each binds to now. Callers hold
+    // java.lang.Runtime's monitor, as the platform's loads do, so one load at a
+    // time changes the bindings.
+    std::vector<GuestExport> LoadedByJava(const std::string& library);
+
+    // Whether `entry`'s name binds to another address (see LoadedByJava).
+    bool Shadowed(const GuestExport& entry) const;
 
     // Builds the guest's ANativeActivity and calls the archive's
     // ANativeActivity_onCreate. The activity's paths point into `data_path`.

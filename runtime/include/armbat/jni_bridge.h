@@ -37,6 +37,13 @@ public:
     // carry code for SDKs the container does not have.
     std::string RegisterExports(JNIEnv* env, jobject loader);
 
+    // Records that the archive's Java side loaded `library` and binds again,
+    // to the classes RegisterExports bound, each Java_* name two libraries
+    // export whose binding that changes (GuestContainer::LoadedByJava); every
+    // later pass binds them the same way. Called before the library's
+    // JNI_OnLoad, so a method that entry registers keeps the code it registered.
+    std::string BindSharedExports(JNIEnv* env, const std::string& library);
+
     // Answers, instead of running, every native method that lives in a library
     // whose path -- or whose method name -- contains one of `libraries`, and
     // reports what it answered.
