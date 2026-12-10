@@ -770,6 +770,10 @@ class GuestLauncher(private val host: Activity) {
      * WindowManagerImpl itself is @hide but public at runtime, and the app is
      * debuggable, which is what lets the subclass link against it. The
      * (Context) constructor is the one that exists on every supported release.
+     * Android 17 made the class final, so there the subclass cannot load and
+     * the activity keeps the window's manager; guest code still reads the
+     * virtual screen, because [GuestDex] sends its getDefaultDisplay() calls
+     * to [GuestDisplay] on every release.
      */
     private class GuestWindowManager(
         context: Context,
@@ -780,7 +784,15 @@ class GuestLauncher(private val host: Activity) {
 
     private fun guestWindowManager(screen: Display): WindowManagerImpl? = runCatching {
         GuestWindowManager(host, screen).also { it.setDefaultToken(hostToken) }
+    }.onFailure {
+        if (!guestWindowManagerRefused) {
+            guestWindowManagerRefused = true
+            ArmbatLog.w(TAG, "guest window manager unavailable: $it")
+        }
     }.getOrNull()
+
+    /** Whether [guestWindowManager] already said why it cannot be built. */
+    private var guestWindowManagerRefused = false
 
     /**
      * Hosts the guest's decor view at the virtual aspect ratio and maps touches
@@ -1663,6 +1675,9 @@ class GuestLauncher(private val host: Activity) {
             prepared.densityDpi,
             prepared.refreshRate,
         )
+        // Published as soon as the display exists: an Application may read its
+        // screen before the first activity does.
+        GuestDisplay.publishScreen(screen.display.display)
         val context = GuestContext(
             host,
             prepared.resources,
@@ -2763,6 +2778,7 @@ class GuestLauncher(private val host: Activity) {
         }
         hosted = null
         val session = session
+        GuestDisplay.publishScreen(null)
         runCatching { session?.screen?.display?.release() }
         runCatching { session?.screen?.surface?.release() }
         runCatching { session?.screen?.texture?.release() }
