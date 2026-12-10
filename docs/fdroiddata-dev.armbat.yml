@@ -33,9 +33,7 @@ Builds:
       - yes
     gradleprops:
       - armbatFdroid=true
-    prebuild: |-
-      sdkmanager 'cmake;3.31.6'
-      bash runtime/sysroot/tools/fetch-sysroot.sh
+    prebuild: "sdkmanager 'cmake;3.31.6'\nbash ../../../runtime/sysroot/tools/fetch-sysroot.sh"
     ndk: 29.0.13113456
     timeout: 14400
 
