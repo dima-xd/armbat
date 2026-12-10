@@ -1,0 +1,37 @@
+Categories:
+  - Emulator
+License: Apache-2.0
+WebSite: https://github.com/dima-xd/armbat
+SourceCode: https://github.com/dima-xd/armbat
+IssueTracker: https://github.com/dima-xd/armbat/issues
+Changelog: https://github.com/dima-xd/armbat/releases
+
+AutoName: Armbat
+
+MaintainerNotes: |-
+  The guest sysroot in runtime/sysroot is a submodule of prebuilt AOSP bionic
+  binaries (linker, libc, libm, libdl, libc++, libcutils, libstdc++, libz)
+  extracted from
+  the official Android 7.0 armeabi-v7a emulator image. Provenance, archive hash
+  and per-file checksums are described in the "Guest sysroot provenance" section
+  of README.md. Nothing is downloaded during the build. Building these libraries
+  from AOSP sources for API 24 is the next step.
+
+RepoType: git
+Repo: https://github.com/dima-xd/armbat.git
+
+Builds:
+  - versionName: 0.1.1
+    versionCode: 2
+    commit: v0.1.1
+    subdir: app
+    submodules: true
+    gradle:
+      - yes
+    ndk: 29.0.13113456
+
+AutoUpdateMode: Version
+UpdateCheckMode: Tags
+CurrentVersion: 0.1.1
+CurrentVersionCode: 2
+RequiresRoot: false
