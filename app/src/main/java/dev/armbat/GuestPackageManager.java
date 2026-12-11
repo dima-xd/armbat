@@ -392,6 +392,25 @@ final class GuestPackageManager extends PackageManager {
                     }
                 }
             }
+            // A parser that refuses the archive -- a repack whose v1 manifest
+            // lists a file it dropped is the usual case -- leaves the container's
+            // answer in place, and the guest then reads this process's
+            // certificate instead of its own. Monster Hunter kills itself on that
+            // difference at start-up. The blocks under META-INF carry the same
+            // certificates the parser would have collected.
+            if ((flags & PackageManager.GET_SIGNATURES) != 0 &&
+                    (archived == null || archived.signatures == null)) {
+                android.content.pm.Signature[] signatures = archiveSignatures();
+                info.signatures = signatures != null
+                        ? signatures
+                        : new android.content.pm.Signature[0];
+            }
+            if ((flags & PackageManager.GET_SIGNING_CERTIFICATES) != 0 &&
+                    (archived == null || archived.signingInfo == null)) {
+                // The container's signing history is not the archive's; when the
+                // archive's is unreadable, "not known" is the truthful answer.
+                info.signingInfo = null;
+            }
             if (requestedPermissions != null) {
                 info.requestedPermissions = requestedPermissions.clone();
                 info.requestedPermissionsFlags = grantedFlags(requestedPermissions, hostPackage);
@@ -603,13 +622,58 @@ final class GuestPackageManager extends PackageManager {
             @SuppressWarnings("deprecation")
             PackageInfo archived = base.getPackageArchiveInfo(archivePath,
                     PackageManager.GET_SIGNATURES);
-            if (archived != null) {
+            if (archived != null && archived.signatures != null) {
                 archiveSignatureCache = archived.signatures;
+                return archiveSignatureCache;
             }
         } catch (RuntimeException ignored) {
-            // An archive the platform cannot parse has no signatures to offer.
+            // An archive the platform cannot parse falls through to the blocks.
         }
+        archiveSignatureCache = v1Signatures();
         return archiveSignatureCache;
+    }
+
+    /**
+     * The certificates of the archive's v1 signature blocks.
+     *
+     * A repack can leave META-INF/MANIFEST.MF naming a file that is no longer
+     * in the zip; the platform then refuses the whole archive and answers no
+     * signatures at all, although the signature block itself is intact. The
+     * certificate inside it is the one an installed application would have been
+     * signed with, and it is what an anti-tamper check compares against.
+     */
+    private android.content.pm.Signature[] v1Signatures() {
+        java.util.LinkedHashSet<android.content.pm.Signature> found =
+                new java.util.LinkedHashSet<>();
+        try (java.util.zip.ZipFile zip = new java.util.zip.ZipFile(archivePath)) {
+            java.security.cert.CertificateFactory factory =
+                    java.security.cert.CertificateFactory.getInstance("X.509");
+            java.util.Enumeration<? extends java.util.zip.ZipEntry> entries = zip.entries();
+            while (entries.hasMoreElements()) {
+                java.util.zip.ZipEntry entry = entries.nextElement();
+                String name = entry.getName();
+                if (!name.startsWith("META-INF/") || name.indexOf('/', 9) >= 0) {
+                    continue;
+                }
+                String upper = name.toUpperCase(java.util.Locale.ROOT);
+                if (!upper.endsWith(".RSA") && !upper.endsWith(".DSA") &&
+                        !upper.endsWith(".EC")) {
+                    continue;
+                }
+                try (java.io.InputStream in = zip.getInputStream(entry)) {
+                    for (java.security.cert.Certificate certificate :
+                            factory.generateCertificates(in)) {
+                        found.add(new android.content.pm.Signature(certificate.getEncoded()));
+                    }
+                } catch (java.security.cert.CertificateException | RuntimeException ignored) {
+                    // A block that is not a certificate collection is not a signature.
+                }
+            }
+        } catch (java.io.IOException | java.security.cert.CertificateException |
+                 RuntimeException ignored) {
+            return null;
+        }
+        return found.isEmpty() ? null : found.toArray(new android.content.pm.Signature[0]);
     }
 
     @Override
