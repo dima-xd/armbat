@@ -38,20 +38,21 @@ object GuestStorage {
 
     fun isAvailable(): Boolean = Environment.isExternalStorageManager()
 
-    /** The guest's external tree, the stand-in for Android/data on the shared storage. */
+    /** The guest's data tree, the stand-in for Android/data on the shared storage. */
     fun dataDir(packageName: String): File = File(root(), "android/data/$packageName")
 
     /**
-     * The external files directory of a guest. It is deliberately not the same
-     * directory as the internal one (see GuestLauncher.getExternalFilesDir):
-     * the platform separates them because an application may wipe the external
-     * tree, and a guest that does so must not lose its private files.
+     * The external files directory of a guest: the `files` folder inside the
+     * tree its own /sdcard/Android/data/<package> names. It is the same
+     * directory the internal one answers with, and that is the point: the
+     * container resolves both spellings of a guest's data to one folder, so a
+     * resource pack the user drops into `android/data/<package>/files` is the
+     * pack the game finds through getExternalFilesDir. A second, invisible tree
+     * beside it only hid what was put in the mirrored folder.
      */
-    fun externalFilesDir(packageName: String): File = File(externalDir(packageName), "files")
+    fun externalFilesDir(packageName: String): File = File(dataDir(packageName), "files")
 
-    fun externalCacheDir(packageName: String): File = File(externalDir(packageName), "cache")
-
-    private fun externalDir(packageName: String): File = File(dataDir(packageName), "external")
+    fun externalCacheDir(packageName: String): File = File(dataDir(packageName), "cache")
 
     /** The guest's expansion files, the stand-in for Android/obb. */
     fun obbDir(packageName: String): File = File(root(), "android/obb/$packageName")
@@ -68,12 +69,45 @@ object GuestStorage {
             return
         }
         val data = dataDir(packageName)
+        mergeLegacyExternal(data)
         for (name in DATA_FOLDERS) {
             File(data, name).mkdirs()
         }
-        externalFilesDir(packageName).mkdirs()
-        externalCacheDir(packageName).mkdirs()
         obbDir(packageName).mkdirs()
+    }
+
+    /**
+     * An older build kept the guest's external tree in `external/`, a folder the
+     * guest's own /sdcard/Android/data/<package> never named, so what a game
+     * wrote there was invisible to it. Whatever such a build left is moved into
+     * the folder the guest reads now, once, before the next launch; files are
+     * never overwritten, and a folder that still holds something is kept.
+     */
+    private fun mergeLegacyExternal(data: File) {
+        val legacy = File(data, "external")
+        if (!legacy.isDirectory) {
+            return
+        }
+        for (name in listOf("files", "cache")) {
+            val from = File(legacy, name)
+            if (!from.isDirectory) {
+                continue
+            }
+            val to = File(data, name)
+            to.mkdirs()
+            from.listFiles()?.forEach { child ->
+                val target = File(to, child.name)
+                if (!target.exists()) {
+                    child.renameTo(target)
+                }
+            }
+            if (from.listFiles().isNullOrEmpty()) {
+                from.delete()
+            }
+        }
+        if (legacy.listFiles().isNullOrEmpty()) {
+            legacy.delete()
+        }
     }
 
     /**
