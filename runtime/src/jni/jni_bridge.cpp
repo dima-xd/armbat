@@ -815,6 +815,10 @@ struct JniBridge::Impl {
     std::vector<std::uint32_t> free_refs;
     std::uint32_t next_generation = 0;
     std::unordered_map<jobject, std::uint32_t> ref_ids;
+    // Handles the guest keeps for the life of the process: the activity object
+    // and the classes it caches. Looked up by identity, not by pointer -- see
+    // PersistentHandle.
+    std::vector<std::pair<jobject, std::uint32_t>> persistent_refs;
     // Guest copies are addresses, and reference indices are small, so every
     // handle at or above this value is a mirror address rather than a slot.
     static constexpr std::uint32_t kMirrorBase = 0x01000000;
@@ -1229,22 +1233,29 @@ struct JniBridge::Impl {
     // made in the caller's frame but never released by it: the platform hands
     // an activity object to native code once and the archive uses it from every
     // thread afterwards.
+    //
+    // The cache is searched by identity, not by pointer. Every Java call hands
+    // the same object a fresh local reference, so keying on the pointer made a
+    // new global reference on every frame: Monster Hunter reached ART's 51200
+    // global reference limit in five minutes and aborted. The list holds the
+    // activity and the classes it caches -- hundreds of entries at most, so a
+    // linear scan is cheaper than a hash of pointers that never repeat.
     std::uint32_t PersistentHandle(JNIEnv* env, jobject object) {
         if (object == nullptr) {
             return 0;
         }
         const std::lock_guard lock(refs_mutex);
-        const auto known = ref_ids.find(object);
-        if (known != ref_ids.end() &&
-            env->IsSameObject(refs[known->second - 1].object, object)) {
-            return VisibleLocked(known->second);
+        for (const auto& [known, handle] : persistent_refs) {
+            if (env->IsSameObject(known, object)) {
+                return VisibleLocked(handle);
+            }
         }
         jobject kept = env->NewGlobalRef(object);
         if (kept == nullptr) {
             return 0;
         }
         const std::uint32_t handle = InsertRef(kept, true);
-        ref_ids.emplace(kept, handle);
+        persistent_refs.emplace_back(kept, handle);
         return handle;
     }
 
@@ -2225,7 +2236,10 @@ struct JniBridge::Impl {
                 ARMBAT_LOG_INFO("Armbat", "jni: no class %s from %s", name.c_str(),
                                     armbat::DescribeGuestAddress(current_env_lr).c_str());
             }
-            call.Return(Handle(HostEnv(), type));
+            // A class is an anchor: native code keeps the reference it got here
+            // and looks methods up through it much later, so the handle must not
+            // die with this call. One handle per class, deduplicated.
+            call.Return(PersistentHandle(HostEnv(), type));
         });
 
         // Defining a class from a guest byte array needs the guest's own class
@@ -2257,7 +2271,9 @@ struct JniBridge::Impl {
                 call.Return(0);
                 return;
             }
-            call.Return(Handle(env, env->GetObjectClass(object)));
+            // Same reason as FindClass: the engine caches the class it gets
+            // here and asks for method ids through it on later frames.
+            call.Return(PersistentHandle(env, env->GetObjectClass(object)));
         });
 
         add(JNI_IDX(GetSuperclass), [this](HleCall& call) {
@@ -2267,7 +2283,7 @@ struct JniBridge::Impl {
                 call.Return(0);
                 return;
             }
-            call.Return(Handle(env, env->GetSuperclass(type)));
+            call.Return(PersistentHandle(env, env->GetSuperclass(type)));
         });
 
         add(JNI_IDX(IsAssignableFrom), [this](HleCall& call) {
@@ -4756,6 +4772,61 @@ struct JniBridge::Impl {
 
     // ---- registration ------------------------------------------------------
 
+    // Method.getDeclaredMethods answers with the class or not at all, so one
+    // signature naming a class the archive does not carry hides every native
+    // method of that class. The archive's own dex has no such dependency: the
+    // loader keeps the dex paths, so it can read them and answer the same
+    // question the reflection path would have.
+    std::vector<std::string> DexNativeSignatures(JNIEnv* env, const std::string& type_name,
+                                                 const std::string& native_name,
+                                                 const std::string& wanted_signature) {
+        std::vector<std::string> signatures;
+        if (loader == nullptr) {
+            return signatures;
+        }
+        jclass loader_class = env->GetObjectClass(loader);
+        jmethodID lookup = env->GetMethodID(loader_class, "nativeSignatures",
+                                            "(Ljava/lang/String;)[Ljava/lang/String;");
+        if (env->ExceptionCheck()) {
+            env->ExceptionClear();
+            lookup = nullptr;
+        }
+        if (lookup == nullptr) {
+            env->DeleteLocalRef(loader_class);
+            return signatures;
+        }
+        jstring descriptor = env->NewStringUTF(type_name.c_str());
+        auto lines = static_cast<jobjectArray>(env->CallObjectMethod(loader, lookup, descriptor));
+        env->DeleteLocalRef(descriptor);
+        if (env->ExceptionCheck()) {
+            env->ExceptionClear();
+            lines = nullptr;
+        }
+        const jsize count = lines != nullptr ? env->GetArrayLength(lines) : 0;
+        for (jsize i = 0; i < count; ++i) {
+            auto line = static_cast<jstring>(env->GetObjectArrayElement(lines, i));
+            const std::string text = StringOf(env, line);
+            env->DeleteLocalRef(line);
+            const std::size_t space = text.find(' ');
+            if (space == std::string::npos || space != native_name.size() ||
+                text.compare(0, space, native_name) != 0) {
+                continue;
+            }
+            std::string signature = text.substr(space + 1);
+            const std::size_t close = signature.find(')');
+            if (!wanted_signature.empty() && close != std::string::npos &&
+                signature.substr(1, close - 1) != wanted_signature) {
+                continue;
+            }
+            signatures.push_back(std::move(signature));
+        }
+        if (lines != nullptr) {
+            env->DeleteLocalRef(lines);
+        }
+        env->DeleteLocalRef(loader_class);
+        return signatures;
+    }
+
     // `only`, when given, is bound instead of every library's entry points, to
     // the classes the launch already bound.
     std::string RegisterExports(JNIEnv* env, jobject class_loader,
@@ -4847,6 +4918,14 @@ struct JniBridge::Impl {
             std::vector<std::string> signatures;
             jobjectArray methods =
                 static_cast<jobjectArray>(env->CallObjectMethod(type, get_methods));
+            if (env->ExceptionCheck()) {
+                // Method.getDeclaredMethods answers with the class or not at all,
+                // so one signature naming a class the archive does not carry hides
+                // every native method of that class. The archive's own dex has no
+                // such dependency, so read the signatures from there instead.
+                env->ExceptionClear();
+                signatures = DexNativeSignatures(env, type_name, native_name, wanted_signature);
+            }
             const jsize count = methods != nullptr ? env->GetArrayLength(methods) : 0;
             for (jsize i = 0; i < count; ++i) {
                 jobject item = env->GetObjectArrayElement(methods, i);
@@ -5097,8 +5176,14 @@ std::uint64_t JniBridge::Impl::Dispatch(std::uint64_t* frame, std::uint64_t* sta
 
     std::vector<std::uint32_t> args;
     args.push_back(env_pointer);
-    // The first argument is the receiver, a reference the Java frame owns.
-    args.push_back(Handle(env, reinterpret_cast<jobject>(frame[1]), 0, false));
+    // The first argument is the receiver, and it deliberately outlives this
+    // call. On a real device the reference to the activity is the same for the
+    // whole life of the object, so engines cache it: Monster Hunter's MHIF
+    // keeps `this` from StartEngine and calls GetObjectClass on it from
+    // onSoundLoop, update2DView and resetString2DView in every later native. A
+    // call-scoped handle died with the call, the class came back null, and each
+    // of those methods ended up as a zero jmethodID called forty times a second.
+    args.push_back(PersistentHandle(env, reinterpret_cast<jobject>(frame[1])));
 
     std::size_t x = 2;      // x0/x1 are env and this
     std::size_t d = 0;
