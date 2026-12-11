@@ -107,6 +107,10 @@ SuiteReport RunLoaderSelftest() {
     RegisterStandardFunctions(hle);
     RegisterGlesFunctions(hle);
 
+    report.Check("gles.transform_feedback_varyings_export",
+                 hle.Resolve("glTransformFeedbackVaryings") != 0,
+                 "glTransformFeedbackVaryings resolves to a guest HLE stub");
+
     // The OES framebuffer object names are resolved by the GLES 1.x dispatch
     // path. Check that both statically imported symbols and eglGetProcAddress-
     // style lookups can resolve the complete OES surface.

@@ -3037,6 +3037,44 @@ void RegisterGlesFunctions(HleRegistry& registry) {
         }
         function(call.Arg(0), count, strings.data(), sizes.data());
     });
+    registry.Add("glTransformFeedbackVaryings", [](HleCall& call) {
+        static const auto function =
+            Gl<void (*)(unsigned int, int, const char* const*, unsigned int)>(
+                "glTransformFeedbackVaryings");
+        if (function == nullptr) {
+            return;
+        }
+        const int count = static_cast<int>(call.Arg(1));
+        if (count <= 0) {
+            // No names are read for zero; a negative count is the driver's
+            // GL_INVALID_VALUE to report, not a size to allocate on the host.
+            function(call.Arg(0), count, nullptr, call.Arg(3));
+            return;
+        }
+        // Like glShaderSource, the guest supplies an array of 32-bit addresses,
+        // not an array of host pointers. Copy the names as well: the driver must
+        // never scan an unchecked guest string for its terminator.
+        const std::size_t pointer_bytes = static_cast<std::size_t>(count) * sizeof(std::uint32_t);
+        if (count > 64) {
+            RejectBuffer("glTransformFeedbackVaryings", call.Arg(2), pointer_bytes);
+            return;
+        }
+        std::vector<std::uint32_t> pointers(static_cast<std::size_t>(count));
+        if (!call.CopyIn(call.Arg(2), pointers.data(), pointer_bytes)) {
+            RejectBuffer("glTransformFeedbackVaryings", call.Arg(2), pointer_bytes);
+            return;
+        }
+        std::vector<std::string> copies(static_cast<std::size_t>(count));
+        std::vector<const char*> strings(static_cast<std::size_t>(count));
+        for (std::size_t i = 0; i < pointers.size(); ++i) {
+            if (pointers[i] == 0 || !call.ReadCString(pointers[i], copies[i], 1024)) {
+                RejectBuffer("glTransformFeedbackVaryings", pointers[i], 1);
+                return;
+            }
+            strings[i] = copies[i].c_str();
+        }
+        function(call.Arg(0), count, strings.data(), call.Arg(3));
+    });
     registry.Add("glCompileShader", [](HleCall& call) {
         static const auto function = Gl<void (*)(unsigned int)>("glCompileShader");
         if (function == nullptr) {
