@@ -2187,6 +2187,11 @@ void RegisterAndroidFunctions(HleRegistry& registry) {
     // handler answers EGL_FALSE and writes nothing, the engine tears the surface
     // down and carries on with a renderer that was never activated -- the next
     // createSprite() then returns null and the caller stores into it.
+    //
+    // The same engine also requires the answer 3: Skylanders Trap Team asks for
+    // a 2.0 context, and a 2 here fails its check the same way. The container
+    // presents a 2.0 context as OpenGL ES 3.0 (GL_VERSION, GL_MAJOR_VERSION),
+    // so its client version says 3 as well.
     registry.Add("eglQueryContext", [](HleCall& call) {
         using Function = int (*)(void*, void*, int, int*);
         const auto function = reinterpret_cast<Function>(EglSymbol("eglQueryContext"));
@@ -2196,6 +2201,9 @@ void RegisterAndroidFunctions(HleRegistry& registry) {
                                           LookupHostHandle(call.Arg(1)),
                                           static_cast<int>(call.Arg(2)), &value)
                                : 0;
+        if (result != 0 && call.Arg(2) == 0x3098 /* EGL_CONTEXT_CLIENT_VERSION */ && value == 2) {
+            value = 3;
+        }
         if (call.Arg(3) != 0) {
             call.CopyOut(call.Arg(3), &value, sizeof(value));
         }
