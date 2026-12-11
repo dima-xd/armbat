@@ -31,14 +31,18 @@ import android.view.KeyCharacterMap
 import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.Surface
+import android.view.SurfaceControl
 import android.view.SurfaceView
 import android.view.View
 import android.view.ViewGroup
+import android.view.ViewTreeObserver
 import android.view.Window
 import android.view.WindowManager
-import android.view.WindowManagerImpl
 import android.view.WindowMetrics
 import android.widget.FrameLayout
+import com.android.tools.smali.dexlib2.AccessFlags
+import com.android.tools.smali.dexlib2.DexFileFactory
+import com.android.tools.smali.dexlib2.Opcodes
 import dalvik.system.DexClassLoader
 import java.io.File
 import java.io.FileInputStream
@@ -88,7 +92,7 @@ class GuestLauncher(private val host: Activity) {
      * have to be answered from the APK's zip.
      */
     private class GuestClassLoader(
-        dexPath: String,
+        private val dexPath: String,
         optimizedDirectory: String,
         libraryPath: String?,
         parent: ClassLoader,
@@ -150,6 +154,46 @@ class GuestLauncher(private val host: Activity) {
             synchronized(Runtime.getRuntime()) { GuestNatives.libraryLoaded(name) }
             return super.findLibrary(name)
         }
+
+        /** Native methods of one class, as "name signature" lines. */
+        private val nativeTables = ConcurrentHashMap<String, Array<String>>()
+
+        /**
+         * The native methods a class declares, read from the archive's own dex.
+         *
+         * Reflection answers with the whole class or not at all: one signature
+         * that names a class the archive does not ship makes
+         * `getDeclaredMethods` throw `NoClassDefFoundError` and hides every
+         * native method of the class. Monster Hunter references a KDDI billing
+         * class its repack dropped, and the container bound none of its twelve
+         * natives. A dex does not depend on what the runtime can resolve.
+         */
+        fun nativeSignatures(descriptor: String): Array<String> {
+            nativeTables[descriptor]?.let { return it }
+            val found = ArrayList<String>()
+            for (entry in dexPath.split(File.pathSeparatorChar)) {
+                val file = File(entry)
+                if (!file.isFile) continue
+                val dex = runCatching {
+                    DexFileFactory.loadDexFile(file, Opcodes.getDefault())
+                }.getOrNull() ?: continue
+                for (type in dex.classes) {
+                    if (type.type != descriptor) continue
+                    for (method in type.methods) {
+                        if ((method.accessFlags and AccessFlags.NATIVE.value) == 0) continue
+                        val signature = method.parameterTypes.joinToString(
+                            separator = "",
+                            prefix = "(",
+                            postfix = ")",
+                        ) { it.toString() } + method.returnType
+                        found.add(method.name + " " + signature)
+                    }
+                }
+            }
+            val table = found.toTypedArray()
+            nativeTables[descriptor] = table
+            return table
+        }
     }
 
     private class GuestContext(
@@ -163,8 +207,12 @@ class GuestLauncher(private val host: Activity) {
         private val guestDisplay: Display,
         private val guestPackage: String,
         private val startGuest: (Intent) -> Boolean,
+        private val windowManager: () -> Any? = { null },
     ) : ContextWrapper(base) {
         private var guestTheme: Resources.Theme? = null
+
+        /** The guest's own WindowManager, built once: see getSystemService. */
+        private val systemWindowManager: Any? by lazy { windowManager() }
 
         /**
          * The Application of this guest process, once it exists.
@@ -456,6 +504,12 @@ class GuestLauncher(private val host: Activity) {
 
         override fun getSystemService(name: String): Any? = when (name) {
             LAYOUT_INFLATER_SERVICE -> guestInflater
+            // The platform hands Activity.attach() its WindowManager through
+            // this call, so answering the host's manager here gave every guest
+            // activity a display of 2772x1272: Monster Hunter sized its
+            // GLSurfaceView from it and drew a phone-sized frame for an 800x480
+            // window, which the compositor then showed as black.
+            android.content.Context.WINDOW_SERVICE -> systemWindowManager ?: super.getSystemService(name)
             android.content.Context.TELEPHONY_SERVICE -> guestTelephony ?: super.getSystemService(name)
             else -> super.getSystemService(name)
         }
@@ -499,12 +553,13 @@ class GuestLauncher(private val host: Activity) {
         }
 
         /**
-         * The framework keeps the internal and the external files directory
-         * apart, and the difference is not cosmetic: an application is free to
-         * wipe its external tree, because everything in it is data the user
-         * could have put there, and old builds of several games delete it on
-         * first run to drop what an earlier download left behind. They delete
-         * the directory through the path this call hands them.
+         * The external files directory is the `files` folder of the guest's own
+         * tree, the same one its /sdcard/Android/data/<package> resolves to: the
+         * container keeps one tree for a package, so a resource pack dropped
+         * into the mirrored folder is visible here. A separate external tree hid
+         * exactly that (Monster Hunter reported a failed download with 258 MiB
+         * sitting one folder off). A guest that wipes this directory wipes its
+         * private files with it, which is the price of one tree.
          */
         override fun getExternalFilesDir(type: String?): File {
             val root = GuestStorage.externalFilesDir(guestPackage)
@@ -767,31 +822,48 @@ class GuestLauncher(private val host: Activity) {
      * a default token the platform would add the dialog with a null token and
      * WindowManager throws BadTokenException.
      *
-     * WindowManagerImpl itself is @hide but public at runtime, and the app is
-     * debuggable, which is what lets the subclass link against it. The
-     * (Context) constructor is the one that exists on every supported release.
+     * WindowManagerImpl itself is @hide and, on Android 16, final: subclassing
+     * it made this class fail to link with a VerifyError, which was caught,
+     * logged once and replaced by the host's manager. Every guest activity then
+     * read the phone panel (2772x1272) as its display, and a game that sized a
+     * render surface from it drew 2773x956 for an 800x480 window, which the
+     * compositor showed as black. Delegating to the host activity's manager
+     * keeps the activity token, so dialogs still show, and only replaces the
+     * display the guest reads.
      */
     private class GuestWindowManager(
-        context: Context,
+        base: WindowManager,
         private val guestDisplay: Display,
-    ) : WindowManagerImpl(context) {
+    ) : WindowManager by base {
         override fun getDefaultDisplay(): Display = guestDisplay
     }
 
-    private fun guestWindowManager(screen: Display): WindowManagerImpl? = runCatching {
-        GuestWindowManager(host, screen).also { it.setDefaultToken(hostToken) }
+    private fun guestWindowManager(screen: Display): WindowManager? = runCatching {
+        GuestWindowManager(host.windowManager, screen)
+    }.onFailure {
+        // Blowing up here used to be invisible and only cost the guest its
+        // display size, which showed up much later as a black screen.
+        ArmbatLog.i(TAG, "guest window manager failed: $it")
     }.getOrNull()
 
     /**
-     * Hosts the guest's decor view at the virtual aspect ratio and maps touches
-     * into its coordinate space.
+     * Shows the guest decor at the virtual aspect ratio and maps touches into
+     * its coordinate space.
      *
-     * The guest's own decor is laid out at the virtual size and then scaled, so
-     * the framework maps window coordinates into the guest's pixels for us, per
-     * pointer, keeping the action index, pressure and event time a native
-     * activity reads. A gesture that starts in the letterbox belongs to no guest
-     * window and never reaches the guest; a gesture the view tree did not take is
-     * offered to the activity itself (see dispatchTouchEvent).
+     * The archive's decor is a child of this view tree, laid out in the
+     * archive's own pixels and scaled to the rectangle it asked for. One part of
+     * that tree does not follow the scale: a SurfaceView is its own layer in the
+     * window, placed by its position in window pixels and scaled only by the
+     * ratio of its buffer to its view, so the scale of an ancestor view never
+     * reaches it. On an 800x480 archive in a 2772x1272 window such a layer shows
+     * its buffer 1:1 in the corner while the rest of the guest is 2.65x. The
+     * frame therefore places those layers itself through SurfaceControl, which
+     * changes neither the archive's resolution nor its view tree.
+     *
+     * Touches are mapped by hand instead of by the framework: a gesture that
+     * starts in the letterbox belongs to no guest window and never reaches the
+     * guest, while the rest keeps the pointer ids, pressure, action index and
+     * event time a native activity reads.
      */
     private class GuestFrame(
         context: Context,
@@ -802,20 +874,23 @@ class GuestLauncher(private val host: Activity) {
         private var factor = 1f
         private var shiftX = 0f
         private var shiftY = 0f
+        private val layers = SurfaceControl.Transaction()
+        private var observing: ViewTreeObserver? = null
 
-        /**
-         * Gives the guest the canvas of a new shape, after the window rotated.
-         *
-         * The decor was laid out at the old size, so it is measured again at
-         * the new one: the guest's own views then re-layout for the screen they
-         * now describe, and the picture fills the window instead of sitting in
-         * a letterbox.
-         */
+        private val preDraw = ViewTreeObserver.OnPreDrawListener {
+            // The SurfaceView rewrites its own layer when the position of its
+            // node changes, a report that comes from the render thread and may
+            // arrive after any of our writes. Repeating the placement before
+            // every frame keeps the last word on this side without a race.
+            alignLayers()
+            true
+        }
+
         fun resize(width: Int, height: Int) {
             virtualWidth = width
             virtualHeight = height
             val child = getChildAt(0) ?: return
-            child.layoutParams = FrameLayout.LayoutParams(width, height)
+            child.layoutParams = LayoutParams(width, height)
             requestLayout()
             fit()
         }
@@ -835,6 +910,7 @@ class GuestLauncher(private val host: Activity) {
             child.translationX = shiftX
             child.translationY = shiftY
             ArmbatLog.i(TAG, "guest surface ${virtualWidth}x$virtualHeight at ${factor}x, shift $shiftX,$shiftY")
+            alignLayers()
         }
 
         override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
@@ -842,62 +918,82 @@ class GuestLauncher(private val host: Activity) {
             fit()
         }
 
-        /**
-         * Puts the guest's surfaces where they actually appear on screen.
-         *
-         * The framework derives a SurfaceView's punch hole from its layout
-         * bounds, so a scaled view tree makes the window transparent only over
-         * the unscaled rectangle while SurfaceView does honour the ancestor
-         * scale for its own SurfaceControl. The window then masks the surface
-         * down to a guest-sized letterbox, and a guest that draws only through
-         * a SurfaceView (a Canvas renderer, no GL) shows no picture at all.
-         * The scaled rectangle is reported here; over-reporting transparency
-         * only costs the compositor work, never a wrong pixel.
-         */
-        override fun gatherTransparentRegion(region: Region?): Boolean {
-            val opaque = super.gatherTransparentRegion(region)
-            if (region != null && factor != 1f) {
-                unionSurfaces(region, this)
-            }
-            return opaque
+        override fun onAttachedToWindow() {
+            super.onAttachedToWindow()
+            val observer = viewTreeObserver
+            observing = observer
+            observer.addOnPreDrawListener(preDraw)
         }
 
-        private fun unionSurfaces(region: Region, group: ViewGroup) {
-            for (i in 0 until group.childCount) {
-                when (val child = group.getChildAt(i)) {
-                    is SurfaceView -> {
-                        if (child.visibility != View.VISIBLE) {
-                            continue
-                        }
-                        // Layout coordinates only: the post-layout transform is
-                        // the frame's, and it is applied here by hand.
-                        val offset = offsetInFrame(child)
-                        val left = shiftX + offset[0] * factor
-                        val top = shiftY + offset[1] * factor
-                        region.op(
-                            left.toInt(),
-                            top.toInt(),
-                            (left + child.width * factor).toInt(),
-                            (top + child.height * factor).toInt(),
-                            Region.Op.UNION,
-                        )
-                    }
-                    is ViewGroup -> unionSurfaces(region, child)
+        override fun onDetachedFromWindow() {
+            observing?.removeOnPreDrawListener(preDraw)
+            observing = null
+            super.onDetachedFromWindow()
+        }
+
+        /**
+         * Places every surface layer of the guest where the view itself is drawn.
+         *
+         * The layer of a SurfaceView is positioned in window pixels and scaled
+         * by buffer-to-view ratio only; the scale of this frame is invisible to
+         * it. The placement is taken from the view: its window location already
+         * includes the shift and the factor of every ancestor, so scaling the
+         * layer by that same factor over its own buffer reproduces exactly what
+         * the compositor does with the rest of the decor.
+         *
+         * SurfaceControl's own javadoc calls the layer effectively read-only and
+         * warns that the SurfaceView may rewrite this at any time, which is why
+         * the call repeats before every frame.
+         */
+        private fun alignLayers() {
+            val surfaces = ArrayList<SurfaceView>(1)
+            collectSurfaces(this, surfaces)
+            var placed = 0
+            for (surface in surfaces) {
+                val control = surface.surfaceControl ?: continue
+                val frame = surface.holder.surfaceFrame
+                if (!control.isValid || frame.width() <= 0 || frame.height() <= 0 ||
+                    surface.width <= 0 || surface.height <= 0
+                ) {
+                    continue
+                }
+                val location = IntArray(2)
+                surface.getLocationInWindow(location)
+                // The view's own scale is not applied to its layer by the
+                // platform, so only the ancestors count.
+                var ancestorX = 1f
+                var ancestorY = 1f
+                var parent = surface.parent
+                while (parent is View) {
+                    ancestorX *= parent.scaleX
+                    ancestorY *= parent.scaleY
+                    parent = parent.parent
+                }
+                val scaleX = ancestorX * surface.width / frame.width()
+                val scaleY = ancestorY * surface.height / frame.height()
+                layers.setPosition(control, location[0].toFloat(), location[1].toFloat())
+                layers.setScale(control, scaleX, scaleY)
+                placed++
+            }
+            if (placed == 0) {
+                return
+            }
+            try {
+                layers.apply()
+            } catch (error: RuntimeException) {
+                ArmbatLog.i(TAG, "guest layer apply failed: $error")
+            }
+        }
+
+        private fun collectSurfaces(view: View, into: MutableList<SurfaceView>) {
+            if (view is SurfaceView && view !== this) {
+                into.add(view)
+            }
+            if (view is ViewGroup) {
+                for (index in 0 until view.childCount) {
+                    collectSurfaces(view.getChildAt(index), into)
                 }
             }
-        }
-
-        private fun offsetInFrame(view: View): FloatArray {
-            var x = 0f
-            var y = 0f
-            var current: View = view
-            while (current !== this) {
-                val parent = current.parent as? View ?: break
-                x += current.left - parent.scrollX
-                y += current.top - parent.scrollY
-                current = parent
-            }
-            return floatArrayOf(x, y)
         }
 
         private var forwarding = false
@@ -1674,6 +1770,7 @@ class GuestLauncher(private val host: Activity) {
             screen.display.display,
             prepared.packageName,
             startGuest = { startGuestActivity(it, -1) },
+            windowManager = { guestWindowManager(screen.display.display) },
         )
         // The archive's own libraries are mapped here and not on the thread that
         // read the dex: mapping runs their initializers, and native code that
