@@ -15,16 +15,20 @@ import com.android.tools.smali.dexlib2.iface.instruction.ThreeRegisterInstructio
 import com.android.tools.smali.dexlib2.iface.instruction.TwoRegisterInstruction
 import com.android.tools.smali.dexlib2.iface.instruction.formats.Instruction12x
 import com.android.tools.smali.dexlib2.iface.instruction.formats.Instruction21c
+import com.android.tools.smali.dexlib2.iface.instruction.formats.Instruction22c
 import com.android.tools.smali.dexlib2.iface.instruction.formats.Instruction22x
 import com.android.tools.smali.dexlib2.iface.instruction.formats.Instruction32x
 import com.android.tools.smali.dexlib2.iface.instruction.formats.Instruction31c
 import com.android.tools.smali.dexlib2.iface.instruction.formats.Instruction35c
 import com.android.tools.smali.dexlib2.iface.instruction.formats.Instruction3rc
 import com.android.tools.smali.dexlib2.iface.instruction.ReferenceInstruction
+import com.android.tools.smali.dexlib2.iface.reference.FieldReference
 import com.android.tools.smali.dexlib2.iface.reference.MethodReference
+import com.android.tools.smali.dexlib2.iface.reference.Reference
 import com.android.tools.smali.dexlib2.iface.reference.StringReference
 import com.android.tools.smali.dexlib2.iface.reference.TypeReference
 import com.android.tools.smali.dexlib2.immutable.instruction.ImmutableInstruction21c
+import com.android.tools.smali.dexlib2.immutable.instruction.ImmutableInstruction22c
 import com.android.tools.smali.dexlib2.immutable.instruction.ImmutableInstruction31c
 import com.android.tools.smali.dexlib2.immutable.instruction.ImmutableInstruction35c
 import com.android.tools.smali.dexlib2.immutable.instruction.ImmutableInstruction3rc
@@ -33,6 +37,7 @@ import com.android.tools.smali.dexlib2.immutable.ImmutableMethodImplementation
 import com.android.tools.smali.dexlib2.immutable.instruction.ImmutableInstruction10x
 import com.android.tools.smali.dexlib2.iface.Method
 import com.android.tools.smali.dexlib2.rewriter.MethodRewriter
+import com.android.tools.smali.dexlib2.immutable.reference.ImmutableFieldReference
 import com.android.tools.smali.dexlib2.immutable.reference.ImmutableMethodReference
 import com.android.tools.smali.dexlib2.immutable.reference.ImmutableStringReference
 import com.android.tools.smali.dexlib2.immutable.reference.ImmutableTypeReference
@@ -180,6 +185,9 @@ object GuestDex {
     private const val BYTE_BUFFER_CLASS = "Ljava/nio/ByteBuffer;"
     private const val GL_SURFACE_VIEW_CLASS = "Landroid/opengl/GLSurfaceView;"
     private const val GUEST_PRESENT = "Ldev/armbat/GuestPresent;"
+
+    /** The owner of the operands that replace dangling references; see [stubReference]. */
+    private const val INVALID_REFERENCE_CLASS = "Ldev/armbat/InvalidReference;"
 
     /** The interfaces that declare the Java `eglSwapBuffers`. */
     private val EGL_SWAP_CLASSES = setOf(EGL10_CLASS, EGL11_CLASS)
@@ -375,6 +383,10 @@ object GuestDex {
             ArmbatLog.w("Armbat", "dex ${file.name} not readable: $error")
             return
         }
+        // A repackaged archive can carry operands that point past the end of a
+        // reference table. See [repairReference]. The rewriter can visit the same
+        // instruction more than once, so count the references, not the visits.
+        val brokenReferences = mutableSetOf<String>()
         val rewriter = DexRewriter(object : RewriterModule() {
             override fun getInstructionRewriter(rewriters: Rewriters): Rewriter<Instruction> {
                 // Track uninitialized DexClassLoader allocations by register.
@@ -446,6 +458,19 @@ object GuestDex {
                                 instruction.opcode.name.startsWith("RETURN")
                             ) {
                                 pendingDexLoaderObjects.clear()
+                            }
+                        }
+                        if (instruction is ReferenceInstruction) {
+                            val reference = instruction.reference
+                            try {
+                                reference.validateReference()
+                            } catch (error: Reference.InvalidReferenceException) {
+                                val stub = stubReference(reference)
+                                val repaired = stub?.let { repairReference(instruction, it) }
+                                if (repaired != null) {
+                                    brokenReferences += error.message ?: instruction.opcode.name
+                                    return repaired
+                                }
                             }
                         }
                         presentation(instruction)?.let { return it }
@@ -556,7 +581,78 @@ object GuestDex {
             file.delete()
             temporary.renameTo(file)
         }
-        ArmbatLog.i("Armbat", "dex paths: ${file.name} rewritten")
+        val broken = if (brokenReferences.isEmpty()) "" else
+            ", ${brokenReferences.size} broken references stubbed"
+        ArmbatLog.i("Armbat", "dex paths: ${file.name} rewritten$broken")
+    }
+
+    /**
+     * A dex is not always what its header claims: a repackaged archive can hold
+     * an instruction whose field, method or type index points past the end of
+     * its section. ART never resolves such an index, because the method that
+     * carries it fails verification once it is called, so the archive still
+     * runs. dexlib2 materializes every reference to rebuild the tables and
+     * aborts the whole launch on the same file.
+     *
+     * Point the operand at [INVALID_REFERENCE_CLASS], which no class defines.
+     * The rewritten dex stays structurally valid, and the method keeps failing
+     * the way it did before the rewrite instead of silently succeeding against
+     * a real entry.
+     */
+    private fun stubReference(reference: Reference): Reference? = when (reference) {
+        is FieldReference -> ImmutableFieldReference(
+            INVALID_REFERENCE_CLASS,
+            "field",
+            "Ljava/lang/Object;",
+        )
+        is MethodReference -> ImmutableMethodReference(
+            INVALID_REFERENCE_CLASS,
+            "method",
+            emptyList(),
+            "V",
+        )
+        is TypeReference -> ImmutableTypeReference(INVALID_REFERENCE_CLASS)
+        is StringReference -> ImmutableStringReference("")
+        else -> null
+    }
+
+    private fun repairReference(
+        instruction: ReferenceInstruction,
+        reference: Reference,
+    ): Instruction? = when (instruction) {
+        is Instruction21c -> ImmutableInstruction21c(
+            instruction.opcode,
+            instruction.registerA,
+            reference,
+        )
+        is Instruction22c -> ImmutableInstruction22c(
+            instruction.opcode,
+            instruction.registerA,
+            instruction.registerB,
+            reference,
+        )
+        is Instruction31c -> ImmutableInstruction31c(
+            instruction.opcode,
+            instruction.registerA,
+            reference,
+        )
+        is Instruction35c -> ImmutableInstruction35c(
+            instruction.opcode,
+            instruction.registerCount,
+            instruction.registerC,
+            instruction.registerD,
+            instruction.registerE,
+            instruction.registerF,
+            instruction.registerG,
+            reference,
+        )
+        is Instruction3rc -> ImmutableInstruction3rc(
+            instruction.opcode,
+            instruction.startRegister,
+            instruction.registerCount,
+            reference,
+        )
+        else -> null
     }
 
     private fun dexEntries(apk: File): List<DexEntry> = ZipFile(apk).use { zip ->
