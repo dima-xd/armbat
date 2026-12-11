@@ -7,6 +7,7 @@ import android.content.res.Resources
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Canvas
+import android.os.LocaleList
 import android.util.DisplayMetrics
 import java.io.File
 import java.io.FileOutputStream
@@ -31,7 +32,14 @@ object ApkResources {
     // resolves to nothing and the first View constructor throws.
     private const val FRAMEWORK_RESOURCES = "/system/framework/framework-res.apk"
 
-    fun of(context: Context, path: String, screen: Screen? = null): Resources? = runCatching {
+    fun of(
+        context: Context,
+        path: String,
+        screen: Screen? = null,
+        localized: Boolean = true,
+    ): Resources? = runCatching {
+        // `localized = false` clears the language before the table is built.
+        // Only an icon asks for that; see [icon].
         val constructor = AssetManager::class.java.getDeclaredConstructor()
         constructor.isAccessible = true
         val assets = constructor.newInstance() as AssetManager
@@ -55,6 +63,9 @@ object ApkResources {
         // target.
         val metrics = DisplayMetrics()
         val configuration = Configuration(context.resources.configuration)
+        if (!localized) {
+            configuration.setLocales(LocaleList.getEmptyLocaleList())
+        }
         if (screen == null) {
             metrics.setTo(context.resources.displayMetrics)
         } else {
@@ -148,7 +159,8 @@ object ApkResources {
     private fun rendered(context: Context, apkPath: String, iconRes: Int): Bitmap? {
         if (iconRes == 0) return null
         return runCatching {
-            val drawable = of(context, apkPath)?.getDrawable(iconRes, null) ?: return null
+            val drawable = of(context, apkPath, localized = false)?.getDrawable(iconRes, null)
+                ?: return null
             val bitmap = Bitmap.createBitmap(ICON_PIXELS, ICON_PIXELS, Bitmap.Config.ARGB_8888)
             drawable.setBounds(0, 0, ICON_PIXELS, ICON_PIXELS)
             drawable.draw(Canvas(bitmap))
