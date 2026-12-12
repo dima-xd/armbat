@@ -3440,15 +3440,14 @@ void RegisterGlesFunctions(HleRegistry& registry) {
         call.Return(static_cast<std::uint32_t>(function(call.Arg(0), name.c_str())));
     });
     // GLES 3.0 uniform block reflection. Engines size per-block buffers from
-    // these answers (Unity 5.x does for every ES3 program it loads), and the
-    // unimplemented fallback leaves out-parameters as stack garbage, so each
-    // output is zeroed before the driver is asked.
+    // these answers (Unity 5.x does for every ES3 program it loads). Program
+    // validation, errors and out-parameter semantics are left to the driver;
+    // only the guest ranges it will touch are checked here.
     registry.Add("glGetUniformBlockIndex", [](HleCall& call) {
         static const auto function =
             Gl<unsigned int (*)(unsigned int, const char*)>("glGetUniformBlockIndex");
         std::string name;
-        if (function == nullptr || !call.ReadCString(call.Arg(1), name, 1024) ||
-            MissingObject(call, call.Arg(0), "glGetUniformBlockIndex")) {
+        if (function == nullptr || !call.ReadCString(call.Arg(1), name, 1024)) {
             call.Return(0xffffffffu);  // GL_INVALID_INDEX
             return;
         }
@@ -3461,12 +3460,14 @@ void RegisterGlesFunctions(HleRegistry& registry) {
         const unsigned int index = call.Arg(1);
         const unsigned int pname = call.Arg(2);
         // GL_UNIFORM_BLOCK_ACTIVE_UNIFORM_INDICES writes one entry per active
-        // uniform of the block; every other name writes a single value.
+        // uniform of the block; every other name writes a single value. The
+        // count has no fixed GL limit: the guest range check below bounds it
+        // by what is actually mapped.
         std::size_t count = 1;
-        if (pname == 0x8a43 && function != nullptr && program != 0) {
+        if (pname == 0x8a43 && function != nullptr) {
             int active = 0;
             function(program, index, 0x8a42 /* GL_UNIFORM_BLOCK_ACTIVE_UNIFORMS */, &active);
-            if (active < 0 || active > 4096) return;
+            if (active < 0) return;
             count = active > 0 ? static_cast<std::size_t>(active) : 1;
         }
         const std::size_t bytes = count * sizeof(int);
@@ -3475,8 +3476,7 @@ void RegisterGlesFunctions(HleRegistry& registry) {
             RejectBuffer("glGetActiveUniformBlockiv", call.Arg(3), bytes);
             return;
         }
-        std::memset(params.bytes, 0, bytes);
-        if (function == nullptr || MissingObject(call, program, "glGetActiveUniformBlockiv")) {
+        if (function == nullptr) {
             return;
         }
         function(program, index, pname, static_cast<int*>(params.bytes));
@@ -3495,9 +3495,7 @@ void RegisterGlesFunctions(HleRegistry& registry) {
             !CheckBuffer("glGetActiveUniformBlockName", call.Arg(4), name, static_cast<std::size_t>(size))) {
             return;
         }
-        if (length != nullptr) *length = 0;
-        if (name.bytes != nullptr && size > 0) static_cast<char*>(name.bytes)[0] = '\0';
-        if (function == nullptr || MissingObject(call, call.Arg(0), "glGetActiveUniformBlockName")) {
+        if (function == nullptr) {
             return;
         }
         function(call.Arg(0), call.Arg(1), size, length, static_cast<char*>(name.bytes));
@@ -3506,7 +3504,7 @@ void RegisterGlesFunctions(HleRegistry& registry) {
         static const auto function =
             Gl<void (*)(unsigned int, int, const unsigned int*, unsigned int, int*)>("glGetActiveUniformsiv");
         const int count = static_cast<int>(call.Arg(1));
-        if (count < 0) {
+        if (count < 0 || count > 65536) {
             return;
         }
         const std::size_t bytes = static_cast<std::size_t>(count) * sizeof(int);
@@ -3516,9 +3514,7 @@ void RegisterGlesFunctions(HleRegistry& registry) {
             !CheckBuffer("glGetActiveUniformsiv", call.Arg(4), params, bytes)) {
             return;
         }
-        if (params.bytes != nullptr) std::memset(params.bytes, 0, bytes);
-        if (function == nullptr || (count > 0 && (indices.bytes == nullptr || params.bytes == nullptr)) ||
-            MissingObject(call, call.Arg(0), "glGetActiveUniformsiv")) {
+        if (function == nullptr || (count > 0 && (indices.bytes == nullptr || params.bytes == nullptr))) {
             return;
         }
         function(call.Arg(0), count, static_cast<const unsigned int*>(indices.bytes), call.Arg(3),
