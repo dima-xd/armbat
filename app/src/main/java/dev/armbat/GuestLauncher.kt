@@ -48,7 +48,10 @@ import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.net.URL
+import java.lang.reflect.InvocationHandler
+import java.lang.reflect.InvocationTargetException
 import java.lang.reflect.Method
+import java.lang.reflect.Proxy
 import java.util.concurrent.ConcurrentHashMap
 import java.util.zip.ZipFile
 import kotlin.math.min
@@ -207,12 +210,33 @@ class GuestLauncher(private val host: Activity) {
         private val guestDisplay: Display,
         private val guestPackage: String,
         private val startGuest: (Intent) -> Boolean,
-        private val windowManager: () -> Any? = { null },
     ) : ContextWrapper(base) {
         private var guestTheme: Resources.Theme? = null
 
-        /** The guest's own WindowManager, built once: see getSystemService. */
-        private val systemWindowManager: Any? by lazy { windowManager() }
+        /**
+         * The manager a guest obtains from this context, built on first use.
+         *
+         * The activity's own manager is installed in createHosted; this one
+         * serves everything that asks the context instead -- a ContextThemeWrapper
+         * of it, a service, the application. Both are proxies over the host
+         * activity's manager, so both can answer the framework's hidden
+         * createLocalWindowManager (see GuestWindowHandler).
+         */
+        private val guestWindowManager: WindowManager? by lazy {
+            val base = baseContext.getSystemService(android.content.Context.WINDOW_SERVICE)
+                as? WindowManager ?: return@lazy null
+            runCatching {
+                Proxy.newProxyInstance(
+                    WindowManager::class.java.classLoader,
+                    arrayOf(WindowManager::class.java),
+                    GuestWindowHandler(base, guestDisplay) {
+                        (baseContext as? Activity)?.window?.decorView?.windowToken
+                    },
+                ) as WindowManager
+            }.onFailure {
+                ArmbatLog.i(TAG, "guest window manager failed: $it")
+            }.getOrNull()
+        }
 
         /**
          * The Application of this guest process, once it exists.
@@ -504,12 +528,13 @@ class GuestLauncher(private val host: Activity) {
 
         override fun getSystemService(name: String): Any? = when (name) {
             LAYOUT_INFLATER_SERVICE -> guestInflater
-            // The platform hands Activity.attach() its WindowManager through
-            // this call, so answering the host's manager here gave every guest
-            // activity a display of 2772x1272: Monster Hunter sized its
-            // GLSurfaceView from it and drew a phone-sized frame for an 800x480
-            // window, which the compositor then showed as black.
-            android.content.Context.WINDOW_SERVICE -> systemWindowManager ?: super.getSystemService(name)
+            // A Dialog takes its manager here, so this answers a manager that
+            // forwards every method -- including the hidden
+            // createLocalWindowManager that Android 17 asks for -- to the host
+            // activity's own, and reports the guest's display to the guest. See
+            // GuestWindowHandler for why it used to be a delegating class and
+            // why that stopped working.
+            android.content.Context.WINDOW_SERVICE -> guestWindowManager ?: super.getSystemService(name)
             android.content.Context.TELEPHONY_SERVICE -> guestTelephony ?: super.getSystemService(name)
             else -> super.getSystemService(name)
         }
@@ -519,38 +544,53 @@ class GuestLauncher(private val host: Activity) {
         override fun getClassLoader(): ClassLoader = guestLoader
 
         /**
-         * Old games locate their raw data inside the package by seeking in the
-         * package file: they take the asset's offset from the real asset manager
-         * and read it from getPackageResourcePath(). Answering with the container
-         * would point those reads into the container's own APK  Doodle Jump
-         * reads its sound bank that way and turns into white noise without this.
-         */
-        /**
-         * The framework always answers with an existing private directory and
-         * creates it on demand; a portable runtime such as HockeyApp's setup
-         * code stores the path at startup and dies later if it is null.
+         * The directory is answered only once it is really there.
          *
-         * The directory is the guest's own folder on the shared storage rather
-         * than the container's private one: the guest's Java code runs in this
-         * process and touches the host filesystem directly, so a path the
-         * native side maps would never be reached from here. Both sides answer
-         * the same tree instead -- armbat/android/data/<package>.
+         * The onCreate-returned promise is not enough: the tree sits on the
+         * shared storage, where mkdirs answers a bare false -- the all-files
+         * grant missing, the volume unmounted, the media provider refusing --
+         * and a guest that gets such a path dies in its own code. Modern
+         * Combat 4's installer asks getFilesDir at start-up, calls
+         * File.list() on it and reads the length of the answer: a directory
+         * that does not exist makes list() null, the length throws, and the
+         * activity goes down before its first frame.
+         *
+         * The container's own private directory cannot fail that way, so it
+         * answers when the shared tree cannot be created. The guest keeps
+         * running and its data lives where the framework would have put it,
+         * just outside the folder the user can browse.
          */
-        override fun getFilesDir(): File {
-            val dir = File(GuestStorage.dataDir(guestPackage), "files")
-            if (!dir.exists()) {
-                GuestStorage.ensure(guestPackage)
+        private fun guestDirectory(shared: File, fallback: File): File {
+            if (shared.isDirectory) {
+                return shared
             }
-            return dir
+            GuestStorage.ensure(guestPackage)
+            if (!shared.isDirectory) {
+                shared.mkdirs()
+            }
+            if (shared.isDirectory) {
+                return shared
+            }
+            fallback.mkdirs()
+            return fallback
         }
 
-        override fun getCacheDir(): File {
-            val dir = File(GuestStorage.dataDir(guestPackage), "cache")
-            if (!dir.exists()) {
-                GuestStorage.ensure(guestPackage)
-            }
-            return dir
-        }
+        /**
+         * The guest's own folder on the shared storage rather than the
+         * container's private one: the guest's Java code runs in this process
+         * and touches the host filesystem directly, so a path the native side
+         * maps would never be reached from here. Both sides answer the same
+         * tree instead -- armbat/android/data/<package>.
+         */
+        override fun getFilesDir(): File = guestDirectory(
+            File(GuestStorage.dataDir(guestPackage), "files"),
+            baseContext.filesDir,
+        )
+
+        override fun getCacheDir(): File = guestDirectory(
+            File(GuestStorage.dataDir(guestPackage), "cache"),
+            baseContext.cacheDir,
+        )
 
         /**
          * The external files directory is the `files` folder of the guest's own
@@ -562,26 +602,22 @@ class GuestLauncher(private val host: Activity) {
          * private files with it, which is the price of one tree.
          */
         override fun getExternalFilesDir(type: String?): File {
-            val root = GuestStorage.externalFilesDir(guestPackage)
-            val dir = if (type == null) root else File(root, type)
-            if (!dir.exists()) {
-                GuestStorage.ensure(guestPackage)
-                dir.mkdirs()
+            val root = guestDirectory(
+                GuestStorage.externalFilesDir(guestPackage),
+                baseContext.filesDir,
+            )
+            if (type == null) {
+                return root
             }
-            return dir
+            val dir = File(root, type)
+            return if (dir.isDirectory || dir.mkdirs()) dir else root
         }
 
         override fun getExternalFilesDirs(type: String?): Array<File?> =
             arrayOf(getExternalFilesDir(type))
 
-        override fun getExternalCacheDir(): File {
-            val dir = GuestStorage.externalCacheDir(guestPackage)
-            if (!dir.exists()) {
-                GuestStorage.ensure(guestPackage)
-                dir.mkdirs()
-            }
-            return dir
-        }
+        override fun getExternalCacheDir(): File =
+            guestDirectory(GuestStorage.externalCacheDir(guestPackage), baseContext.cacheDir)
 
         override fun getExternalCacheDirs(): Array<File?> = arrayOf(getExternalCacheDir())
 
@@ -591,17 +627,21 @@ class GuestLauncher(private val host: Activity) {
          * /sdcard/Android/obb/<package> itself (the kernel maps that path) find
          * the files the user put there.
          */
-        override fun getObbDir(): File = GuestStorage.obbDir(guestPackage).also {
-            if (!it.exists()) {
-                GuestStorage.ensure(guestPackage)
-            }
-        }
+        override fun getObbDir(): File =
+            guestDirectory(GuestStorage.obbDir(guestPackage), File(baseContext.filesDir, "obb"))
 
         // The list has to agree with getObbDir: a Unity player takes the
         // expansion directory from it, and the container's own list sent it to
         // the container's folder.
         override fun getObbDirs(): Array<File?> = arrayOf(getObbDir())
 
+        /**
+         * Old games locate their raw data inside the package by seeking in the
+         * package file: they take the asset's offset from the real asset manager
+         * and read it from getPackageResourcePath(). Answering with the container
+         * would point those reads into the container's own APK -- Doodle Jump
+         * reads its sound bank that way and turns into white noise without this.
+         */
         override fun getPackageResourcePath(): String = guestApkPath
 
         override fun getPackageCodePath(): String = guestApkPath
@@ -670,20 +710,19 @@ class GuestLauncher(private val host: Activity) {
             super.getSharedPreferences(name, legacyMode(mode))
 
         /**
-         * A service of another package does not exist on the device the guest
-         * is presented with.
+         * A service of another package that this phone does not have.
          *
-         * That device has one package -- the archive -- and nothing else is
-         * installed there. A service of the archive itself is hosted in this
-         * process (see GuestServices); every other target is answered the way
-         * such a device answered for an uninstalled package, because forwarding
-         * it to the phone would start an application the guest is not allowed
-         * to see. An intent that names no package at all is rejected by the
-         * platform since API 21 with IllegalArgumentException ("Service Intent
-         * must be explicit"); EA's push helper starts
-         * com.google.android.c2dm.intent.REGISTER with an action alone, and
-         * that exception on the guest's main thread ends the process before the
-         * game appears.
+         * The device the guest is presented with has one package -- the archive
+         * -- and nothing else installed there. A service of the archive itself
+         * is hosted in this process (see GuestServices); a target this phone
+         * does not carry is answered the way such a device answered for an
+         * uninstalled package, because forwarding it would start an application
+         * the guest is not allowed to see. An intent that names no package at
+         * all is rejected by the platform since API 21 with
+         * IllegalArgumentException ("Service Intent must be explicit"); EA's push
+         * helper starts com.google.android.c2dm.intent.REGISTER with an action
+         * alone, and that exception on the guest's main thread ends the process
+         * before the game appears.
          *
          * The answer is the one such a device gave when nothing installed
          * matched the intent: nothing starts, and the caller receives the
@@ -701,9 +740,40 @@ class GuestLauncher(private val host: Activity) {
             ArmbatLog.i(TAG, "$call refused: $target is not part of this device")
         }
 
+        /**
+         * Whether the service's package exists on this phone.
+         *
+         * The device the guest is presented with was the archive alone, and a
+         * service of any other package was refused. Some archives then ask for
+         * something this phone really has: Modern Combat 4's installer binds
+         * `com.android.vending.licensing.ILicensingService`, and every device
+         * those archives ever ran on answered that bind. Hiding a service that
+         * is installed here protects nothing -- it only sends the guest down
+         * its "no Play" branch, where the game refuses to start. What this
+         * phone does not have is still refused, and so is an intent that names
+         * no package at all: the platform rejects those by itself.
+         */
+        private fun presentOnHost(service: Intent): Boolean {
+            val packageName = service.component?.packageName
+                ?: service.`package`
+                ?: return false
+            return runCatching {
+                // Not getPackageInfo: a signature-killer repack replaces the
+                // platform's package manager at attachBaseContext and answers
+                // that one call itself (see GuestPackageManager), so a probe
+                // through it asks the guest instead of the device. Whether a
+                // package exists is a different question with the same answer.
+                baseContext.packageManager.getApplicationInfo(packageName, 0)
+                true
+            }.getOrDefault(false)
+        }
+
         override fun bindService(service: Intent, conn: ServiceConnection, flags: Int): Boolean {
             if (guestServices.handles(service)) {
                 return guestServices.bind(service, conn, flags)
+            }
+            if (presentOnHost(service)) {
+                return runCatching { super.bindService(service, conn, flags) }.getOrDefault(false)
             }
             refuseService("bindService", service)
             return false
@@ -720,6 +790,9 @@ class GuestLauncher(private val host: Activity) {
             if (guestServices.handles(service)) {
                 return guestServices.start(service)
             }
+            if (presentOnHost(service)) {
+                return runCatching { super.startService(service) }.getOrNull()
+            }
             refuseService("startService", service)
             return null
         }
@@ -729,6 +802,9 @@ class GuestLauncher(private val host: Activity) {
             if (guestServices.handles(service)) {
                 return guestServices.start(service)
             }
+            if (presentOnHost(service)) {
+                return runCatching { super.startForegroundService(service) }.getOrNull()
+            }
             refuseService("startForegroundService", service)
             return null
         }
@@ -736,6 +812,9 @@ class GuestLauncher(private val host: Activity) {
         override fun stopService(service: Intent): Boolean {
             if (guestServices.handles(service)) {
                 return guestServices.stop(service)
+            }
+            if (presentOnHost(service)) {
+                return runCatching { super.stopService(service) }.getOrDefault(false)
             }
             refuseService("stopService", service)
             return false
@@ -812,34 +891,85 @@ class GuestLauncher(private val host: Activity) {
      * button it landed on. Adds, however, have to reach the container's
      * display: the virtual display's surface has no consumer, and a window
      * added on it is never visible. The platform derives both from the
-     * manager's context, so the split is only possible in a subclass -- the
-     * context is the host Activity, while getDefaultDisplay() is overridden
-     * with the guest's display.
-     *
-     * The default token is the host's activity token. A Dialog captures this
-     * manager from Context.getSystemService(WINDOW_SERVICE) in its constructor
-     * and calls addView on it from show(); without a parent window and without
-     * a default token the platform would add the dialog with a null token and
-     * WindowManager throws BadTokenException.
+     * manager's context, so the split is only possible in a substituted
+     * manager -- the context is the host Activity, while getDefaultDisplay()
+     * answers the guest's display.
      *
      * WindowManagerImpl itself is @hide and, on Android 16, final: subclassing
      * it made this class fail to link with a VerifyError, which was caught,
      * logged once and replaced by the host's manager. Every guest activity then
      * read the phone panel (2772x1272) as its display, and a game that sized a
      * render surface from it drew 2773x956 for an 800x480 window, which the
-     * compositor showed as black. Delegating to the host activity's manager
-     * keeps the activity token, so dialogs still show, and only replaces the
-     * display the guest reads.
+     * compositor showed as black.
+     *
+     * The substitute is a proxy, not a Kotlin `by` delegate. From Android 17 a
+     * Dialog no longer casts the manager to WindowManagerImpl: it asks it for a
+     * local window manager (Window.setWindowManager ->
+     * WindowManager.createLocalWindowManager), a method hidden from the SDK. A
+     * delegate cannot forward what it cannot name, so the call fell into the
+     * interface's own body, which throws UnsupportedOperationException, and
+     * Modern Combat 4's licence dialog died there -- the guest's catch hid it
+     * and the installer never started the game.
+     *
+     * The proxy answers that request with itself. A local window manager exists
+     * to attach a sub-window under its parent's token, and this one already
+     * adds every window under the activity's token (see addView below), so the
+     * dialog gets the same thing without the hidden method ever being called.
      */
-    private class GuestWindowManager(
-        base: WindowManager,
+    private class GuestWindowHandler(
+        private val base: WindowManager,
         private val guestDisplay: Display,
-    ) : WindowManager by base {
-        override fun getDefaultDisplay(): Display = guestDisplay
+        private val token: () -> IBinder?,
+    ) : InvocationHandler {
+        override fun invoke(proxy: Any, method: Method, args: Array<out Any?>?): Any? {
+            val arguments: Array<Any?> = args?.map { it }?.toTypedArray() ?: emptyArray()
+            if (method.name == "getDefaultDisplay" && method.parameterTypes.isEmpty()) {
+                return guestDisplay
+            }
+            if (method.name == "createLocalWindowManager") {
+                return proxy
+            }
+            if (method.declaringClass == Any::class.java) {
+                return when (method.name) {
+                    "hashCode" -> System.identityHashCode(proxy)
+                    "equals" -> proxy === arguments[0]
+                    else -> "guest window manager"
+                }
+            }
+            if (method.name == "addView" && arguments.size == 2) {
+                // Every window the guest adds itself passes here: a dialog, a
+                // popup, a toast's view. The platform's own local manager would
+                // fill in the parent window's token before adding; without that
+                // step a dialog's window is added with a null token and the
+                // platform throws BadTokenException, which the guest's own
+                // catch hides.
+                val params = arguments[1] as? WindowManager.LayoutParams
+                if (params != null && params.token == null) {
+                    params.token = token()
+                }
+            }
+            val target = runCatching {
+                base.javaClass.getMethod(method.name, *method.parameterTypes)
+            }.getOrNull() ?: runCatching {
+                WindowManager::class.java.getMethod(method.name, *method.parameterTypes)
+            }.getOrNull()
+            if (target == null) {
+                return null
+            }
+            try {
+                return target.invoke(base, *arguments)
+            } catch (error: InvocationTargetException) {
+                throw error.targetException
+            }
+        }
     }
 
     private fun guestWindowManager(screen: Display): WindowManager? = runCatching {
-        GuestWindowManager(host.windowManager, screen)
+        Proxy.newProxyInstance(
+            WindowManager::class.java.classLoader,
+            arrayOf(WindowManager::class.java),
+            GuestWindowHandler(host.windowManager, screen) { hostToken },
+        ) as WindowManager
     }.onFailure {
         // Blowing up here used to be invisible and only cost the guest its
         // display size, which showed up much later as a black screen.
@@ -1770,7 +1900,6 @@ class GuestLauncher(private val host: Activity) {
             screen.display.display,
             prepared.packageName,
             startGuest = { startGuestActivity(it, -1) },
-            windowManager = { guestWindowManager(screen.display.display) },
         )
         // The archive's own libraries are mapped here and not on the thread that
         // read the dex: mapping runs their initializers, and native code that
