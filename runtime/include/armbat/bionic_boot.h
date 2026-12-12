@@ -54,6 +54,16 @@ public:
     std::uint32_t WriteString(const std::string& text);
 
     std::string LastError() const;
+
+    // The same calls on `machine`, the calling thread's own guest context, for
+    // a load made after launch from any thread. The forms above run on the main
+    // machine and its scratch page, which are the main thread's alone; these
+    // keep the name in memory malloc'd on `machine`, so callers on different
+    // threads share only the linker, whose own lock orders them.
+    std::uint32_t Dlopen(A32Machine& machine, const std::string& guest_path, int flags);
+    std::uint32_t Dlsym(A32Machine& machine, std::uint32_t handle, const std::string& name);
+    std::string LastError(A32Machine& machine) const;
+
     std::string Describe() const;
 
     std::uint32_t LinkerBase() const { return linker_base_; }
@@ -79,6 +89,11 @@ private:
                     std::uint32_t phnum, std::uint32_t entry, std::uint32_t* sp,
                     std::string* error);
     bool ReadApi(std::uint32_t address, std::string* error);
+    // `text` in a block malloc'd on `machine`, which the caller frees there; 0
+    // when it cannot be had.
+    std::uint32_t HeapString(A32Machine& machine, const std::string& text);
+    // The NUL-terminated message dlerror answered with, or "" for none.
+    std::string MessageAt(std::uint32_t message) const;
 
     A32Machine& machine_;
     GuestArena& arena_;
