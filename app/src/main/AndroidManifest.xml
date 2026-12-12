@@ -72,6 +72,10 @@
         only sends the downloaded APK to that installer.
     -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <uses-permission
+        android:name="android.permission.QUERY_ALL_PACKAGES"
+        tools:ignore="QueryAllPackagesPermission" />
+    <uses-permission android:name="com.android.vending.CHECK_LICENSE" />
 
     <application
         android:name=".ArmbatApp"
