@@ -1347,53 +1347,72 @@ std::uint32_t StringCellAddress(HleRegistry& registry, StringCell& cell,
     return cell.address;
 }
 
-// The capability table. `core_version` is the context version whose core API
-// already contains the extension's functionality: a driver on that version does
-// not have to repeat the old name, and a driver that stopped repeating it is not
-// missing the feature. Demanding the driver name for everything is what made
-// packed_depth_stencil disappear on an ES 3 context -- and without it an engine
-// builds a depth-only renderbuffer, attaches it at the stencil point and keeps
-// drawing into an incomplete framebuffer: every draw fails with
-// GL_INVALID_FRAMEBUFFER_OPERATION and the window presents pure black while all
-// counters look healthy. The tokens are the same numbers in both worlds
-// (GL_DEPTH24_STENCIL8_OES == GL_DEPTH24_STENCIL8), so reporting the name is
-// enough; nothing else has to change.
+// The capability answer. Whatever the driver lists is what the guest is told:
+// on a real device the extension string is the driver's own, and a container
+// that edits it downward claims the GPU cannot do things it can. Both Modern
+// Combat 4 failures came from that editing -- a missing NPOT name made the
+// engine demand square textures, a missing texture-type name made it refuse a
+// texture it had just asked for -- and every such name is a bug waiting for the
+// next archive. So the driver's list passes through untouched, and only names
+// the container cannot honour (or whose API is not the one the guest is talking
+// to) are withheld.
 //
-// 0 in `core_version` means "only when the driver lists it". The list must not
-// be empty: engines probe it to pick internal formats for off-screen targets.
-//
-// `max_version` bounds a name to the API that actually serves it. GL_OES_frame-
-// buffer_object is the case that forced the field: its entry points are the
-// OES-suffixed ones, and the handlers below reach them through libGLESv1_CM
-// only. Announcing it on an ES 2 or 3 context tells the guest that
-// glBindFramebufferOES works there, and the guest then picks that call instead
-// of the core one. The functionality is core from ES 2 on, so nothing is lost.
+// On top of it stand the names an archive of this era asks for after the
+// functionality became core: `core_version` is the context version whose core
+// API already contains what the extension promised, and the tokens are the same
+// numbers in both worlds (GL_DEPTH24_STENCIL8_OES == GL_DEPTH24_STENCIL8), so
+// reporting the name is enough. Without it on an ES 3 context an engine builds
+// a depth-only renderbuffer and attaches it at the stencil point: every draw
+// fails with GL_INVALID_FRAMEBUFFER_OPERATION and the window presents pure
+// black while all counters look healthy.
 struct SafeExtension {
     const char* name;
     int core_version;
-    int max_version;  // 0 = no upper bound
 };
 
-constexpr SafeExtension kSafeExtensions[] = {
-    {"GL_OES_framebuffer_object", 0, 1},
-    {"GL_OES_packed_depth_stencil", 3, 0},
-    {"GL_OES_depth24", 3, 0},
-    {"GL_OES_rgb8_rgba8", 3, 0},
-    {"GL_OES_fbo_render_mipmap", 3, 0},
-    {"GL_OES_standard_derivatives", 3, 0},
-    {"GL_OES_stencil8", 3, 0},
-    {"GL_OES_stencil4", 0, 0},
-    {"GL_EXT_texture_format_BGRA8888", 0, 0},
-    // Compressed formats are advertised only when the driver lists them, with
-    // one exception: ETC1 is decoded by the container itself (DecodeEtc1), so
-    // the claim holds on any GPU. Hiding the compressed names made an engine
-    // that picks its page by capability skip every compressed page without a GL
-    // call and without an error.
-    {"GL_OES_compressed_ETC1_RGB8_texture", 0, 0},
-    {"GL_IMG_texture_compression_pvrtc", 0, 0},
-    {"GL_AMD_compressed_ATC_texture", 0, 0},
-    {"GL_EXT_texture_compression_dxt1", 0, 0},
-    {"GL_EXT_texture_compression_s3tc", 0, 0},
+// Functionality that is core from `core_version` on, spelled the way archives
+// of this era ask for it. Reported on that version whether or not the driver
+// repeats the old name; below it the driver's own list decides.
+constexpr SafeExtension kCoreExtensions[] = {
+    {"GL_OES_packed_depth_stencil", 3},
+    {"GL_OES_depth24", 3},
+    {"GL_OES_rgb8_rgba8", 3},
+    {"GL_OES_fbo_render_mipmap", 3},
+    {"GL_OES_standard_derivatives", 3},
+    {"GL_OES_stencil8", 3},
+    {"GL_OES_texture_npot", 3},
+    {"GL_IMG_texture_npot", 3},
+    {"GL_OES_texture_3D", 3},
+    {"GL_OES_depth_texture", 3},
+    {"GL_OES_texture_float", 3},
+    {"GL_OES_texture_half_float", 3},
+    {"GL_OES_element_index_uint", 3},
+    {"GL_OES_vertex_half_float", 3},
+};
+
+// A name the guest must not hear, and the highest context version it is hidden
+// on (`max_version` 0 = everywhere it would otherwise appear).
+struct WithheldExtension {
+    const char* name;
+    int max_version;
+};
+
+constexpr WithheldExtension kWithheldExtensions[] = {
+    // An EGLImage is an opaque handle from the guest's EGL; the container
+    // translates buffers and textures, not images, so these entry points are
+    // not there to call.
+    {"GL_OES_EGL_image", 0},
+    {"GL_OES_EGL_image_external", 0},
+    {"GL_OES_EGL_image_external_essl3", 0},
+    {"GL_OES_EGL_sync", 0},
+    // Promises a context that survives a reset and a reset that reports itself;
+    // the container models neither.
+    {"GL_EXT_robustness", 0},
+    {"GL_KHR_robustness", 0},
+    // The OES entry points are reachable only through libGLESv1_CM, so a guest
+    // on ES 2 or 3 that believes the name calls a function that is not there.
+    // The functionality is core from ES 2 on, so nothing is lost.
+    {"GL_OES_framebuffer_object", 1},
 };
 
 // ETC1 (GL_ETC1_RGB8_OES). The container decodes it instead of forwarding it,
@@ -1655,20 +1674,36 @@ std::vector<std::string> AdvertisedExtensions() {
     }
     const std::vector<std::string> driver = DriverExtensions();
     std::vector<std::string> out;
-    const auto listed = [&driver](const char* name) {
-        for (const std::string& have : driver) {
+    const auto listed = [](const std::vector<std::string>& list, const char* name) {
+        for (const std::string& have : list) {
             if (have == name) {
                 return true;
             }
         }
         return false;
     };
-    for (const SafeExtension& entry : kSafeExtensions) {
-        if (entry.max_version != 0 && version > entry.max_version) {
+    const auto withheld = [version](const char* name) {
+        for (const WithheldExtension& entry : kWithheldExtensions) {
+            if (std::strcmp(entry.name, name) != 0) {
+                continue;
+            }
+            return entry.max_version == 0 || version <= entry.max_version;
+        }
+        return false;
+    };
+    // The driver's own list, minus what the container cannot honour. A device
+    // that has it says so; a device that lacks it says nothing.
+    for (const std::string& name : driver) {
+        if (!withheld(name.c_str())) {
+            out.emplace_back(name);
+        }
+    }
+    // Plus what the context version itself guarantees, spelled the old way.
+    for (const SafeExtension& entry : kCoreExtensions) {
+        if (version < entry.core_version) {
             continue;
         }
-        const bool core = entry.core_version != 0 && version >= entry.core_version;
-        if (!core && !listed(entry.name)) {
+        if (withheld(entry.name) || listed(out, entry.name)) {
             continue;
         }
         out.emplace_back(entry.name);
