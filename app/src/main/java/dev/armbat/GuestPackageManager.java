@@ -335,69 +335,40 @@ final class GuestPackageManager extends PackageManager {
             throw new NameNotFoundException(packageName + " is not installed");
         }
         if (isArchivePackage(packageName)) {
-            PackageInfo info = base.getPackageInfo(hostPackage, flags);
-            info.packageName = packageName;
-            info.applicationInfo = archiveApplicationInfo(flags);
-            // The version is the archive's, not the container's: a guest reads
-            // it to decide which of its own code paths to take.
+            // The answer is parsed out of the archive, never taken from the
+            // platform's PackageManager. Its getPackageInfo is an IPC entry
+            // point a guest can replace before it asks -- the signature-killer
+            // repacks do, at attachBaseContext -- and the framework's own call
+            // then enters the guest's handler. On a framework whose AIDL
+            // carries long flags that handler dies in its int cast (Modern
+            // Combat 4: ClassCastException Long -> Integer in onStart), and the
+            // activity goes down. The container must not route its own answer
+            // through guest-controlled code; parsing the archive is local.
             PackageInfo archived = null;
             try {
                 archived = base.getPackageArchiveInfo(archivePath, flags);
             } catch (RuntimeException ignored) {
-                // An archive the platform cannot parse keeps the container's answer.
+                // An archive the platform cannot parse is answered without it.
             }
-            if (archived != null) {
-                info.versionCode = archived.versionCode;
-                info.versionName = archived.versionName;
-                // The signature is the archive's, not the container's: the guest
-                // is that application, and a check that reads the certificate
-                // must see the one the archive was signed with. Answering with
-                // this process's own certificate tells the guest it has been
-                // repackaged.
-                if ((flags & PackageManager.GET_SIGNATURES) != 0 && archived.signatures != null) {
-                    info.signatures = archived.signatures;
-                }
-                if ((flags & PackageManager.GET_SIGNING_CERTIFICATES) != 0 &&
-                        archived.signingInfo != null) {
-                    info.signingInfo = archived.signingInfo;
-                }
-                // The components a caller asked about are the archive's, not the
-                // container's. The platform answers with the container's own
-                // manifest, which declares a startup provider and the launcher
-                // activity; a guest that validates a provider or enumerates its
-                // own components would see those instead of its own entries.
-                if ((flags & PackageManager.GET_ACTIVITIES) != 0) {
-                    info.activities = archived.activities;
-                }
-                if ((flags & PackageManager.GET_RECEIVERS) != 0) {
-                    info.receivers = archived.receivers;
-                }
-                if ((flags & PackageManager.GET_SERVICES) != 0) {
-                    info.services = archived.services;
-                }
-                if ((flags & PackageManager.GET_PROVIDERS) != 0) {
-                    info.providers = archived.providers;
-                }
-                if ((flags & PackageManager.GET_PERMISSIONS) != 0) {
-                    info.permissions = archived.permissions;
-                }
-                // Parsed, each component carries an application with uid -1; on
-                // a device they share the one this answer describes.
-                for (android.content.pm.ComponentInfo[] components : new android.content.pm.ComponentInfo[][] {
-                        info.activities, info.receivers, info.services, info.providers}) {
-                    if (components != null) {
-                        for (android.content.pm.ComponentInfo component : components) {
-                            component.applicationInfo = info.applicationInfo;
-                        }
+            PackageInfo info = archived != null ? archived : new PackageInfo();
+            info.packageName = packageName;
+            info.applicationInfo = archiveApplicationInfo(flags);
+            // Parsed, each component carries an application with uid -1; on
+            // a device they share the one this answer describes.
+            for (android.content.pm.ComponentInfo[] components : new android.content.pm.ComponentInfo[][] {
+                    info.activities, info.receivers, info.services, info.providers}) {
+                if (components != null) {
+                    for (android.content.pm.ComponentInfo component : components) {
+                        component.applicationInfo = info.applicationInfo;
                     }
                 }
             }
             // A parser that refuses the archive -- a repack whose v1 manifest
-            // lists a file it dropped is the usual case -- leaves the container's
-            // answer in place, and the guest then reads this process's
-            // certificate instead of its own. Monster Hunter kills itself on that
-            // difference at start-up. The blocks under META-INF carry the same
-            // certificates the parser would have collected.
+            // lists a file it dropped is the usual case -- leaves the answer
+            // without certificates, and the guest would then read no signing
+            // history at all. Monster Hunter kills itself on that difference at
+            // start-up. The blocks under META-INF carry the same certificates
+            // the parser would have collected.
             if ((flags & PackageManager.GET_SIGNATURES) != 0 &&
                     (archived == null || archived.signatures == null)) {
                 android.content.pm.Signature[] signatures = archiveSignatures();
@@ -417,15 +388,12 @@ final class GuestPackageManager extends PackageManager {
             }
             return info;
         }
+        // Only another package reaches here, and about another package the
+        // platform's own answer is the truthful one; the guest's archived
+        // permissions are not its neighbours'.
         PackageInfo info = base.getPackageInfo(packageName, flags);
         if (info != null && archive != null) {
             info.applicationInfo = merged(info.applicationInfo, flags);
-        }
-        // Only the package the guest believes it is: a query about another
-        // package has to keep the platform's own answer.
-        if (info != null && requestedPermissions != null && isArchivePackage(packageName)) {
-            info.requestedPermissions = requestedPermissions.clone();
-            info.requestedPermissionsFlags = grantedFlags(requestedPermissions, hostPackage);
         }
         return info;
     }
