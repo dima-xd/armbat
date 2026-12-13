@@ -31,6 +31,7 @@
 #include <vector>
 
 #include "armbat/a32_machine.h"
+#include "armbat/debug_core.h"
 #include "armbat/dynamic_loader.h"
 #include "armbat/elf32_loader.h"
 #include "armbat/guest_arena.h"
@@ -321,6 +322,51 @@ std::string StringOf(JNIEnv* env, jstring value) {
     std::string text(chars);
     env->ReleaseStringUTFChars(value, chars);
     return text;
+}
+
+// Class name of a receiver, for the debug tracer. Asking the runtime is the
+// only answer that is right for a subclass, and it is only asked on a traced
+// call, never on the ordinary path.
+std::string ClassNameOf(JNIEnv* env, jobject object) {
+    if (object == nullptr) {
+        return "?";
+    }
+    jclass type = env->GetObjectClass(object);
+    if (type == nullptr) {
+        return "?";
+    }
+    std::string name;
+    jclass class_class = env->GetObjectClass(type);
+    if (class_class != nullptr) {
+        jmethodID get_name = env->GetMethodID(class_class, "getName", "()Ljava/lang/String;");
+        if (get_name != nullptr) {
+            auto text = static_cast<jstring>(env->CallObjectMethod(type, get_name));
+            name = StringOf(env, text);
+            if (text != nullptr) {
+                env->DeleteLocalRef(text);
+            }
+        }
+        env->DeleteLocalRef(class_class);
+    }
+    env->DeleteLocalRef(type);
+    return name.empty() ? "?" : name;
+}
+
+bool IsString(JNIEnv* env, jobject value) {
+    // A global reference: a local one would die with the frame that made it, and
+    // the tracer is called from every guest thread.
+    static jclass string_class = [](JNIEnv* first) -> jclass {
+        jclass found = first->FindClass("java/lang/String");
+        if (found == nullptr) {
+            first->ExceptionClear();
+            return nullptr;
+        }
+        return static_cast<jclass>(first->NewGlobalRef(found));
+    }(env);
+    if (string_class == nullptr) {
+        return false;
+    }
+    return env->IsInstanceOf(value, string_class) == JNI_TRUE;
 }
 
 // Array access is type-dispatched once, here, so the registrations below stay
@@ -4036,6 +4082,115 @@ struct JniBridge::Impl {
         }
     }
 
+    // The tracer answers "what did this call actually receive", which is the
+    // question a silent catch block hides. Arguments are formatted by the
+    // signature the guest resolved the method with: a string prints as text, an
+    // object as a handle, a number as a number. Nothing here calls guest code.
+    void TraceCall(HleCall& call, const MethodRef& ref, const std::vector<jvalue>& values,
+                   jobject object) {
+        JNIEnv* env = HostEnv();
+        std::string text = ClassNameOf(env, object);
+        text += ".";
+        text += ref.name;
+        text += ref.signature;
+        text += "(";
+
+        std::vector<char> kinds;
+        std::size_t at = ref.signature.find('(');
+        while (at != std::string::npos && ++at < ref.signature.size() && ref.signature[at] != ')') {
+            const char type = ref.signature[at];
+            if (type == '[') {
+                while (at < ref.signature.size() && ref.signature[at] == '[') {
+                    ++at;
+                }
+                kinds.push_back('L');
+                if (at < ref.signature.size() && ref.signature[at] == 'L') {
+                    while (at < ref.signature.size() && ref.signature[at] != ';') {
+                        ++at;
+                    }
+                }
+                continue;
+            }
+            if (type == 'L') {
+                while (at < ref.signature.size() && ref.signature[at] != ';') {
+                    ++at;
+                }
+                kinds.push_back('L');
+                continue;
+            }
+            kinds.push_back(type);
+        }
+
+        char number[64];
+        for (std::size_t index = 0; index < values.size() && index < kinds.size(); ++index) {
+            if (index != 0) {
+                text += ", ";
+            }
+            switch (kinds[index]) {
+                case 'Z': text += values[index].z != JNI_FALSE ? "true" : "false"; break;
+                case 'B':
+                    std::snprintf(number, sizeof(number), "%d", static_cast<int>(values[index].b));
+                    text += number;
+                    break;
+                case 'C':
+                    std::snprintf(number, sizeof(number), "%u",
+                                  static_cast<unsigned>(values[index].c));
+                    text += number;
+                    break;
+                case 'S':
+                    std::snprintf(number, sizeof(number), "%d", static_cast<int>(values[index].s));
+                    text += number;
+                    break;
+                case 'I':
+                    std::snprintf(number, sizeof(number), "%d", values[index].i);
+                    text += number;
+                    break;
+                case 'J':
+                    std::snprintf(number, sizeof(number), "%lld",
+                                  static_cast<long long>(values[index].j));
+                    text += number;
+                    break;
+                case 'F':
+                    std::snprintf(number, sizeof(number), "%.4f",
+                                  static_cast<double>(values[index].f));
+                    text += number;
+                    break;
+                case 'D':
+                    std::snprintf(number, sizeof(number), "%.6f", values[index].d);
+                    text += number;
+                    break;
+                default: {
+                    jobject value = values[index].l;
+                    if (value == nullptr) {
+                        text += "null";
+                        break;
+                    }
+                    if (IsString(env, value)) {
+                        text += "\"";
+                        text += StringOf(env, static_cast<jstring>(value));
+                        text += "\"";
+                    } else {
+                        std::snprintf(number, sizeof(number), "obj@%p",
+                                      reinterpret_cast<void*>(value));
+                        text += number;
+                    }
+                    break;
+                }
+            }
+        }
+        text += ") pc=";
+        text += DescribeGuestAddress(call.Machine().Reg(15));
+        text += " lr=";
+        text += DescribeGuestAddress(call.Machine().Reg(14));
+        // Our own probes must not leave an exception behind for the call that is
+        // about to be made; an exception the guest already had pending is not
+        // ours to clear and is left alone.
+        if (env->ExceptionCheck()) {
+            env->ExceptionClear();
+        }
+        armbat::DebugTraceEmit(text);
+    }
+
     // Calls one Java method and hands the result back in the guest's ABI: a
     // float or a double arrives as its bit pattern in r0/r0:r1 (softfp), an
     // object as a reference handle, a long as a pair of words.
@@ -4280,6 +4435,9 @@ struct JniBridge::Impl {
                                     current_env_lr, call.Machine().Reg(0), call.Machine().Reg(1),
                                     call.Machine().Reg(2), call.Machine().Reg(3));
             }
+        }
+        if (armbat::DebugTraceMatches(ref.name.c_str(), ref.signature.c_str())) {
+            TraceCall(call, ref, values, object);
         }
         const std::string previous = current_call;
         current_call = ref.name + ref.signature;
