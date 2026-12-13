@@ -4,6 +4,7 @@ import android.content.Context
 import android.os.Process
 import android.os.SystemClock
 import com.android.tools.smali.dexlib2.DexFileFactory
+import com.android.tools.smali.dexlib2.dexbacked.DexBackedDexFile
 import com.android.tools.smali.dexlib2.Opcode
 import com.android.tools.smali.dexlib2.Opcodes
 import com.android.tools.smali.dexlib2.iface.DexFile
@@ -88,7 +89,7 @@ import java.util.zip.ZipFile
 object GuestDex {
 
     /** Bump when the rewrite rules or the cache layout change. */
-    private const val CACHE_VERSION = 27
+    private const val CACHE_VERSION = 30
 
     private const val CACHE_MARKER = ".ok"
     private const val DEX_CLASS_LOADER_CLASS = "Ldalvik/system/DexClassLoader;"
@@ -117,6 +118,7 @@ object GuestDex {
 
     private const val SYSTEM_CLASS = "Ljava/lang/System;"
     private const val GUEST_NATIVES = "Ldev/armbat/GuestNatives;"
+    private const val GUEST_LOAD = "Ldev/armbat/GuestLoad;"
 
     private const val SIGNATURE_CLASS = "Ljava/security/Signature;"
     private const val GUEST_CRYPTO = "Ldev/armbat/GuestCrypto;"
@@ -364,6 +366,9 @@ object GuestDex {
                     ADS_SDK_CLASS,
                     PLAY_SERVICES_UTIL_CLASS,
                     PLAY_SERVICES_AVAILABILITY_CLASS,
+                    // System.load: an archive that unpacks a library at run time
+                    // carries this and possibly none of the markers above.
+                    SYSTEM_CLASS,
                     // Networking and TLS. `adNetwork()` and `tlsProtocols()`
                     // rewrite these, so an archive that talks to the network
                     // through plain Java has to be scanned even when it holds
@@ -378,7 +383,7 @@ object GuestDex {
             return
         }
         val dex: DexFile = try {
-            DexFileFactory.loadDexFile(file, Opcodes.getDefault())
+            loadDex(file)
         } catch (error: Exception) {
             ArmbatLog.w("Armbat", "dex ${file.name} not readable: $error")
             return
@@ -584,6 +589,53 @@ object GuestDex {
         val broken = if (brokenReferences.isEmpty()) "" else
             ", ${brokenReferences.size} broken references stubbed"
         ArmbatLog.i("Armbat", "dex paths: ${file.name} rewritten$broken")
+    }
+
+    /**
+     * The writer reads the string table again and again: every method it interns
+     * re-reads the class and proto names of its descriptor, and every
+     * `const-string` instruction re-reads its literal. [DexBackedDexFile] decodes
+     * the MUTF-8 bytes on each of those requests and keeps nothing, so a large
+     * archive spends close to half of the rewrite re-decoding the same strings
+     * and allocating one throwaway [String] per request — which also feeds the
+     * garbage collector, and on a phone that collector is the second half of the
+     * cost. Memoize the section; the values are immutable, so the output is
+     * byte-for-byte what the stock path writes.
+     */
+    private fun loadDex(file: File): DexFile {
+        val dex = DexFileFactory.loadDexFile(file, Opcodes.getDefault())
+        try {
+            val field = DexBackedDexFile::class.java.getDeclaredField("stringSection")
+            field.isAccessible = true
+            @Suppress("UNCHECKED_CAST")
+            val section = field.get(dex) as DexBackedDexFile.OptionalIndexedSection<String>
+            field.set(dex, CachingStringSection(section))
+        } catch (error: Throwable) {
+            // A dexlib2 that renamed or removed the field: rewrite anyway, slower.
+            ArmbatLog.w("Armbat", "dex ${file.name}: strings uncached (${error.message})")
+        }
+        return dex
+    }
+
+    private class CachingStringSection(
+        private val delegate: DexBackedDexFile.OptionalIndexedSection<String>,
+    ) : DexBackedDexFile.OptionalIndexedSection<String>() {
+        private var cache: Array<String?>? = null
+
+        override fun get(index: Int): String {
+            val strings = cache ?: arrayOfNulls<String>(delegate.size).also { cache = it }
+            val cached = strings[index]
+            if (cached != null) return cached
+            val decoded = delegate[index]
+            strings[index] = decoded
+            return decoded
+        }
+
+        override val size: Int get() = delegate.size
+
+        override fun getOffset(index: Int): Int = delegate.getOffset(index)
+
+        override fun getOptional(index: Int): String? = if (index < 0) null else get(index)
     }
 
     /**
@@ -913,9 +965,10 @@ object GuestDex {
      *   archive builds from it name no package; [GuestEnvironment] answers
      *   with the guest's tree instead.
      * System.load: an archive that unpacks a library at run time loads it by
-     *   absolute path. This process's linker would be handed an ARMv7 image it
-     *   cannot map, so [GuestNatives] sends the file to the guest's own linker
-     *   and answers for it.
+     *   absolute path. The call is made from the guest's own loader, because a
+     *   protector registers its entry points in JNI_OnLoad against the class
+     *   this loader resolves. An ARMv7 image still goes to [GuestNatives] and
+     *   the guest's linker, which this process cannot map itself.
      * Signature: an archive built against an older platform asks for an
      *   algorithm by provider name; the provider may have dropped it since.
      *   [GuestCrypto] falls back to whichever provider still implements it.
@@ -932,7 +985,7 @@ object GuestDex {
             ENVIRONMENT_CLASS ->
                 GUEST_ENVIRONMENT.takeIf { reference.name in ENVIRONMENT_METHODS }
             SYSTEM_CLASS ->
-                GUEST_NATIVES.takeIf { reference.name == "load" && isSingleString(reference) }
+                GUEST_LOAD.takeIf { reference.name == "load" && isSingleString(reference) }
             SIGNATURE_CLASS ->
                 GUEST_CRYPTO.takeIf {
                     reference.name == "getInstance" &&

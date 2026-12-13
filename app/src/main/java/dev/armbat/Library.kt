@@ -3,6 +3,7 @@ package dev.armbat
 import android.content.Context
 import android.net.Uri
 import java.io.File
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.zip.ZipFile
 
 /** An imported archive and the metadata the launcher draws. */
@@ -34,6 +35,9 @@ data class ApkInfo(
  * icon PNG in files/icons.
  */
 class Library(private val context: Context) {
+
+    /** Guards [warm]: one pass per process is enough. */
+    private val warming = AtomicBoolean(false)
 
     /** What an import did with the archive the user picked. */
     sealed interface Import {
@@ -144,6 +148,41 @@ class Library(private val context: Context) {
                 ArmbatLog.w("Armbat", "dex prewarm: $it")
             }
         }, "armbat-dex-prewarm").apply { isDaemon = true }.start()
+    }
+
+    /**
+     * Rebuilds the dex cache of every archive while nobody waits for it.
+     *
+     * A launch builds that cache itself, and a container update changes its key,
+     * so the first launch after an update spends the whole rewrite in front of
+     * the user. The same work done here, on a thread of its own, is invisible:
+     * the launch path waits on the per-archive lock and finds the result ready.
+     * A cached archive costs a few stats, so the pass is cheap when nothing
+     * changed.
+     */
+    fun warm(apps: List<ApkInfo>) {
+        if (!warming.compareAndSet(false, true)) {
+            return
+        }
+        Thread({
+            try {
+                for (app in apps) {
+                    runCatching {
+                        GuestDex.prepare(
+                            context,
+                            app.path,
+                            app.packageName,
+                            GuestStorage.dataDir(app.packageName),
+                            GuestStorage.obbDir(app.packageName),
+                        )
+                    }.onFailure {
+                        ArmbatLog.w("Armbat", "dex warm ${app.packageName}: $it")
+                    }
+                }
+            } finally {
+                warming.set(false)
+            }
+        }, "armbat-dex-warm").apply { isDaemon = true }.start()
     }
 
     /** Every archive on disk, newest first, before duplicates are collapsed. */
