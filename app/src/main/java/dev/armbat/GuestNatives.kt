@@ -3,10 +3,13 @@ package dev.armbat
 import android.app.Activity
 import android.content.Intent
 import android.content.res.AssetManager
+import android.system.Os
 import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.Surface
 
+import java.io.File
+import java.io.IOException
 import java.lang.ref.PhantomReference
 import java.lang.ref.ReferenceQueue
 import java.nio.ByteBuffer
@@ -115,6 +118,116 @@ internal object GuestNatives {
      * the guest's linker refused it.
      */
     private external fun loadFromPath(path: String): String?
+
+    /**
+     * Set while the guest Application's attachBaseContext runs.
+     *
+     * A code protector unpacks and writes its dex there. The platform refuses
+     * to load a dex file that carries a write bit, so files created during
+     * that call start read-only. The descriptor that creates a file is
+     * writable regardless of its mode, and the unpacker skips files that
+     * already exist on later launches.
+     */
+    @Volatile
+    private var attaching = false
+
+    @Volatile
+    private var savedUmask = -1
+
+    /** The scratch tree the guest Application unpacks into; see `GuestContext`. */
+    @Volatile
+    var unpackRoot: String? = null
+
+    @JvmStatic
+    fun beginAttach() {
+        attaching = true
+    }
+
+    @JvmStatic
+    fun endAttach() {
+        attaching = false
+        val saved = savedUmask
+        if (saved >= 0) {
+            savedUmask = -1
+            Os.umask(saved)
+        }
+    }
+
+    /**
+     * Where a host image the archive wrote is staged before System.load.
+     *
+     * The platform's linker only opens paths inside the process's own
+     * namespace (/data), and the archive's files tree lives on the shared
+     * storage, so a protector's unpacked library sits in a place the linker
+     * refuses. It is also writable, which newer platforms warn about and will
+     * reject. A copy under the container's cache is inside the namespace and
+     * is made read-only before it is opened.
+     */
+    @Volatile
+    var libraryStage: String? = null
+
+    /** A path System.load can open, staging the image when it is outside /data. */
+    @JvmStatic
+    fun stageLibrary(path: String): String {
+        // A protector loads its unpacker from the directory it just filled and
+        // then writes the dex it hands to the platform. From here on created
+        // files must not carry a write bit; the protector's own directories
+        // already exist, so the mask only reaches the unpacked images.
+        if (attaching) {
+            if (savedUmask < 0) {
+                savedUmask = Os.umask(0x92)
+            }
+            discardStaleImages()
+        }
+        if (path.startsWith("/data/")) {
+            return path
+        }
+        val source = File(path)
+        val root = libraryStage ?: return path
+        if (!source.isFile) {
+            return path
+        }
+        val directory = File(root)
+        if (!directory.isDirectory && !directory.mkdirs() && !directory.isDirectory) {
+            return path
+        }
+        val target = File(directory, Integer.toHexString(path.hashCode()) + "-" + source.name)
+        return try {
+            if (!target.isFile || target.length() != source.length() ||
+                target.lastModified() != source.lastModified()
+            ) {
+                target.delete()
+                source.copyTo(target, overwrite = true)
+                target.setLastModified(source.lastModified())
+                target.setReadOnly()
+            }
+            target.absolutePath
+        } catch (error: IOException) {
+            ArmbatLog.w("Armbat", "library stage $path: $error")
+            path
+        }
+    }
+
+    /**
+     * Deletes code images a previous attach left in the private unpack tree.
+     *
+     * The unpacker skips a file that already exists, so one written before the
+     * mask was in place keeps its write bit and the platform refuses to load
+     * it. These are derived artifacts of the unpack, never guest data, and the
+     * unpacker rebuilds them.
+     */
+    private fun discardStaleImages() {
+        val root = unpackRoot ?: return
+        val directory = File(root)
+        if (!directory.isDirectory) {
+            return
+        }
+        directory.walkTopDown().forEach { file ->
+            if (file.isFile && (file.name.endsWith(".dex") || file.name.endsWith(".oat"))) {
+                file.delete()
+            }
+        }
+    }
 
     /**
      * Starts the archive's native activity. Mirrors what android.app.NativeActivity
