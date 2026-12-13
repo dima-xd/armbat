@@ -1382,6 +1382,32 @@ std::vector<std::string> GuestThreadLocations() {
     return out;
 }
 
+std::vector<GuestThreadState> LiveGuestThreads() {
+    const std::lock_guard lock(g_live_mutex);
+    std::vector<GuestThreadState> out;
+    out.reserve(g_live.size());
+    for (const LiveGuestThread& entry : g_live) {
+        A32Machine& machine = *entry.machine;
+        GuestThreadState state;
+        state.tid = entry.tid;
+        state.machine = entry.machine;
+        state.pc = machine.Reg(15);
+        state.sp = machine.Reg(13);
+        state.lr = machine.Reg(14);
+        state.cpsr = machine.Cpsr();
+        state.thread_pointer = machine.TlsBase();
+        state.hle = machine.HleCallName();
+        state.hle_millis = machine.HleCallMillis();
+        state.busy = machine.Busy();
+        state.blocked = state.hle != nullptr && WaitsByName(state.hle);
+        state.syscall = machine.LastSyscall();
+        state.syscalls = machine.SyscallCount();
+        state.ticks = machine.RetiredTicks();
+        out.push_back(state);
+    }
+    return out;
+}
+
 }  // namespace armbat
 
 
