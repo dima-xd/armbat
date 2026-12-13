@@ -1,5 +1,6 @@
 #include "armbat/a32_machine.h"
 #include "armbat/crash_handler.h"
+#include "armbat/debug_core.h"
 #include "armbat/guest_modules.h"
 #include "armbat/guest_signal.h"
 #include "armbat/hle.h"
@@ -339,6 +340,11 @@ public:
         // registers of the code that was interrupted, and here they are whole.
         if (machine != nullptr) {
             machine->RunSafePoint();
+            // A patched instruction: the debugger gets the trap before anything
+            // else looks at the number, because the number is the debugger's.
+            if (armbat::DebugHandleTrapSvc(*machine, svc)) {
+                return;
+            }
         }
         if (svc == kHaltSvc) {
             if (jit_ != nullptr) {
@@ -456,6 +462,9 @@ private:
             NoteFault(addr, sizeof(T), false);
             return 0;
         }
+        if (machine != nullptr) {
+            armbat::DebugNoteAccess(*machine, addr, sizeof(T), false, 0);
+        }
         T value;
         std::memcpy(&value, arena_.Ptr(addr), sizeof(value));
         return value;
@@ -467,6 +476,10 @@ private:
         if (!arena_.IsMapped(addr, sizeof(T))) {
             NoteFault(addr, sizeof(T), true);
             return;
+        }
+        if (machine != nullptr) {
+            armbat::DebugNoteAccess(*machine, addr, sizeof(T), true,
+                                    static_cast<std::uint64_t>(value));
         }
         std::memcpy(arena_.Ptr(addr), &value, sizeof(value));
     }
@@ -705,7 +718,7 @@ struct A32Machine::Impl {
         // the one that faulted. The check costs three host instructions on the
         // path that already made a host call, and only there.
         user_config.check_halt_on_memory_access = true;
-        if (config.fastmem && arena.Ok()) {
+        if (config.fastmem && arena.Ok() && !armbat::DebugSlowMemory()) {
             user_config.fastmem_pointer = reinterpret_cast<std::uintptr_t>(arena.Base());
         }
         if (!config.block_linking) {
@@ -815,6 +828,11 @@ struct A32Machine::Impl {
     // milliseconds of guest time and keeps Stop(), hang samples and cache
     // flushes as responsive as they were without linking.
     static constexpr std::uint64_t kSliceTicks = 20'000'000;
+    // While a hardware watch holds a page away from the guest, the fault it raises
+    // has to be turned into an event and the page protected again, and the only
+    // place that can happen is a return from Run(). A short slice makes that
+    // happen close enough to the access for the record to be useful.
+    static constexpr std::uint64_t kHwSliceTicks = 200'000;
 
     // The first access of a run that the arena could not serve.
     struct Fault {
@@ -875,7 +893,15 @@ struct A32Machine::Impl {
         // the answer it would eventually give.
         int delivered = 0;
         for (;;) {
-            std::uint64_t slice = kSliceTicks;
+            // The debugger's stop. A thread that arrives here is between blocks,
+            // with a complete register file and no guest lock held, which is the
+            // only place another thread may look at it without corrupting it.
+            armbat::DebugRearmWatches();
+            if (owner != nullptr && armbat::DebugShouldPark(*owner)) {
+                armbat::DebugPark(*owner);
+            }
+            std::uint64_t slice = armbat::DebugHardwareWatchesArmed() ? kHwSliceTicks
+                                                                     : kSliceTicks;
             if (budget != kNoBudget) {
                 const std::uint64_t used = source->RetiredTicks() - started;
                 if (used >= budget) {
@@ -928,7 +954,33 @@ struct A32Machine::Impl {
                 continue;
             }
             if ((static_cast<std::uint32_t>(halt_reason) &
+                 static_cast<std::uint32_t>(HaltReason::UserDefined5)) != 0) {
+                // The debugger asked this machine to come to a boundary. Clearing
+                // the bit here and letting the loop top park is what keeps a stop
+                // from being mistaken for the end of the run.
+                target.ClearHalt(HaltReason::UserDefined5);
+                continue;
+            }
+            if ((static_cast<std::uint32_t>(halt_reason) &
                  static_cast<std::uint32_t>(HaltReason::UserDefined3)) != 0) {
+                // A breakpoint or tracepoint ended the block with the original
+                // instruction restored and pc rewound. That instruction has to
+                // run exactly once before the patch goes back on, and it cannot
+                // run inside the callback that asked for it.
+                std::uint32_t step_address = 0;
+                if (armbat::DebugTakeStepOver(&step_address)) {
+                    target.ClearHalt(HaltReason::UserDefined3);
+                    halt_reason = target.Step();
+                    target.ClearHalt(HaltReason::Step);
+                    armbat::DebugFinishStepOver(step_address);
+                    if ((static_cast<std::uint32_t>(halt_reason) &
+                         static_cast<std::uint32_t>(HaltReason::MemoryAbort)) != 0) {
+                        source->NoteError("the instruction stepped over by the debugger "
+                                          "faulted");
+                        break;
+                    }
+                    continue;
+                }
                 // Stop(). The bit is left set on purpose: a stop that arrived
                 // while the machine was idle has to end the next run before it
                 // retires anything, and one that arrived during this run means
@@ -973,6 +1025,19 @@ struct A32Machine::Impl {
     // the same from the watchdog unless the dump says which call and for how
     // long, and that is the one question every startup hang asks first.
     std::atomic<std::uint64_t> hle_call_start{0};
+    // Platform calls nest (HLE -> Java -> native -> HLE), and the call that
+    // never returns is the outer one. The inner exit used to clear the name and
+    // left the watchdog with `hle=-` on exactly the thread it was meant to
+    // name, so keep the enclosing frames and republish the innermost on pop.
+    // Only the running thread touches the stack; the atomics above are the
+    // copy the watchdog reads.
+    struct HleFrame {
+        const char* name;
+        std::uint64_t start;
+    };
+    static constexpr unsigned kHleFrames = 8;
+    HleFrame hle_frames[kHleFrames]{};
+    unsigned hle_depth = 0;
     std::atomic<std::uint32_t> last_syscall{0};
     std::atomic<std::uint64_t> syscall_count{0};
     std::atomic<std::uint64_t> tick_budget{kNoBudget};
@@ -1055,6 +1120,28 @@ void A32Machine::Stop() {
     }
 }
 
+void A32Machine::RequestDebugStop() {
+    // Both the running Jit and the base one: a nested run returns to the outer
+    // one, and a stop that only reached the inner would be dropped on the way
+    // out. HaltExecution only sets an atomic flag, so this is safe to call from
+    // any thread, including while the machine is inside a callback.
+    if (Dynarmic::A32::Jit* const running = impl_->active_jit.load(std::memory_order_acquire)) {
+        running->HaltExecution(HaltReason::UserDefined5);
+    }
+    impl_->base_jit->HaltExecution(HaltReason::UserDefined5);
+}
+
+void A32Machine::StepInstruction() {
+    Dynarmic::A32::Jit* const jit = impl_->active_jit.load(std::memory_order_acquire);
+    if (jit == nullptr || jit->IsExecuting()) {
+        return;
+    }
+    jit->Step();
+    // Only the step bit is ours to clear: a fault, a signal or a cache flush
+    // raised by the instruction itself has to stay for the run loop to see.
+    jit->ClearHalt(HaltReason::Step);
+}
+
 void A32Machine::AddSvcHandler(SvcHandler handler) {
     impl_->svc_handlers.push_back(std::move(handler));
 }
@@ -1113,12 +1200,31 @@ static std::uint64_t HostCallStart() {
 }
 
 void A32Machine::SetHleCall(const char* name) {
+    if (name != nullptr) {
+        // A wider nesting than the frame array keeps the innermost calls: those
+        // are the ones a hang is reported from, and losing the older frames
+        // costs only the outermost name.
+        if (impl_->hle_depth == Impl::kHleFrames) {
+            impl_->hle_depth = Impl::kHleFrames - 1;
+        }
+        impl_->hle_frames[impl_->hle_depth] = {name, HostCallStart()};
+        ++impl_->hle_depth;
+    } else if (impl_->hle_depth > 0) {
+        --impl_->hle_depth;
+    }
+    const char* frame_name = nullptr;
+    std::uint64_t frame_start = 0;
+    if (impl_->hle_depth > 0) {
+        const Impl::HleFrame& frame = impl_->hle_frames[impl_->hle_depth - 1];
+        frame_name = frame.name;
+        frame_start = frame.start;
+    }
     // The start time is written before the name, so a reader that sees a name
     // never sees the start of the previous call: a lost race costs one wrong
     // duration, never a wrong name.
-    if (name != nullptr) {
-        impl_->hle_call_start.store(HostCallStart(), std::memory_order_relaxed);
-        impl_->hle_call.store(name, std::memory_order_release);
+    if (frame_name != nullptr) {
+        impl_->hle_call_start.store(frame_start, std::memory_order_relaxed);
+        impl_->hle_call.store(frame_name, std::memory_order_release);
         return;
     }
     impl_->hle_call.store(nullptr, std::memory_order_release);
@@ -1390,6 +1496,7 @@ void A32Machine::ResetForThread() {
     impl_->signal_ticket.store(0, std::memory_order_relaxed);
     impl_->running_tid.store(0, std::memory_order_relaxed);
     impl_->hle_call.store(nullptr, std::memory_order_relaxed);
+    impl_->hle_depth = 0;
     impl_->last_syscall.store(0, std::memory_order_relaxed);
     impl_->syscall_count.store(0, std::memory_order_relaxed);
     impl_->tick_budget.store(Impl::kNoBudget, std::memory_order_relaxed);

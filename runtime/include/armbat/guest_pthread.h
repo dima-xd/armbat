@@ -63,6 +63,33 @@ private:
 // the call trail; this shows the program counter and the host call it is in.
 std::vector<std::string> GuestThreadLocations();
 
+// One live guest thread as the debug channel reports it. Taken without stopping
+// the thread: this is a snapshot of a machine that keeps running, so a value can
+// be one instruction old. Saying so is better than a dump that looks exact.
+struct GuestThreadState {
+    std::int32_t tid = 0;
+    // The machine this thread runs guest code on. A debugger needs it to halt one
+    // thread and to read its registers; diagnostics that only print never do.
+    A32Machine* machine = nullptr;
+    std::uint32_t pc = 0;
+    std::uint32_t sp = 0;
+    std::uint32_t lr = 0;
+    std::uint32_t cpsr = 0;
+    std::uint32_t thread_pointer = 0;
+    // Host call the thread is inside, null while it runs guest code.
+    const char* hle = nullptr;
+    std::uint64_t hle_millis = 0;
+    bool busy = false;
+    // Asleep in a call that waits by nature: parked, not stalled.
+    bool blocked = false;
+    std::uint32_t syscall = 0;
+    std::uint64_t syscalls = 0;
+    std::uint64_t ticks = 0;
+};
+
+// The same table as GuestThreadLocations, for a machine reader.
+std::vector<GuestThreadState> LiveGuestThreads();
+
 // Diagnostics: return addresses on the stack of the live guest thread with this
 // host tid, as " lib+0x... lib+0x...". Empty when the thread is not in the
 // table. The lookup and the walk happen with the table locked, so a thread that

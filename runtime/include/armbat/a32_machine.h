@@ -188,6 +188,15 @@ public:
     // Stops the current run: the JIT returns from Call/CallFunction.
     void Stop();
 
+    // Asks the run on this machine to come to a boundary so the debugger can
+    // look at it. Same mechanism as a signal: an atomic flag the JIT re-reads
+    // where a block hands control back.
+    void RequestDebugStop();
+
+    // Executes exactly one guest instruction. Only valid while the machine is not
+    // running, which is the case inside the debugger's park.
+    void StepInstruction();
+
     // Handles SVC #n with n != 0. Handlers are tried in registration order;
     // the first one that returns true wins. SVC #0 is the Linux syscall ABI and
     // is handled like any other number. Returning false aborts the run with an

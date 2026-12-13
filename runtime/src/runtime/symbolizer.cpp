@@ -36,6 +36,7 @@ struct Symbol {
     std::uint32_t size = 0;
     std::uint32_t name_offset = 0;
     std::uint32_t name_length = 0;
+    bool thumb = false;
     // Functions beat objects, and a defined symbol beats an undefined alias
     // that happens to share the address.
     int rank = 0;
@@ -103,6 +104,7 @@ void AddTable(Image& image, const char* base, std::size_t file_size, const Elf32
         }
         Symbol entry;
         entry.address = symbol.st_value & ~1u;  // Thumb functions carry the bit
+        entry.thumb = (symbol.st_value & 1u) != 0;
         entry.size = symbol.st_size;
         entry.name_offset = static_cast<std::uint32_t>(image.names.size());
         entry.name_length = static_cast<std::uint32_t>(length);
@@ -263,6 +265,41 @@ std::string SymbolizeModuleOffset(const std::string& host_path, std::uint32_t of
 void ForgetSymbols() {
     const std::lock_guard lock(g_mutex);
     g_images.clear();
+}
+
+// The whole symbol list of one image. Entries without a size name an address but
+// not a range, so they are only returned when they are functions: a data symbol
+// with no size would arm a trap in the middle of nothing.
+std::vector<SymbolEntry> ModuleSymbols(const std::string& host_path, std::size_t limit) {
+    std::vector<SymbolEntry> entries;
+    if (host_path.empty() || host_path[0] != '/' || limit == 0) {
+        return entries;
+    }
+    const std::lock_guard lock(g_mutex);
+    Image& image = g_images[host_path];
+    if (!image.parsed) {
+        ReadImage(host_path, image);
+        image.parsed = true;
+    }
+    if (!image.usable) {
+        return entries;
+    }
+    entries.reserve(std::min(limit, image.symbols.size()));
+    for (const Symbol& symbol : image.symbols) {
+        if (entries.size() >= limit) {
+            break;
+        }
+        if (symbol.size == 0 && symbol.rank < 3) {
+            continue;
+        }
+        SymbolEntry entry;
+        entry.offset = symbol.address;
+        entry.size = symbol.size;
+        entry.thumb = symbol.thumb;
+        entry.name = Pretty(image.names.data() + symbol.name_offset);
+        entries.push_back(std::move(entry));
+    }
+    return entries;
 }
 
 }  // namespace armbat
