@@ -50,6 +50,7 @@
 #include "armbat/guest_signal.h"
 #include "armbat/guest_stdio.h"
 #include "armbat/crash_handler.h"
+#include "armbat/debug_server.h"
 #include "armbat/hle.h"
 #include "guest_unwind.h"
 #include "guest_attach.h"
@@ -486,6 +487,10 @@ struct GuestContainer::Impl {
         // A fault report names the platform calls that led to it; the registry
         // that records them is the one the guest world dispatches through.
         SetDiagnosticRegistry(hle.get());
+        // Off unless the agent asked for it before the world started; when off it
+        // costs one property read. Started here, not in the constructor: the
+        // channel reports on a world that exists.
+        StartDebugServerIfEnabled(&arena, kernel.get());
         ready = true;
 
         // A guest call that never returns looks exactly like a healthy process

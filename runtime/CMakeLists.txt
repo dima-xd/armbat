@@ -6,6 +6,8 @@ add_library(armbat_core STATIC
     src/bionic/kernel_helpers.cpp
     src/cpu/guest_arena.cpp
     src/cpu/a32_machine.cpp
+    src/debug/debug_core.cpp
+    src/debug/debug_server.cpp
     src/heap/guest_heap.cpp
     src/hle/hle.cpp
     src/hle/guest_stdio.cpp
