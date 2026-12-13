@@ -865,6 +865,20 @@ struct JniBridge::Impl {
     // and the classes it caches. Looked up by identity, not by pointer -- see
     // PersistentHandle.
     std::vector<std::pair<jobject, std::uint32_t>> persistent_refs;
+    // The value of an object handed to the guest is visible to it, and a guest
+    // is entitled to read it as the identity of that object: Bio4's input panel
+    // keeps the pointer id of ACTION_DOWN and ignores ACTION_UP while it
+    // differs. A device answers the same value on both calls because its
+    // local-reference table reuses the slot; this table mints a new index every
+    // time, so the gesture falls apart into one id per message. The last few
+    // objects that arrived as call arguments are remembered by identity, and
+    // the slot they had is given back to them while it is still free.
+    struct RecentArg {
+        jobject object = nullptr;  // our own reference: the table entry dies with the call
+        std::uint32_t handle = 0;
+    };
+    static constexpr std::size_t kRecentArgs = 16;
+    std::vector<RecentArg> recent_args;  // guarded by refs_mutex
     // Guest copies are addresses, and reference indices are small, so every
     // handle at or above this value is a mirror address rather than a slot.
     static constexpr std::uint32_t kMirrorBase = 0x01000000;
@@ -1197,8 +1211,11 @@ struct JniBridge::Impl {
     // array gets a guest copy and the guest sees its address, because native
     // code built against Dalvik reads the payload at +16 instead of calling
     // Get<Type>ArrayElements.
+    // `intern` says the value is handed to the guest as an argument of a Java
+    // call, where the guest may compare it with the value it got for the same
+    // object last time (see RecentArg).
     std::uint32_t Handle(JNIEnv* env, jobject object, std::size_t bytes = 0,
-                         bool own_local = true, char array_kind = 0) {
+                         bool own_local = true, char array_kind = 0, bool intern = false) {
         if (env->ExceptionCheck()) {
             // CheckJNI kills the process when a global ref is made with a pending
             // exception; a device running the same app non-debuggable would just
@@ -1250,6 +1267,7 @@ struct JniBridge::Impl {
         // other threads and gives them back to Java after the call that made
         // them (Unity's proxy return does exactly that); a local reference is
         // dead in both cases.
+        const std::uint32_t reclaimed = intern ? ReclaimArgLocked(env, object) : 0;
         jobject kept = env->NewGlobalRef(object);
         if (kept == nullptr) {
             ARMBAT_LOG_ERROR("Armbat",
@@ -1257,7 +1275,15 @@ struct JniBridge::Impl {
                                 current_env_index, static_cast<void*>(object), refs.size());
             return 0;
         }
-        const std::uint32_t handle = InsertRef(kept, false);
+        std::uint32_t handle = reclaimed;
+        if (handle != 0) {
+            // The same object taking back the slot it had: the guest compares
+            // these values and would see a different object otherwise.
+            ++next_generation;
+            refs[handle - 1] = Ref{kept, false, next_generation, false};
+        } else {
+            handle = InsertRef(kept, false);
+        }
         ref_ids.emplace(kept, handle);
         if (bytes != 0) {
             const std::uint32_t tracked =
@@ -1269,10 +1295,51 @@ struct JniBridge::Impl {
             EnsureArrayMirrorLocked(env, handle, array_kind);
         }
         TrackLocal(handle);
+        if (intern) {
+            RememberArgLocked(env, object, handle);
+        }
         if (own_local) {
             ReleaseIfLocal(env, object);
         }
         return VisibleLocked(handle);
+    }
+
+    // Caller holds refs_mutex. Answers the slot this object had the last time a
+    // Java call handed it to the guest, and only while that slot is free: a
+    // live slot belongs to another object and is never taken from it.
+    std::uint32_t ReclaimArgLocked(JNIEnv* env, jobject object) {
+        for (const RecentArg& recent : recent_args) {
+            if (recent.handle > refs.size() || refs[recent.handle - 1].object != nullptr) {
+                continue;
+            }
+            if (env->IsSameObject(recent.object, object)) {
+                return recent.handle;
+            }
+        }
+        return 0;
+    }
+
+    // Caller holds refs_mutex. The ring owns its own reference because the
+    // table entry for the handle dies with the call, and the next call needs
+    // the object to compare against.
+    void RememberArgLocked(JNIEnv* env, jobject object, std::uint32_t handle) {
+        for (std::size_t i = 0; i < recent_args.size(); ++i) {
+            if (recent_args[i].handle != handle) {
+                continue;
+            }
+            env->DeleteGlobalRef(recent_args[i].object);
+            recent_args.erase(recent_args.begin() + static_cast<std::ptrdiff_t>(i));
+            break;
+        }
+        jobject held = env->NewGlobalRef(object);
+        if (held == nullptr) {
+            return;
+        }
+        recent_args.insert(recent_args.begin(), RecentArg{held, handle});
+        while (recent_args.size() > kRecentArgs) {
+            env->DeleteGlobalRef(recent_args.back().object);
+            recent_args.pop_back();
+        }
     }
 
     // A handle the guest keeps for the life of the process. The reference is
@@ -5420,9 +5487,10 @@ std::uint64_t JniBridge::Impl::Dispatch(std::uint64_t* frame, std::uint64_t* sta
                 }
             }
             // ART's own reference from the native method's frame: not ours to
-            // delete.
+            // delete. A plain object is interned: a device answers the same
+            // value for it on the next call, and guests compare values.
             args.push_back(Handle(env, reinterpret_cast<jobject>(next_pointer()), 0, false,
-                                  array_kind));
+                                  array_kind, /*intern=*/array_kind == 0));
             break;
         }
         case 'F':
