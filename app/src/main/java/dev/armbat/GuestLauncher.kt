@@ -2168,6 +2168,17 @@ class GuestLauncher(private val host: Activity) {
             return
         }
         deliverResult(caller, hosted)
+        // The caller's view tree comes back on screen before its lifecycle
+        // resumes. A view is detached while another activity covers it, and
+        // GLSurfaceView stops its render thread on detach and builds a new one
+        // when the view is attached again. Resuming first made the archive post
+        // work to the thread that was already gone: RE4 queues its
+        // native_onResume from onResume, the call landed on the dead thread, and
+        // the engine never left the paused state it entered when the video
+        // player took the screen.
+        if (this.hosted !== caller) {
+            settle(caller)
+        }
         if (!caller.started) {
             startHosted(caller)
             if (pending.isNotEmpty()) {
@@ -2176,11 +2187,7 @@ class GuestLauncher(private val host: Activity) {
         }
         if (!caller.resumed) {
             resumeHosted(caller)
-            if (pending.isNotEmpty()) {
-                return
-            }
         }
-        settle(caller)
     }
 
     /**
