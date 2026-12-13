@@ -437,6 +437,7 @@ class MainActivity : ComponentActivity() {
         suspend fun refresh() {
             apps = withContext(Dispatchers.IO) { library.read() }
             ArmbatLog.i("Armbat", "library: ${apps.size} apk")
+            library.warm(apps)
         }
 
         /**
