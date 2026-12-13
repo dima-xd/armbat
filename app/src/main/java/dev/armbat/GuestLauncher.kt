@@ -576,16 +576,38 @@ class GuestLauncher(private val host: Activity) {
         }
 
         /**
+         * Set while the guest Application's attachBaseContext runs.
+         *
+         * A code protector unpacks its dex there and hands the directory to
+         * the platform's dex writer, which only accepts a directory owned by
+         * this uid. The shared guest tree belongs to the media provider, so
+         * the unpack would be refused. For that call the directory answers
+         * private storage: the unpacked code lands where the platform takes
+         * it, and the guest's own data keeps living in the shared tree.
+         */
+        @Volatile
+        var unpacking = false
+
+        /** The private tree attachBaseContext unpacks into; see [unpacking]. */
+        val unpackDirectory: File by lazy {
+            File(baseContext.filesDir, "guest/$guestPackage/files").apply { mkdirs() }
+        }
+
+        /**
          * The guest's own folder on the shared storage rather than the
          * container's private one: the guest's Java code runs in this process
          * and touches the host filesystem directly, so a path the native side
          * maps would never be reached from here. Both sides answer the same
          * tree instead -- armbat/android/data/<package>.
          */
-        override fun getFilesDir(): File = guestDirectory(
-            File(GuestStorage.dataDir(guestPackage), "files"),
-            baseContext.filesDir,
-        )
+        override fun getFilesDir(): File = if (unpacking) {
+            unpackDirectory
+        } else {
+            guestDirectory(
+                File(GuestStorage.dataDir(guestPackage), "files"),
+                baseContext.filesDir,
+            )
+        }
 
         override fun getCacheDir(): File = guestDirectory(
             File(GuestStorage.dataDir(guestPackage), "cache"),
@@ -1624,6 +1646,10 @@ class GuestLauncher(private val host: Activity) {
         val archivePackage = host.packageManager.getPackageArchiveInfo(apkPath, 0)
             ?.packageName.orEmpty()
         GuestStorage.ensure(archivePackage)
+        // A rebuilt archive may carry its initial external files inside its own
+        // assets; the guest expects them on its first run, before anything it
+        // ships starts. The container's tree is where they belong now.
+        GuestBundles.restore(apkPath, archivePackage)
         ArmbatLog.i(TAG, "guest package: $archivePackage")
         ArmbatLog.i(TAG, "guest activity: $name theme=0x${archiveTheme(activity).toString(16)}")
         // The window is rotated while the archive is being prepared, not once
@@ -1921,6 +1947,10 @@ class GuestLauncher(private val host: Activity) {
             prepared.packageName,
             GuestStorage.root().absolutePath,
         )
+        // A protector writes its unpacker into the guest's files tree on the
+        // shared storage and hands that path to System.load; the platform's
+        // linker does not open it from there (see GuestNatives.stageLibrary).
+        GuestNatives.libraryStage = File(host.codeCacheDir, "guest-libs").absolutePath
         // An archive that shipped a protection SDK may have asked the container
         // to leave it out of the picture (see Silence). Applied before any of
         // the archive's own code runs, and usually absent.
@@ -1960,19 +1990,24 @@ class GuestLauncher(private val host: Activity) {
                 ).trim(),
             )
         }
-        val guestActivity = prepared.loader.loadClass(prepared.name)
-        if (!Activity::class.java.isAssignableFrom(guestActivity)) {
-            throw IllegalStateException(
-                host.getString(R.string.error_not_activity, prepared.name),
-            )
-        }
         // The platform creates the archive's Application before its first
         // activity and answers getApplication() with it. An archive keeps
         // process-wide state there (Fruit Ninja's Application caches its own
         // instance, and every helper that needs a ContentResolver reads it), so
         // the container's Application is not a substitute: that state stays
         // null and the guest's first framework call throws.
+        //
+        // The order is also what lets a protector unpack: StubApplication's
+        // attachBaseContext decrypts the real dex and appends it to the loader
+        // this context answers getClassLoader() with, so the activity class
+        // exists only after the Application has run.
         val application = guestApplication(prepared, context)
+        val guestActivity = prepared.loader.loadClass(prepared.name)
+        if (!Activity::class.java.isAssignableFrom(guestActivity)) {
+            throw IllegalStateException(
+                host.getString(R.string.error_not_activity, prepared.name),
+            )
+        }
         val session = Session(prepared, context, application, screen, virtualWidth, virtualHeight)
         this.session = session
         // The guest's display cannot be rotated, so the runtime is told how the
@@ -3719,15 +3754,104 @@ class GuestLauncher(private val host: Activity) {
                 Application()
             }
         }
-        // What Application.attach does before onCreate: the base context is
-        // where getPackageName, getResources and getContentResolver answer from.
-        attachBaseContext(application, context)
-        // The platform answers getApplicationContext() with the Application
-        // from inside its own onCreate as well, so publish it before that call.
-        context.guestApplication = application
-        application.onCreate()
+        // A protector's Application replaces the process's Application from
+        // inside onCreate by editing the host ActivityThread and LoadedApk --
+        // there is one ActivityThread per process and this container runs the
+        // guest inside the host's. Its replacement cannot succeed here (the
+        // host LoadedApk's loader is not the guest one), and the edits it makes
+        // on the way would leave the container without its own Application, so
+        // the host fields are put back when it returns or throws.
+        val hostState = hostApplicationState()
+        try {
+            // What Application.attach does before onCreate: the base context is
+            // where getPackageName, getResources and getContentResolver answer from.
+            // The unpacker a protector runs here needs a files directory the
+            // platform's dex writer accepts (see GuestContext.unpacking); the
+            // flag is on only for this call, so the guest's data stays shared.
+            context.unpacking = true
+            GuestNatives.unpackRoot = context.unpackDirectory.absolutePath
+            GuestNatives.beginAttach()
+            try {
+                attachBaseContext(application, context)
+            } finally {
+                GuestNatives.endAttach()
+                context.unpacking = false
+            }
+            // The platform answers getApplicationContext() with the Application
+            // from inside its own onCreate as well, so publish it before that call.
+            context.guestApplication = application
+            // The dex a protector unpacks in attachBaseContext is what the
+            // activity is then resolved from; onCreate may fail after that
+            // (see above) without undoing it, so the failure is logged and the
+            // archive keeps the Application the platform part of it built.
+            runCatching { application.onCreate() }.onFailure {
+                ArmbatLog.w(TAG, "application onCreate ${application.javaClass.name}: $it")
+            }
+        } finally {
+            hostState?.restore()
+        }
         return application
     }
+
+    /**
+     * The host process's Application as the platform installed it, captured
+     * around a guest Application's onCreate so a protector cannot take the
+     * container's own Application away.
+     */
+    private inner class HostApplicationState(
+        private val thread: Any?,
+        private val loaded: Any?,
+        private val application: Any?,
+        private val initialApplication: Any?,
+        private val className: Any?,
+        private val allApplications: List<Any?>?,
+        private val providerContexts: List<Pair<Any, Any?>>,
+    ) {
+        fun restore() {
+            runCatching { loaded?.let { field(it, "mApplication", application) } }
+            runCatching {
+                val info = loaded?.let { readField(it, "mApplicationInfo") }
+                if (info != null) {
+                    field(info, "className", className)
+                }
+            }
+            runCatching { thread?.let { field(it, "mInitialApplication", initialApplication) } }
+            runCatching {
+                val list = readField(thread, "mAllApplications") as? MutableList<Any?>
+                    ?: return@runCatching
+                if (allApplications != null) {
+                    list.clear()
+                    list.addAll(allApplications)
+                }
+            }
+            providerContexts.forEach { (provider, context) ->
+                runCatching { field(provider, "mContext", context) }
+            }
+        }
+    }
+
+    private fun hostApplicationState(): HostApplicationState? = runCatching {
+        val thread = activityThread()
+        val bind = readField(thread, "mBoundApplication")
+        val loaded = readField(bind, "info")
+        val info = readField(loaded, "mApplicationInfo")
+        val providers = mutableListOf<Pair<Any, Any?>>()
+        val records = readField(thread, "mProviderMap") as? Map<*, *>
+        val values = records?.values ?: emptyList<Any?>()
+        values.forEach { record ->
+            val provider = readField(record, "mLocalProvider") ?: return@forEach
+            providers += provider to readField(provider, "mContext")
+        }
+        HostApplicationState(
+            thread = thread,
+            loaded = loaded,
+            application = readField(loaded, "mApplication"),
+            initialApplication = readField(thread, "mInitialApplication"),
+            className = readField(info, "className"),
+            allApplications = (readField(thread, "mAllApplications") as? Collection<*>)?.toList(),
+            providerContexts = providers,
+        )
+    }.getOrNull()
 
     /**
      * Activity.onCreate dispatches to the fragment manager, and the fragment
@@ -3762,6 +3886,20 @@ class GuestLauncher(private val host: Activity) {
         val method = policy.getDeclaredMethod("makeNewWindow", Context::class.java)
         method.isAccessible = true
         return method.invoke(null, context) as Window
+    }
+
+    private fun readField(target: Any?, name: String): Any? {
+        var type: Class<*>? = target?.javaClass
+        while (type != null) {
+            try {
+                val field = type.getDeclaredField(name)
+                field.isAccessible = true
+                return field.get(target)
+            } catch (missing: NoSuchFieldException) {
+                type = type.superclass
+            }
+        }
+        return null
     }
 
     private fun field(target: Any, name: String, value: Any?) {
