@@ -35,18 +35,29 @@ object GuestPresent {
     /** The native half; called once per presentation, never on its own. */
     private external fun nativePresent()
 
-    /** `EGL10.eglSwapBuffers` and `EGL11.eglSwapBuffers`, as a static call. */
+    /**
+     * `EGL10.eglSwapBuffers` and `EGL11.eglSwapBuffers`, as a static call.
+     *
+     * The swap itself is not performed. An engine that renders as a
+     * `GLSurfaceView.Renderer` is presented by the framework, which swaps once
+     * after `onDrawFrame` returns; an engine that also swaps from Java inside
+     * its own frame splits that frame in two. Everything it draws after the
+     * inner swap lands in a buffer the next frame clears before any swap can
+     * show it, so those elements (a menu's buttons, a level's first character)
+     * never reach the panel. The call still answers success, and the framework's
+     * own swap then presents the frame whole.
+     */
     @JvmStatic
     fun eglSwapBuffers(egl: EGL10, display: EGLDisplay, surface: EGLSurface): Boolean {
         present()
-        return egl.eglSwapBuffers(display, surface)
+        return true
     }
 
-    /** `EGL14.eglSwapBuffers`, which is static already. */
+    /** `EGL14.eglSwapBuffers`, which is static already. See the EGL10 variant. */
     @JvmStatic
     fun eglSwapBuffers(display: android.opengl.EGLDisplay, surface: android.opengl.EGLSurface): Boolean {
         present()
-        return EGL14.eglSwapBuffers(display, surface)
+        return true
     }
 
     /**
