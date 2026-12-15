@@ -11,6 +11,7 @@ system picker. On a device without a 32-bit ABI, a game's own expansion file
 therefore cannot be placed by hand at all.
 
 The SD-card icon in the dock takes both shapes and places them itself.
+Opening a `.zip` from a file manager goes straight to the same placement panel.
 
 ## Expansion files
 
@@ -28,17 +29,19 @@ Pick one or both `.obb` files. The name is enough to know everything:
 
 ## Cache archives
 
-Pick a `.zip`. The panel asks one question -- where the archive belongs:
+Pick a `.zip`, or open one from a file manager. The panel asks one question --
+where the archive belongs:
 
 | Destination | What lands there |
 |---|---|
-| As packed | the container's tree, keeping `Android/obb/<package>/` and `Android/data/<package>/` prefixes intact, which is how a cache is usually shipped |
+| As packed | the container's tree: wrapper folders above `Android/obb/<package>/` or `Android/data/<package>/` are dropped; `.obb` entries go to `android/obb`, everything else to `android/data` |
 | Internal files | `<data>/files`, the game's `getFilesDir()` |
 | External files | `<data>/external/files`, the game's `getExternalFilesDir()` |
 | Data folder | `<data>`, for an archive that starts with `files/`, `cache/` or `shared_prefs/` |
 
-"As packed" needs no package at all: the archive's own paths already name it.
-The other three are addresses inside a game, so the game is the second half of
+"As packed" splits the archive by what it carries: an expansion file lands in
+the obb tree, while any other entry is treated as game data. The other three
+are addresses inside a game, so the game is the second half of
 that address: it is asked right after such a destination is picked, never on the
 first screen, and the archive's name answers it without a question when it
 carries a package that is in the library.

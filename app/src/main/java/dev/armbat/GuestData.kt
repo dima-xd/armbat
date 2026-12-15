@@ -96,7 +96,7 @@ object GuestData {
 
     /**
      * Where an entry of a shared-storage archive belongs inside the container's
-     * tree, or [relative] itself when it names nothing the tree stands for.
+     * tree.
      *
      * An archive is packed one level above the dump it holds: the files sit in
      * `Minecraft/Android/obb/<package>/...`, not at the root of the zip. The
@@ -107,7 +107,9 @@ object GuestData {
      *
      * An archive that carries the expansion files alone, with no `Android/obb`
      * around them, still names its owner -- `main.<n>.<package>.obb` is the only
-     * name a game reads -- so they land in the package's obb folder.
+     * name a game reads -- so they land in the package's obb folder. Expansion
+     * files with any other name follow the `.obb` extension into `android/obb`;
+     * everything else is game data and goes under `android/data`.
      */
     fun shared(relative: String): String {
         val parts = relative.split('/')
@@ -130,8 +132,15 @@ object GuestData {
             }
             return (listOf("android", kind) + rest).joinToString("/")
         }
-        val expansion = expansion(parts.last()) ?: return relative
-        return "android/obb/${expansion.packageName}/${parts.last()}"
+        val name = parts.last()
+        val expansion = expansion(name)
+        if (expansion != null) {
+            return "android/obb/${expansion.packageName}/$name"
+        }
+        if (name.endsWith(".obb", ignoreCase = true)) {
+            return (listOf("android", "obb") + parts).joinToString("/")
+        }
+        return (listOf("android", "data") + parts).joinToString("/")
     }
 
     /** The name the picker's provider reports for a document. */
@@ -150,6 +159,42 @@ object GuestData {
                 if (cursor.moveToFirst() && !cursor.isNull(0)) cursor.getString(0) else null
             }
         }.getOrNull()
+    }
+
+    /** Whether a display name ends in `.zip`, regardless of case. */
+    fun isZipName(name: String?): Boolean =
+        name?.endsWith(".zip", ignoreCase = true) == true
+
+    /**
+     * Whether a provider calls the document a zip archive.
+     *
+     * File managers do not agree on one type and may append parameters, so the
+     * common spellings are matched on the bare type.
+     */
+    fun isZipMime(type: String?): Boolean {
+        val bare = type?.substringBefore(';')?.trim()?.lowercase() ?: return false
+        return bare == "application/zip" ||
+            bare == "application/x-zip-compressed" ||
+            bare == "application/x-zip"
+    }
+
+    /**
+     * Whether a URI is a cache archive.
+     *
+     * An opened zip is classified by its type as well as its name: a provider
+     * can omit the display name or hand out a renamed document, and the panel
+     * should still open for it.
+     */
+    fun isCacheArchive(
+        context: Context,
+        uri: Uri,
+        name: String? = displayName(context, uri),
+    ): Boolean {
+        if (isZipName(name)) {
+            return true
+        }
+        val type = runCatching { context.contentResolver.getType(uri) }.getOrNull()
+        return isZipMime(type)
     }
 
     /** The size the provider reports, or -1 when it does not report one. */

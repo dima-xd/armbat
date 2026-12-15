@@ -141,8 +141,10 @@
             <!--
                 An archive tapped in a file manager opens here instead of a
                 package installer: the container cannot install a 32-bit APK,
-                it adds it to its own library. The sender grants read access to
-                the content URI for the duration of this activity.
+                it adds it to its own library. A ZIP opens the cache placement
+                panel directly, the same one the dock's data import uses. The
+                sender grants read access to the content URI for the duration
+                of this activity.
 
                 Two actions arrive here in practice: VIEW from "Open" and the
                 deprecated INSTALL_PACKAGE, which file managers still send for
@@ -153,6 +155,13 @@
                 <action android:name="android.intent.action.INSTALL_PACKAGE" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <data android:mimeType="application/vnd.android.package-archive" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="application/zip" />
+                <data android:mimeType="application/x-zip-compressed" />
+                <data android:mimeType="application/x-zip" />
             </intent-filter>
         </activity>
 
