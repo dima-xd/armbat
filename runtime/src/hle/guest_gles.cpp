@@ -3119,6 +3119,27 @@ void RegisterGlesFunctions(HleRegistry& registry) {
         ARMBAT_LOG_WARN("Armbat", "gles: compile failed shader=%u type=0x%x: %s", call.Arg(0), type,
                         text);
     });
+    // ---- debug annotations -------------------------------------------------
+    // GL_EXT_debug_label, GL_EXT_debug_marker and GL_KHR_debug carry nothing
+    // but names and markers for an external debugger. The container has none,
+    // so every entry point in the family answers and returns. They must answer
+    // though: the extension string forwarded from the driver names the family,
+    // an engine resolves the whole group while starting up and keeps the
+    // pointers, and the ones it calls are not null-checked -- a null here is a
+    // branch to address zero the moment a title labels its first texture.
+    // Only the spellings the NDK's GLES headers do not declare are named here.
+    // tools/gen_gles.py can emit nothing else, and an engine that resolves
+    // ARB_debug_output, AMD_debug_output or GREMEDY_string_marker asks for these
+    // next to the KHR ones. EXT_debug_label, EXT_debug_marker, KHR_debug and the
+    // ES 3.2 core names come from the generated half, which reads the headers.
+    for (const char* name : {"glDebugMessageControlARB",  "glDebugMessageInsertARB",
+                             "glDebugMessageCallbackARB", "glGetDebugMessageLogARB",
+                             "glDebugMessageEnableAMD",   "glDebugMessageInsertAMD",
+                             "glDebugMessageCallbackAMD", "glGetDebugMessageLogAMD",
+                             "glStringMarkerGREMEDY"}) {
+        // A message log answers zero records; everything else is void.
+        registry.Add(name, [](HleCall& call) { call.Return(0); });
+    }
     registry.Add("glReleaseShaderCompiler", [](HleCall&) {
         static const auto function = Gl<void (*)(void)>("glReleaseShaderCompiler");
         if (function != nullptr) function();
