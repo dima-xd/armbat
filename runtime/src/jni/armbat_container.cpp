@@ -9,6 +9,7 @@
 
 #include <dirent.h>
 #include <dlfcn.h>
+#include <sys/uio.h>
 #include <unistd.h>
 
 #include <atomic>
@@ -278,6 +279,38 @@ Java_dev_armbat_GuestNatives_libraryLoaded(JNIEnv* env, jobject /*self*/, jstrin
 // entry), so it must not take that mutex, exactly like libraryLoaded; it runs
 // under java.lang.Runtime's monitor (GuestNatives.load, like Runtime.load0).
 //
+// Reads the process's own memory. /proc/self/mem cannot be opened by an app
+// (SELinux denies it), while a process may always read itself through this
+// call, which is what makes a protector's run-time decrypted image reachable.
+extern "C" JNIEXPORT jbyteArray JNICALL
+Java_dev_armbat_GuestNatives_readMemory(JNIEnv* env, jobject /*self*/, jlong address, jint size) {
+    if (address == 0 || size <= 0) {
+        return nullptr;
+    }
+    jbyteArray array = env->NewByteArray(size);
+    if (array == nullptr) {
+        return nullptr;
+    }
+    void* buffer = env->GetPrimitiveArrayCritical(array, nullptr);
+    if (buffer == nullptr) {
+        env->DeleteLocalRef(array);
+        return nullptr;
+    }
+    struct iovec local{};
+    struct iovec remote{};
+    local.iov_base = buffer;
+    local.iov_len = static_cast<size_t>(size);
+    remote.iov_base = reinterpret_cast<void*>(static_cast<uintptr_t>(address));
+    remote.iov_len = static_cast<size_t>(size);
+    const ssize_t got = process_vm_readv(getpid(), &local, 1, &remote, 1, 0);
+    env->ReleasePrimitiveArrayCritical(array, buffer, 0);
+    if (got != size) {
+        env->DeleteLocalRef(array);
+        return nullptr;
+    }
+    return array;
+}
+
 // Answers null when the guest's linker took the file, an empty string when the
 // file is not an ARMv7 image and the platform should answer instead, and the
 // linker's reason otherwise.

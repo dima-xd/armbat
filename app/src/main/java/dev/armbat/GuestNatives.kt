@@ -119,6 +119,9 @@ internal object GuestNatives {
      */
     private external fun loadFromPath(path: String): String?
 
+    /** A copy of this process's memory at [address], or null when it is not mapped. */
+    external fun readMemory(address: Long, size: Int): ByteArray?
+
     /**
      * Set while the guest Application's attachBaseContext runs.
      *

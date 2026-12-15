@@ -48,6 +48,7 @@ import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.net.URL
+import java.security.MessageDigest
 import java.lang.reflect.InvocationHandler
 import java.lang.reflect.InvocationTargetException
 import java.lang.reflect.Method
@@ -96,13 +97,50 @@ class GuestLauncher(private val host: Activity) {
      */
     private class GuestClassLoader(
         private val dexPath: String,
-        optimizedDirectory: String,
+        private val optimizedDirectory: String,
         libraryPath: String?,
         parent: ClassLoader,
         private val apkPath: String,
         private val hostImage: Boolean,
     ) : DexClassLoader(dexPath, optimizedDirectory, libraryPath, parent) {
         private val archive: String = File(apkPath).toURI().toURL().toString()
+        private val parentLoader: ClassLoader = parent
+
+        /**
+         * The dex a protector decrypted in memory, if it never reached this
+         * loader's dex path; see recoverProtectorDex. Looked up only after the
+         * archive's own dex, so nothing already resolvable changes.
+         */
+        private var memoryLoader: DexClassLoader? = null
+
+        /** Payload dexes outside [dexPath]; native tables are read from them too. */
+        private val extraDexes = ArrayList<File>()
+
+        fun hasMemoryDex(): Boolean = synchronized(this) { memoryLoader != null }
+
+        fun adoptMemoryDex(file: File): Boolean = synchronized(this) {
+            if (memoryLoader != null) return false
+            memoryLoader = PayloadClassLoader(file, optimizedDirectory, parentLoader, this)
+            extraDexes += file
+            nativeTables.clear()
+            true
+        }
+
+        /** A class this loader defines itself, bypassing parents; used for platform stand-ins. */
+        fun ownClass(name: String): Class<*> = findClass(name)
+
+        /** A class from the archive and platform dexes only, without the payload fallback. */
+        fun archiveClass(name: String, resolve: Boolean): Class<*> = super.loadClass(name, resolve)
+
+        /**
+         * Whether a type is one of the guest's own. An adopted payload defines
+         * its classes itself, so the archive's classes and the protector's
+         * classes share this loader as their owner even though their defining
+         * loader is not the same object.
+         */
+        fun owns(type: Class<*>): Boolean = synchronized(this) {
+            type.classLoader === this || (memoryLoader != null && type.classLoader === memoryLoader)
+        }
 
         /**
          * An archive whose activity derives from NativeActivity expects the
@@ -130,7 +168,20 @@ class GuestLauncher(private val host: Activity) {
             if (name == NVSI_UTIL && !hostImage) {
                 runCatching { findClass(name) }.getOrNull()?.let { return it }
             }
-            return super.loadClass(name, resolve)
+            try {
+                return super.loadClass(name, resolve)
+            } catch (missing: ClassNotFoundException) {
+                // A protector can decrypt its real dex into memory and hand it
+                // to the runtime through internals this ART no longer has (see
+                // recoverProtectorDex). Those classes never appear in the path
+                // the protector patched, so the adopted dex is the last answer.
+                val adopted = memoryLoader ?: throw missing
+                try {
+                    return adopted.loadClass(name)
+                } catch (absent: ClassNotFoundException) {
+                    throw missing
+                }
+            }
         }
 
         override fun findResource(name: String): URL? {
@@ -174,8 +225,10 @@ class GuestLauncher(private val host: Activity) {
         fun nativeSignatures(descriptor: String): Array<String> {
             nativeTables[descriptor]?.let { return it }
             val found = ArrayList<String>()
-            for (entry in dexPath.split(File.pathSeparatorChar)) {
-                val file = File(entry)
+            val files = synchronized(this) {
+                dexPath.split(File.pathSeparatorChar).map { File(it) } + extraDexes
+            }
+            for (file in files) {
                 if (!file.isFile) continue
                 val dex = runCatching {
                     DexFileFactory.loadDexFile(file, Opcodes.getDefault())
@@ -197,6 +250,38 @@ class GuestLauncher(private val host: Activity) {
             nativeTables[descriptor] = table
             return table
         }
+    }
+
+    /**
+     * The loader for the dex a protector decrypted at run time.
+     *
+     * Its defining loader is this one, so `findLibrary`, `JNI_OnLoad`'s
+     * `FindClass` and unregistered native methods reach the guest the same way
+     * an archive class does, and classes it names in the platform dex are
+     * resolved from the guest's own platform classes rather than the host's.
+     */
+    private class PayloadClassLoader(
+        file: File,
+        optimizedDirectory: String,
+        parent: ClassLoader,
+        private val owner: GuestClassLoader,
+    ) : DexClassLoader(file.absolutePath, optimizedDirectory, null, parent) {
+        override fun loadClass(name: String, resolve: Boolean): Class<*> {
+            if (name == NATIVE_ACTIVITY || name == TELEPHONY_MANAGER) {
+                return owner.ownClass(name)
+            }
+            try {
+                return super.loadClass(name, resolve)
+            } catch (missing: ClassNotFoundException) {
+                try {
+                    return owner.archiveClass(name, resolve)
+                } catch (_: ClassNotFoundException) {
+                    throw missing
+                }
+            }
+        }
+
+        override fun findLibrary(name: String): String? = owner.findLibrary(name)
     }
 
     private class GuestContext(
@@ -2002,6 +2087,12 @@ class GuestLauncher(private val host: Activity) {
         // this context answers getClassLoader() with, so the activity class
         // exists only after the Application has run.
         val application = guestApplication(prepared, context)
+        // A protector appends its dex while the Application runs, so the pass
+        // above found no classes in it and left every native method of the
+        // payload unbound. Now that the dex is there, the table is rebuilt.
+        if ((prepared.loader as? GuestClassLoader)?.hasMemoryDex() == true) {
+            ArmbatLog.i(TAG, GuestNatives.registerNatives(prepared.loader).trim())
+        }
         val guestActivity = prepared.loader.loadClass(prepared.name)
         if (!Activity::class.java.isAssignableFrom(guestActivity)) {
             throw IllegalStateException(
@@ -2433,6 +2524,40 @@ class GuestLauncher(private val host: Activity) {
         windowFocus(hosted, true)
     }
 
+    // A hosted view tree is not a device window, and a SurfaceView that renders
+    // but never presents leaves no other trace: the container log records no
+    // swap (the archive's Java half owns EGL) and SurfaceFlinger only reports an
+    // empty layer. One dump a few seconds after the activity is shown prints the
+    // surfaces the archive installed and where its render threads stand, which
+    // is what separates a presentation break from a loading stall.
+    private fun logGuestSurfaces(hosted: Hosted) {
+        val decor = hosted.activity.window.decorView
+        val surfaces = ArrayList<SurfaceView>()
+        fun walk(view: View) {
+            if (view is SurfaceView) surfaces.add(view)
+            if (view is ViewGroup) {
+                for (index in 0 until view.childCount) walk(view.getChildAt(index))
+            }
+        }
+        walk(decor)
+        ArmbatLog.i(TAG, "guest views: ${surfaces.size} surface views under ${decor.javaClass.name}")
+        if (surfaces.isEmpty()) return
+        for (surface in surfaces) {
+            val holder = surface.holder
+            val state = "valid=${holder.surface.isValid} frame=${holder.surfaceFrame}"
+            ArmbatLog.i(
+                TAG,
+                "guest surface view ${surface.javaClass.name} ${surface.width}x${surface.height} " +
+                    "shown=${surface.isShown} $state",
+            )
+        }
+        for ((thread, stack) in Thread.getAllStackTraces()) {
+            if (!thread.name.startsWith("GLThread")) continue
+            ArmbatLog.i(TAG, "guest thread ${thread.name} state=${thread.state}")
+            for (element in stack.take(24)) ArmbatLog.i(TAG, "  at $element")
+        }
+    }
+
     /** Puts the activity's decor into the host and makes it the visible one. */
     private fun settle(hosted: Hosted) {
         val frame = hosted.frame
@@ -2468,6 +2593,7 @@ class GuestLauncher(private val host: Activity) {
             androidx.core.view.WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
         this.hosted = hosted
         ArmbatLog.i(TAG, "guest activity shown: ${hosted.info.name}")
+        frame.postDelayed({ if (this.hosted === hosted) logGuestSurfaces(hosted) }, 15_000)
         if (hosted.focusPending) {
             // The window is on screen now, so the focus that was withheld can
             // be reported (see windowFocus). It is posted rather than delivered
@@ -2556,7 +2682,9 @@ class GuestLauncher(private val host: Activity) {
             // it. Answering false hands the child to the platform, and the
             // platform finishes this activity, which ends the whole session.
             val prepared = session?.prepared
-            if (prepared != null && activity.javaClass.classLoader === prepared.loader) {
+            val own = prepared?.let { (it.loader as? GuestClassLoader)?.owns(activity.javaClass) }
+                ?: (prepared != null && activity.javaClass.classLoader === prepared.loader)
+            if (own) {
                 ArmbatLog.i(TAG, "guest finish: ${activity.javaClass.name} already gone")
                 return true
             }
@@ -2709,9 +2837,10 @@ class GuestLauncher(private val host: Activity) {
             val type = runCatching {
                 Class.forName(candidate, false, session.prepared.loader)
             }.getOrNull() ?: continue
-            if (type.classLoader === session.prepared.loader &&
-                Activity::class.java.isAssignableFrom(type)
-            ) {
+            val loader = session.prepared.loader
+            val own = (loader as? GuestClassLoader)?.owns(type)
+                ?: (type.classLoader === loader)
+            if (own && Activity::class.java.isAssignableFrom(type)) {
                 return candidate
             }
         }
@@ -3764,11 +3893,17 @@ class GuestLauncher(private val host: Activity) {
         // A protector's Application replaces the process's Application from
         // inside onCreate by editing the host ActivityThread and LoadedApk --
         // there is one ActivityThread per process and this container runs the
-        // guest inside the host's. Its replacement cannot succeed here (the
-        // host LoadedApk's loader is not the guest one), and the edits it makes
-        // on the way would leave the container without its own Application, so
-        // the host fields are put back when it returns or throws.
+        // guest inside the host's. On a device that LoadedApk's classloader is
+        // the app's own, the same one its Context returns, so the replacement
+        // class it just unpacked into that loader resolves; here the host's
+        // LoadedApk belongs to the container, so its classloader is pointed at
+        // the guest's for the duration. The edits it makes on the way would
+        // leave the container without its own Application, so the host fields
+        // are put back when it returns or throws.
         val hostState = hostApplicationState()
+        hostState?.adopt(prepared.loader)
+        // Mappings that exist before the Application runs cannot be its payload.
+        val baseline = anonymousRegions()
         try {
             // What Application.attach does before onCreate: the base context is
             // where getPackageName, getResources and getContentResolver answer from.
@@ -3794,11 +3929,149 @@ class GuestLauncher(private val host: Activity) {
             runCatching { application.onCreate() }.onFailure {
                 ArmbatLog.w(TAG, "application onCreate ${application.javaClass.name}: $it")
             }
+            // A protector's payload that never reached the class loader during
+            // onCreate is still in memory; the activity needs it next.
+            recoverProtectorDex(prepared, baseline)
         } finally {
             hostState?.restore()
         }
         return application
     }
+
+    /**
+     * Makes the dex a protector decrypted in memory available to the guest.
+     *
+     * Old shells decrypt their payload and hand it to the runtime by hooking
+     * the file I/O of `libart.so`; since Android 10 the dex loader lives in
+     * libdexfile and those hooks patch nothing, so the runtime only ever sees
+     * the shell's placeholder dex while the real image sits in an anonymous
+     * mapping. The image is copied out, rewritten the way the archive's own
+     * dex is (see GuestDex.rewrite), and adopted behind the archive's dex.
+     */
+    private fun recoverProtectorDex(prepared: Prepared, baseline: Map<Long, Int>) {
+        val loader = prepared.loader as? GuestClassLoader ?: return
+        if (loader.hasMemoryDex()) return
+        val (start, bytes) = decryptedDex(baseline) ?: return
+        ArmbatLog.i(
+            TAG,
+            "protector dex in memory: ${bytes.size} bytes at 0x${start.toString(16)}",
+        )
+        val file = protectorDex(prepared, bytes) ?: return
+        if (loader.adoptMemoryDex(file)) {
+            ArmbatLog.i(TAG, "protector dex adopted: ${file.parentFile?.name}/${file.name}")
+        }
+    }
+
+    /** The first dex in a mapping created since [baseline], with its bytes. */
+    private fun decryptedDex(baseline: Map<Long, Int>): Pair<Long, ByteArray>? {
+        var fresh = 0
+        for ((start, size) in anonymousRegions()) {
+            if (baseline.containsKey(start)) continue
+            fresh++
+            val header = GuestNatives.readMemory(start, DEX_HEADER_SIZE)
+            if (header == null) {
+                ArmbatLog.w(TAG, "protector dex: no header at 0x${start.toString(16)}")
+                continue
+            }
+            val length = dexSize(header, size) ?: continue
+            val data = GuestNatives.readMemory(start, length) ?: continue
+            return start to data
+        }
+        ArmbatLog.i(TAG, "protector dex: none among $fresh new mappings")
+        return null
+    }
+
+    /**
+     * The recovered payload as a rewritten dex in the container's dex cache.
+     * The folder is named by the content digest, so the next launch of the same
+     * archive adopts the rewritten copy without decrypting or rewriting again.
+     */
+    private fun protectorDex(prepared: Prepared, bytes: ByteArray): File? {
+        val key = runCatching {
+            MessageDigest.getInstance("SHA-256").digest(bytes)
+                .joinToString("") { "%02x".format(it) }
+                .take(16)
+        }.getOrNull() ?: return null
+        // Its own root: GuestDex sweeps everything but the current archive
+        // build out of its cache, and this copy is not part of that build.
+        val root = File(host.filesDir, "payload/${File(prepared.apkPath).nameWithoutExtension}")
+        val directory = File(root, "memory-$key")
+        val target = File(directory, "classes.dex")
+        if (target.isFile) {
+            return target
+        }
+        val built = runCatching {
+            target.parentFile?.mkdirs()
+            val temporary = File(target.parentFile, "payload.dex")
+            temporary.delete()
+            temporary.writeBytes(bytes)
+            GuestDex.rewrite(
+                temporary,
+                prepared.packageName,
+                GuestStorage.dataDir(prepared.packageName),
+                GuestStorage.obbDir(prepared.packageName),
+                File(host.codeCacheDir, "cpuinfo").absolutePath,
+            )
+            if (!temporary.renameTo(target)) {
+                target.delete()
+                temporary.renameTo(target)
+            }
+            target.setReadOnly()
+            target
+        }.onFailure {
+            ArmbatLog.w(TAG, "protector dex rewrite: $it")
+        }.getOrNull() ?: return null
+        root.listFiles()?.forEach { sibling ->
+            if (sibling != directory) {
+                sibling.deleteRecursively()
+            }
+        }
+        return built
+    }
+
+    /** Anonymous writable mappings of this process: start address to length. */
+    private fun anonymousRegions(): Map<Long, Int> = runCatching {
+        val regions = HashMap<Long, Int>()
+        File("/proc/self/maps").forEachLine { line ->
+            val fields = line.trim().split(Regex("\\s+"), limit = 6)
+            if (fields.size < 5 || !fields[1].startsWith("r")) return@forEachLine
+            val path = fields.getOrNull(5).orEmpty()
+            if (path.isNotEmpty() && !path.startsWith("[anon") && path != "/dev/zero") {
+                return@forEachLine
+            }
+            val dash = fields[0].indexOf('-')
+            if (dash <= 0) return@forEachLine
+            val start = fields[0].substring(0, dash).toLongOrNull(16) ?: return@forEachLine
+            val end = fields[0].substring(dash + 1).toLongOrNull(16) ?: return@forEachLine
+            val size = end - start
+            if (size < DEX_MIN_BYTES || size > DEX_MAX_BYTES) return@forEachLine
+            regions[start] = size.toInt()
+        }
+        regions
+    }.getOrDefault(emptyMap())
+
+    /** The declared size of a dex header, if the image is plausible within this mapping. */
+    private fun dexSize(header: ByteArray, mappingSize: Int): Int? {
+        if (header.size < DEX_HEADER_SIZE) return null
+        if (header[0] != 'd'.code.toByte() || header[1] != 'e'.code.toByte() ||
+            header[2] != 'x'.code.toByte() || header[3] != '\n'.code.toByte() ||
+            header[7] != 0.toByte()
+        ) {
+            return null
+        }
+        val headerSize = littleInt(header, 0x24)
+        if (headerSize < DEX_HEADER_SIZE || headerSize > 0x80) return null
+        if (littleInt(header, 0x28) != 0x12345678) return null
+        val fileSize = littleInt(header, 0x20)
+        if (fileSize < headerSize || fileSize > mappingSize) return null
+        return fileSize
+    }
+
+    private fun littleInt(data: ByteArray, offset: Int): Int =
+        (data[offset].toInt() and 0xff) or
+            ((data[offset + 1].toInt() and 0xff) shl 8) or
+            ((data[offset + 2].toInt() and 0xff) shl 16) or
+            ((data[offset + 3].toInt() and 0xff) shl 24)
 
     /**
      * The host process's Application as the platform installed it, captured
@@ -3811,9 +4084,14 @@ class GuestLauncher(private val host: Activity) {
         private val application: Any?,
         private val initialApplication: Any?,
         private val className: Any?,
+        private val classLoader: Any?,
         private val allApplications: List<Any?>?,
         private val providerContexts: List<Pair<Any, Any?>>,
     ) {
+        fun adopt(loader: ClassLoader) {
+            runCatching { loaded?.let { field(it, "mClassLoader", loader) } }
+        }
+
         fun restore() {
             runCatching { loaded?.let { field(it, "mApplication", application) } }
             runCatching {
@@ -3834,6 +4112,7 @@ class GuestLauncher(private val host: Activity) {
             providerContexts.forEach { (provider, context) ->
                 runCatching { field(provider, "mContext", context) }
             }
+            runCatching { loaded?.let { field(it, "mClassLoader", classLoader) } }
         }
     }
 
@@ -3855,6 +4134,7 @@ class GuestLauncher(private val host: Activity) {
             application = readField(loaded, "mApplication"),
             initialApplication = readField(thread, "mInitialApplication"),
             className = readField(info, "className"),
+            classLoader = readField(loaded, "mClassLoader"),
             allApplications = (readField(thread, "mAllApplications") as? Collection<*>)?.toList(),
             providerContexts = providers,
         )
@@ -3930,6 +4210,9 @@ class GuestLauncher(private val host: Activity) {
 
     private companion object {
         const val TAG = "Armbat"
+        const val DEX_HEADER_SIZE = 0x70
+        const val DEX_MIN_BYTES = 64 * 1024
+        const val DEX_MAX_BYTES = 256 * 1024 * 1024
         // The launcher that owns this process's guest world, null until one is
         // built. The world belongs to the process (see endWorld), so a second
         // host -- the library and a standalone guest activity -- must not build

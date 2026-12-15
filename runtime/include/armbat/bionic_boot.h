@@ -89,6 +89,8 @@ private:
                     std::uint32_t phnum, std::uint32_t entry, std::uint32_t* sp,
                     std::string* error);
     bool ReadApi(std::uint32_t address, std::string* error);
+    void EnableFill();
+
     // `text` in a block malloc'd on `machine`, which the caller frees there; 0
     // when it cannot be had.
     std::uint32_t HeapString(A32Machine& machine, const std::string& text);

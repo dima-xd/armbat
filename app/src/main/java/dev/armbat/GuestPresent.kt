@@ -26,6 +26,13 @@ import javax.microedition.khronos.opengles.GL10
  */
 object GuestPresent {
 
+    /**
+     * True on a thread that is inside a renderer the container wrapped. Set
+     * only there, because a swap seen outside it has no framework swap behind
+     * it and has to be performed.
+     */
+    private val insideFrame = ThreadLocal.withInitial { false }
+
     /** Sharpens the frame the current context has just finished. */
     @JvmStatic
     fun present() {
@@ -38,26 +45,31 @@ object GuestPresent {
     /**
      * `EGL10.eglSwapBuffers` and `EGL11.eglSwapBuffers`, as a static call.
      *
-     * The swap itself is not performed. An engine that renders as a
-     * `GLSurfaceView.Renderer` is presented by the framework, which swaps once
-     * after `onDrawFrame` returns; an engine that also swaps from Java inside
-     * its own frame splits that frame in two. Everything it draws after the
-     * inner swap lands in a buffer the next frame clears before any swap can
-     * show it, so those elements (a menu's buttons, a level's first character)
-     * never reach the panel. The call still answers success, and the framework's
-     * own swap then presents the frame whole.
+     * A swap inside a renderer the container wrapped is redundant: the
+     * framework swaps once more right after `onDrawFrame` returns, and that
+     * second swap presents the frame whole. Every other swap is the archive's
+     * only presentation -- an archive that ships its own copy of the surface
+     * view, and Marmalade's loader, never get a framework swap -- so it has to
+     * reach the panel, or the engine renders forever into a buffer nobody
+     * composites.
      */
     @JvmStatic
     fun eglSwapBuffers(egl: EGL10, display: EGLDisplay, surface: EGLSurface): Boolean {
         present()
-        return true
+        if (insideFrame.get()) {
+            return true
+        }
+        return egl.eglSwapBuffers(display, surface)
     }
 
     /** `EGL14.eglSwapBuffers`, which is static already. See the EGL10 variant. */
     @JvmStatic
     fun eglSwapBuffers(display: android.opengl.EGLDisplay, surface: android.opengl.EGLSurface): Boolean {
         present()
-        return true
+        if (insideFrame.get()) {
+            return true
+        }
+        return EGL14.eglSwapBuffers(display, surface)
     }
 
     /**
@@ -89,7 +101,13 @@ object GuestPresent {
         }
 
         override fun onDrawFrame(gl: GL10?) {
-            target.onDrawFrame(gl)
+            val previous = insideFrame.get()
+            insideFrame.set(true)
+            try {
+                target.onDrawFrame(gl)
+            } finally {
+                insideFrame.set(previous)
+            }
             // The renderer has drawn and the framework has not swapped yet, which
             // is the one moment in a Java-owned EGL the frame is complete.
             present()
