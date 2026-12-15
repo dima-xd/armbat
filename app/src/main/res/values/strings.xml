@@ -9,6 +9,7 @@
     <string name="settings">Settings</string>
     <string name="section_general">GENERAL</string>
     <string name="section_display">DISPLAY</string>
+    <string name="section_experimental">EXPERIMENTAL</string>
     <string name="section_app">THIS APP</string>
     <string name="section_launch">LAUNCH</string>
     <string name="section_updates">UPDATES</string>

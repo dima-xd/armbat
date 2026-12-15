@@ -9,6 +9,7 @@
     <string name="settings">设置</string>
     <string name="section_general">通用</string>
     <string name="section_display">显示</string>
+    <string name="section_experimental">实验性</string>
     <string name="section_app">此应用</string>
     <string name="section_launch">启动</string>
     <string name="section_updates">更新</string>
