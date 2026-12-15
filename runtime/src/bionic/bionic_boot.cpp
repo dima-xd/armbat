@@ -377,7 +377,44 @@ bool BionicBoot::Boot(std::string* error) {
     ARMBAT_LOG_INFO("Armbat",
                         "bionic: libc initialized, dlopen=0x%08x dlsym=0x%08x malloc=0x%08x",
                         api_.dlopen, api_.dlsym, api_.malloc);
+    EnableFill();
     return true;
+}
+
+// A device process forks from a warm zygote, so memory the guest never wrote
+// still holds something, and an app that divides by such a word does not see
+// a guaranteed zero. The guest's heap starts as fresh pages instead. Guest
+// allocations are therefore filled with junk the way malloc debug's "fill"
+// does, and the thread cache is turned off because its refill path does not
+// fill. Both options come from jemalloc's configuration string, which is read
+// options cannot be applied after the allocator has initialised itself, so
+// the heap is primed instead: a device process inherits a heap the zygote has
+// used for hours, while the guest heap starts as fresh zero pages, and an
+// installer divides by the word behind a 4-byte malloc. Blocks filled with
+// junk and then freed keep their contents, and the ones that overflow the
+// boot thread's cache go to the arena bins, so another thread's allocation
+// gets dirty memory instead of zeros.
+void BionicBoot::EnableFill() {
+    constexpr std::uint32_t kSizes[] = {8, 16, 32, 64, 128, 256, 512, 1024};
+    constexpr std::size_t kBlocks = 160;
+    std::uint32_t primed = 0;
+    for (const std::uint32_t size : kSizes) {
+        std::vector<std::uint32_t> blocks;
+        blocks.reserve(kBlocks);
+        for (std::size_t i = 0; i < kBlocks; ++i) {
+            const std::uint32_t block = Malloc(size);
+            if (block == 0 || !arena_.IsMapped(block, size)) {
+                break;
+            }
+            std::memset(arena_.Ptr(block), 0xa5, size);
+            blocks.push_back(block);
+        }
+        for (auto it = blocks.rbegin(); it != blocks.rend(); ++it) {
+            Free(*it);
+        }
+        ++primed;
+    }
+    ARMBAT_LOG_INFO("Armbat", "heap primed for %u size classes", primed);
 }
 
 std::uint32_t BionicBoot::Call(std::uint32_t function, std::initializer_list<std::uint32_t> args) {
