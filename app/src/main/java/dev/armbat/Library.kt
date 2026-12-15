@@ -150,6 +150,7 @@ class Library(private val context: Context) {
                     data,
                     obb,
                     legacyWebView = targetSdk < 18,
+                    legacySparseArrays = GuestDex.wantsLegacySparseArrays(targetSdk),
                 )
             }.onFailure {
                 ArmbatLog.w("Armbat", "dex prewarm: $it")
@@ -182,6 +183,7 @@ class Library(private val context: Context) {
                             GuestStorage.dataDir(app.packageName),
                             GuestStorage.obbDir(app.packageName),
                             legacyWebView = app.targetSdk < 18,
+                            legacySparseArrays = GuestDex.wantsLegacySparseArrays(app.targetSdk),
                         )
                     }.onFailure {
                         ArmbatLog.w("Armbat", "dex warm ${app.packageName}: $it")

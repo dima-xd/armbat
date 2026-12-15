@@ -76,7 +76,10 @@ import java.util.zip.ZipFile
  *
  * The same pass also redirects a few framework calls whose answer belongs to
  * the guest rather than to the container, and replaces direct DexClassLoader
- * allocations with Armbat's read-only staging loader for Android 14+.
+ * allocations with Armbat's read-only staging loader for Android 14+. For an
+ * archive that targets Android 9 or earlier it also replaces allocations of
+ * the four sparse arrays whose default capacity Android 14 removed
+ * ([GuestSparseArrays]).
  * The framework evaluates a behaviour change (PendingIntent mutability) against
  * the uid's target SDK, which is the
  * container's 36, not the archive's; an archive built before Android 12 passes
@@ -94,6 +97,28 @@ object GuestDex {
     private const val CACHE_MARKER = ".ok"
     private const val DEX_CLASS_LOADER_CLASS = "Ldalvik/system/DexClassLoader;"
     private const val GUEST_DEX_CLASS_LOADER_CLASS = "Ldev/armbat/GuestDexClassLoader;"
+    private val DEX_LOADER_REPLACEMENT = mapOf(DEX_CLASS_LOADER_CLASS to GUEST_DEX_CLASS_LOADER_CLASS)
+
+    /**
+     * The sparse arrays whose default capacity Android 14 changed from ten to
+     * none, and their replacements for an archive that targets Android 9 or
+     * earlier; see [GuestSparseArrays].
+     */
+    private val LEGACY_SPARSE_ARRAYS = mapOf(
+        "Landroid/util/SparseArray;" to "Ldev/armbat/GuestSparseArrays\$Objects;",
+        "Landroid/util/SparseIntArray;" to "Ldev/armbat/GuestSparseArrays\$Ints;",
+        "Landroid/util/SparseBooleanArray;" to "Ldev/armbat/GuestSparseArrays\$Booleans;",
+        "Landroid/util/SparseLongArray;" to "Ldev/armbat/GuestSparseArrays\$Longs;",
+    )
+
+    /**
+     * Whether an archive gets [LEGACY_SPARSE_ARRAYS]: the same line the
+     * platform draws for the bounds check on these classes, which an
+     * application that targets Android 10 or later never gets past.
+     */
+    fun wantsLegacySparseArrays(targetSdk: Int): Boolean =
+        targetSdk in 1 until android.os.Build.VERSION_CODES.Q
+
     private const val PLATFORM_DEX = "guestplatform.dex"
 
     /** Subtree of `files/dex` that holds the per-build platform dex. */
@@ -302,6 +327,7 @@ object GuestDex {
         obb: File,
         onStage: ((LaunchStage) -> Unit)? = null,
         legacyWebView: Boolean = false,
+        legacySparseArrays: Boolean = false,
     ): List<File> {
         val apk = File(apkPath)
         val entries = dexEntries(apk)
@@ -313,7 +339,7 @@ object GuestDex {
         // The runtime writes the description of the emulated core here for
         // native readers; Java readers get the same file (see rules).
         val cpuInfo = File(host.codeCacheDir, "cpuinfo").absolutePath
-        val key = cacheKey(packageName, data, obb, cpuInfo, entries, legacyWebView)
+        val key = cacheKey(packageName, data, obb, cpuInfo, entries, legacyWebView, legacySparseArrays)
         return locked(root) {
             val directory = File(root, key)
             val names = entries.map { it.name }
@@ -329,7 +355,7 @@ object GuestDex {
             } else {
                 build(
                     host, apk, packageName, data, obb, cpuInfo, root, directory, entries,
-                    onStage, legacyWebView,
+                    onStage, legacyWebView, legacySparseArrays,
                 )
             }
             val platform = platformDex(host)
@@ -352,6 +378,7 @@ object GuestDex {
         onStage: ((LaunchStage) -> Unit)? = null,
         legacyWebView: Boolean = false,
         webViewOwners: Set<String>? = null,
+        legacySparseArrays: Boolean = false,
     ) {
         if (packageName.isEmpty()) {
             return
@@ -385,7 +412,8 @@ object GuestDex {
                     INET_ADDRESS_CLASS,
                     SSL_SOCKET_CLASS,
                 ) + HTTP_CONNECTION_CLASSES +
-                    if (legacyWebView) listOf(WEBVIEW_CLASS) else emptyList(),
+                    (if (legacyWebView) listOf(WEBVIEW_CLASS) else emptyList()) +
+                    (if (legacySparseArrays) LEGACY_SPARSE_ARRAYS.keys else emptySet()),
             )
         ) {
             ArmbatLog.i("Armbat", "dex paths: ${file.name} unchanged")
@@ -411,77 +439,13 @@ object GuestDex {
         val brokenReferences = mutableSetOf<String>()
         val rewriter = DexRewriter(object : RewriterModule() {
             override fun getInstructionRewriter(rewriters: Rewriters): Rewriter<Instruction> {
-                // Track uninitialized DexClassLoader allocations by register.
-                // Constructor arguments can contain other allocations, so keep
-                // independent identities for nested loaders and follow move-object
-                // aliases until the matching invoke-direct initializes each one.
-                val pendingDexLoaderObjects = mutableMapOf<Int, Int>()
-                var nextDexLoaderObjectId = 0
+                val allocations = GuestDexAllocations(
+                    if (legacySparseArrays) DEX_LOADER_REPLACEMENT + LEGACY_SPARSE_ARRAYS
+                    else DEX_LOADER_REPLACEMENT,
+                )
                 return object : InstructionRewriter(rewriters) {
                     override fun rewrite(instruction: Instruction): Instruction {
-                        if (instruction is Instruction21c && instruction.opcode == Opcode.NEW_INSTANCE) {
-                            pendingDexLoaderObjects.remove(instruction.registerA)
-                            if ((instruction.reference as? TypeReference)?.type == DEX_CLASS_LOADER_CLASS) {
-                                val objectId = nextDexLoaderObjectId++
-                                pendingDexLoaderObjects[instruction.registerA] = objectId
-                                return ImmutableInstruction21c(
-                                    Opcode.NEW_INSTANCE,
-                                    instruction.registerA,
-                                    ImmutableTypeReference(GUEST_DEX_CLASS_LOADER_CLASS),
-                                )
-                            }
-                        }
-
-                        val move = when (instruction) {
-                            is Instruction12x -> if (instruction.opcode == Opcode.MOVE_OBJECT) {
-                                instruction.registerA to instruction.registerB
-                            } else null
-                            is Instruction22x -> if (instruction.opcode == Opcode.MOVE_OBJECT_FROM16) {
-                                instruction.registerA to instruction.registerB
-                            } else null
-                            is Instruction32x -> if (instruction.opcode == Opcode.MOVE_OBJECT_16) {
-                                instruction.registerA to instruction.registerB
-                            } else null
-                            else -> null
-                        }
-                        if (move != null) {
-                            val objectId = pendingDexLoaderObjects[move.second]
-                            pendingDexLoaderObjects.remove(move.first)
-                            if (objectId != null) {
-                                pendingDexLoaderObjects[move.first] = objectId
-                            }
-                        } else if (pendingDexLoaderObjects.isNotEmpty()) {
-                            val receiver = when (instruction) {
-                                is Instruction35c -> if (instruction.opcode == Opcode.INVOKE_DIRECT &&
-                                    instruction.registerCount > 0
-                                ) instruction.registerC else null
-                                is Instruction3rc -> if (instruction.opcode == Opcode.INVOKE_DIRECT_RANGE &&
-                                    instruction.registerCount > 0
-                                ) instruction.startRegister else null
-                                else -> null
-                            }
-                            val objectId = receiver?.let { pendingDexLoaderObjects[it] }
-                            if (objectId != null) {
-                                val rewrittenConstructor = rewriteDexLoaderConstructor(instruction, receiver)
-                                if (rewrittenConstructor != null) {
-                                    pendingDexLoaderObjects.entries.removeAll { it.value == objectId }
-                                    return rewrittenConstructor
-                                }
-                            }
-                            // Any other use of an uninitialized reference is not
-                            // a valid constructor path. Remove only the aliases
-                            // touched by this instruction; unrelated pending
-                            // allocations (for example, an outer constructor
-                            // while evaluating an inner argument) remain tracked.
-                            for (register in registersOf(instruction)) {
-                                pendingDexLoaderObjects.remove(register)
-                            }
-                            if (instruction.opcode == Opcode.THROW ||
-                                instruction.opcode.name.startsWith("RETURN")
-                            ) {
-                                pendingDexLoaderObjects.clear()
-                            }
-                        }
+                        allocations.rewrite(instruction)?.let { return it }
                         if (instruction is ReferenceInstruction) {
                             val reference = instruction.reference
                             try {
@@ -762,9 +726,12 @@ object GuestDex {
         cpuInfo: String,
         entries: List<DexEntry>,
         legacyWebView: Boolean,
+        legacySparseArrays: Boolean,
     ): String {
         val raw = buildString {
-            append(rewriteFingerprint(packageName, data, obb, cpuInfo, legacyWebView))
+            append(
+                rewriteFingerprint(packageName, data, obb, cpuInfo, legacyWebView, legacySparseArrays)
+            )
             append('|')
             for (entry in entries) {
                 append(entry.name).append(':').append(entry.crc).append(':').append(entry.size).append('|')
@@ -784,8 +751,9 @@ object GuestDex {
         obb: File,
         cpuInfo: String,
         legacyWebView: Boolean,
+        legacySparseArrays: Boolean,
     ): String = digest(
-        rewriteFingerprint(packageName, data, obb, cpuInfo, legacyWebView)
+        rewriteFingerprint(packageName, data, obb, cpuInfo, legacyWebView, legacySparseArrays)
     ).take(32)
 
     private fun rewriteFingerprint(
@@ -794,9 +762,11 @@ object GuestDex {
         obb: File,
         cpuInfo: String,
         legacyWebView: Boolean,
+        legacySparseArrays: Boolean,
     ): String = buildString {
         append(CACHE_VERSION).append('|')
         append(legacyWebView).append('|')
+        append(legacySparseArrays).append('|')
         append(packageName).append('|')
         append(data.absolutePath).append('|')
         append(obb.absolutePath).append('|')
@@ -871,6 +841,7 @@ object GuestDex {
         entries: List<DexEntry>,
         onStage: ((LaunchStage) -> Unit)?,
         legacyWebView: Boolean,
+        legacySparseArrays: Boolean,
     ) {
         val names = entries.map { it.name }
         val temporary = File(root, ".tmp-${Process.myPid()}-${System.nanoTime()}")
@@ -899,7 +870,7 @@ object GuestDex {
             for ((_, target) in targets) {
                 rewrite(
                     target, packageName, data, obb, cpuInfo, onStage, legacyWebView,
-                    webViewOwners,
+                    webViewOwners, legacySparseArrays,
                 )
                 target.setReadOnly()
             }
@@ -934,77 +905,6 @@ object GuestDex {
         throw IOException(host.getString(R.string.error_dex_publish, directory.path))
     }
 	
-    /** Register operands carried by an instruction, including output registers. */
-    private fun registersOf(instruction: Instruction): List<Int> =
-        when (instruction) {
-            is FiveRegisterInstruction -> listOf(
-                instruction.registerC,
-                instruction.registerD,
-                instruction.registerE,
-                instruction.registerF,
-                instruction.registerG,
-            ).take(instruction.registerCount)
-            is RegisterRangeInstruction ->
-                (instruction.startRegister until instruction.startRegister + instruction.registerCount).toList()
-            is ThreeRegisterInstruction -> listOf(
-                instruction.registerA, instruction.registerB, instruction.registerC,
-            )
-            is TwoRegisterInstruction -> listOf(instruction.registerA, instruction.registerB)
-            is OneRegisterInstruction -> listOf(instruction.registerA)
-            else -> emptyList()
-        }
-
-    /**
-     * Changes the constructor paired with a rewritten DexClassLoader allocation.
-     * The replacement subclasses DexClassLoader, so guest code can continue to
-     * hold it and pass it anywhere a platform DexClassLoader is expected.
-     */
-    private fun rewriteDexLoaderConstructor(
-        instruction: Instruction,
-        receiverRegister: Int,
-    ): Instruction? {
-        val reference = (instruction as? ReferenceInstruction)?.reference as? MethodReference
-            ?: return null
-        if (reference.definingClass != DEX_CLASS_LOADER_CLASS || reference.name != "<init>") {
-            return null
-        }
-        val target = ImmutableMethodReference(
-            GUEST_DEX_CLASS_LOADER_CLASS,
-            reference.name,
-            reference.parameterTypes,
-            reference.returnType,
-        )
-        return when (instruction) {
-            is Instruction35c -> if (
-                instruction.opcode == Opcode.INVOKE_DIRECT &&
-                instruction.registerCount > 0 && instruction.registerC == receiverRegister
-            ) {
-                ImmutableInstruction35c(
-                    instruction.opcode,
-                    instruction.registerCount,
-                    instruction.registerC,
-                    instruction.registerD,
-                    instruction.registerE,
-                    instruction.registerF,
-                    instruction.registerG,
-                    target,
-                )
-            } else null
-            is Instruction3rc -> if (
-                instruction.opcode == Opcode.INVOKE_DIRECT_RANGE &&
-                instruction.registerCount > 0 && instruction.startRegister == receiverRegister
-            ) {
-                ImmutableInstruction3rc(
-                    instruction.opcode,
-                    instruction.startRegister,
-                    instruction.registerCount,
-                    target,
-                )
-            } else null
-            else -> null
-        }
-    }
-
     /** The value of a const-string/const-string/jumbo, or null for anything else. */
     private fun pathOf(instruction: Instruction): String? {
         if (instruction is Instruction21c && instruction.opcode == Opcode.CONST_STRING) {

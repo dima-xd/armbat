@@ -1869,9 +1869,9 @@ class GuestLauncher(private val host: Activity) {
             host.requestedOrientation = activity.screenOrientation
         }
 
-        // The archive's own target SDK, read before anything native happens: the
-        // guest's linker needs it to keep the behaviour this build was tested
-        // against.
+        // The archive's own target SDK, read before its dex is prepared and
+        // before anything native happens: both the dex rewrite and the guest's
+        // linker need it to keep the behaviour this build was tested against.
         val targetSdk = activity.applicationInfo?.targetSdkVersion ?: 0
         val dexFiles = GuestDex.prepare(
             host,
@@ -1881,6 +1881,7 @@ class GuestLauncher(private val host: Activity) {
             GuestStorage.obbDir(archivePackage),
             onStage = ::stage,
             legacyWebView = targetSdk < 18,
+            legacySparseArrays = GuestDex.wantsLegacySparseArrays(targetSdk),
         )
         if (dexFiles.isEmpty()) {
             throw IllegalStateException(host.getString(R.string.error_no_dex))
@@ -4386,7 +4387,10 @@ class GuestLauncher(private val host: Activity) {
         val obb = GuestStorage.obbDir(packageName)
         val cpuInfo = File(host.codeCacheDir, "cpuinfo").absolutePath
         val legacyWebView = prepared.targetSdk < 18
-        val rewriteKey = GuestDex.rewriteKey(packageName, data, obb, cpuInfo, legacyWebView)
+        val legacySparseArrays = GuestDex.wantsLegacySparseArrays(prepared.targetSdk)
+        val rewriteKey = GuestDex.rewriteKey(
+            packageName, data, obb, cpuInfo, legacyWebView, legacySparseArrays,
+        )
         val directory = File(root, "memory-$key-$rewriteKey")
         val target = File(directory, "classes.dex")
         if (target.isFile) {
@@ -4405,6 +4409,7 @@ class GuestLauncher(private val host: Activity) {
                 obb,
                 cpuInfo,
                 legacyWebView = legacyWebView,
+                legacySparseArrays = legacySparseArrays,
             )
             if (!temporary.renameTo(target)) {
                 target.delete()
