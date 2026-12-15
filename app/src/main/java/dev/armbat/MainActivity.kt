@@ -548,7 +548,7 @@ class MainActivity : ComponentActivity() {
             // Standalone: the archive gets an activity and a task of its own
             // (see GuestActivity). The library stays behind in its own task, so
             // no shell of it is on screen under the guest.
-            if (LaunchMode.standalone(this@MainActivity)) {
+            if (LaunchMode.standalone(this@MainActivity, app.packageName)) {
                 GuestActivity.start(this@MainActivity, app.path, app.label, app.iconPath)
                 return
             }

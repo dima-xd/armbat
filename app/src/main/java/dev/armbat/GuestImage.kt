@@ -19,9 +19,10 @@ import java.util.zip.ZipFile
  *  * SMAA finds the edges and blends across them, which is the only way to
  *    smooth geometry the guest drew without multisampling.
  *
- * One setting for every archive, like the rest of the container's choices: the
- * effect is a property of the container's output path, not of one application.
- * A change takes effect on the next launch.
+ * The global mode is the default; an archive may override it, like the rest
+ * of the container's choices. The effect is a property of the container's
+ * output path, not of one application, so the pass itself is the same for
+ * every archive. A change takes effect on the next launch.
  */
 object GuestImage {
     private const val PREFS = "armbat.image"
@@ -70,8 +71,15 @@ object GuestImage {
     /** An answer and where it came from. */
     data class Detection(val api: Api, val fromArchive: Boolean)
 
-    fun mode(context: Context): Int {
+    fun mode(context: Context, packageName: String? = null): Int {
         val prefs = prefs(context)
+        if (packageName != null) {
+            val key = "$KEY_MODE.$packageName"
+            if (prefs.contains(key)) {
+                val override = prefs.getInt(key, -1)
+                if (override in MODE_OFF..MODE_SMAA) return override
+            }
+        }
         val stored = prefs.getInt(KEY_MODE, -1)
         if (stored in MODE_OFF..MODE_SMAA) return stored
         // A choice made while the setting was a single switch: it was either
@@ -79,8 +87,20 @@ object GuestImage {
         return if (prefs.getBoolean(KEY_SHARPEN, false)) MODE_SHARPEN else MODE_OFF
     }
 
+    fun modeOverride(context: Context, packageName: String): Int? {
+        val value = prefs(context).getInt("$KEY_MODE.$packageName", -1)
+        return if (value in MODE_OFF..MODE_SMAA) value else null
+    }
+
     fun setMode(context: Context, mode: Int) {
         prefs(context).edit().putInt(KEY_MODE, mode).apply()
+    }
+
+    fun setModeOverride(context: Context, packageName: String, mode: Int?) {
+        val key = "$KEY_MODE.$packageName"
+        val editor = prefs(context).edit()
+        if (mode == null) editor.remove(key) else editor.putInt(key, mode)
+        editor.apply()
     }
 
     /**

@@ -1743,6 +1743,7 @@ class GuestLauncher(private val host: Activity) {
         val virtualHeight: Int,
         val densityDpi: Int,
         val resolution: GuestScreen.Resolution,
+        val widescreen: Boolean,
         val refreshRate: Float,
         // The archive's own 64-bit activity image, when it ships one and no
         // 32-bit image. Such an archive is not a guest at all: this process's
@@ -1833,8 +1834,9 @@ class GuestLauncher(private val host: Activity) {
         // launch.
         val landscape = wantsLandscape(activity.screenOrientation)
         val resolution = GuestScreen.resolution(host, archivePackage)
+        val widescreen = GuestScreen.widescreen(host, archivePackage)
         val (virtualWidth, virtualHeight) =
-            virtualSize(resolution, targetSdk, landscape, supportsXLarge)
+            virtualSize(resolution, targetSdk, landscape, supportsXLarge, widescreen)
         val densityDpi = virtualDensity(resolution, minOf(virtualWidth, virtualHeight))
         val refreshRate = guestRefreshRate(GuestScreen.refreshRate(host, archivePackage))
         val screen = ApkResources.Screen(virtualWidth, virtualHeight, densityDpi)
@@ -1878,6 +1880,7 @@ class GuestLauncher(private val host: Activity) {
             virtualHeight = virtualHeight,
             densityDpi = densityDpi,
             resolution = resolution,
+            widescreen = widescreen,
             refreshRate = refreshRate,
             hostLibrary = hostLibrary,
         )
@@ -1969,7 +1972,7 @@ class GuestLauncher(private val host: Activity) {
         // and the native side takes it before that happens. The path is where
         // the run writes down the GL API it found, for the archive's page.
         GuestNatives.imageEnhance(
-            GuestImage.mode(host),
+            GuestImage.mode(host, prepared.packageName),
             GuestImage.record(host, prepared.packageName),
         )
         // Guest code reads /proc/self/cmdline to learn which of its own
@@ -3142,6 +3145,7 @@ class GuestLauncher(private val host: Activity) {
             session.prepared.targetSdk,
             landscape,
             session.prepared.supportsXLarge,
+            session.prepared.widescreen,
         )
         ArmbatLog.i(TAG, "guest screen rotated: ${width}x$height")
         val densityDpi = virtualDensity(resolution, minOf(width, height))
@@ -3496,6 +3500,7 @@ class GuestLauncher(private val host: Activity) {
         targetSdk: Int,
         landscape: Boolean,
         supportsXLarge: Boolean,
+        widescreen: Boolean,
     ): Pair<Int, Int> {
         if (resolution == GuestScreen.Resolution.NATIVE) {
             val (short, long) = GuestScreen.panelSize(host)
@@ -3513,7 +3518,7 @@ class GuestLauncher(private val host: Activity) {
                 else -> 1080 to 1920
             }
         }
-        if (!GuestScreen.widescreen(host)) {
+        if (!widescreen) {
             return if (landscape) long to short else short to long
         }
         val panel = host.resources.displayMetrics
