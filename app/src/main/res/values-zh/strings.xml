@@ -10,6 +10,7 @@
     <string name="section_general">通用</string>
     <string name="section_display">显示</string>
     <string name="section_app">此应用</string>
+    <string name="section_launch">启动</string>
     <string name="section_updates">更新</string>
     <string name="section_about">关于</string>
     <string name="language">语言</string>
@@ -105,6 +106,8 @@
     <string name="gl_api_mixed">1.x 和 2.0</string>
     <string name="gl_api_archive">%1$s（来自 APK）</string>
     <string name="display_inherit">全局 - %1$s</string>
+    <string name="reset_overrides">重置覆盖</string>
+    <string name="reset_overrides_summary">将屏幕和窗口的更改恢复为全局设置</string>
 
     <string name="updates">更新</string>
     <string name="update_check_now">检查更新</string>

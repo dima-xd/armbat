@@ -8,6 +8,7 @@
     <string name="section_general">GENERAL</string>
     <string name="section_display">PANTALLA</string>
     <string name="section_app">ESTA APLICACIÓN</string>
+    <string name="section_launch">INICIO</string>
     <string name="section_updates">ACTUALIZACIONES</string>
     <string name="section_about">ACERCA DE</string>
     <string name="language">Idioma</string>
@@ -104,6 +105,8 @@
     <string name="gl_api_mixed">1.x y 2.0</string>
     <string name="gl_api_archive">%1$s (del APK)</string>
     <string name="display_inherit">Global: %1$s</string>
+    <string name="reset_overrides">Restablecer cambios</string>
+    <string name="reset_overrides_summary">Devolver los cambios de pantalla y ventana a los ajustes globales</string>
 
     <string name="updates">Actualizaciones</string>
     <string name="update_check_now">Buscar actualizaciones</string>

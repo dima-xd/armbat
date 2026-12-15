@@ -25,11 +25,28 @@ object LaunchMode {
     private const val PREFS = "armbat.launch"
     private const val KEY_STANDALONE = "standalone"
 
-    fun standalone(context: Context): Boolean =
-        prefs(context).getBoolean(KEY_STANDALONE, true)
+    fun standalone(context: Context, packageName: String? = null): Boolean {
+        if (packageName != null) {
+            standaloneOverride(context, packageName)?.let { return it }
+        }
+        return prefs(context).getBoolean(KEY_STANDALONE, true)
+    }
+
+    fun standaloneOverride(context: Context, packageName: String): Boolean? {
+        val prefs = prefs(context)
+        val key = "$KEY_STANDALONE.$packageName"
+        return if (prefs.contains(key)) prefs.getBoolean(key, true) else null
+    }
 
     fun setStandalone(context: Context, on: Boolean) {
         prefs(context).edit().putBoolean(KEY_STANDALONE, on).apply()
+    }
+
+    fun setStandaloneOverride(context: Context, packageName: String, on: Boolean?) {
+        val key = "$KEY_STANDALONE.$packageName"
+        val editor = prefs(context).edit()
+        if (on == null) editor.remove(key) else editor.putBoolean(key, on)
+        editor.apply()
     }
 
     private fun prefs(context: Context) =

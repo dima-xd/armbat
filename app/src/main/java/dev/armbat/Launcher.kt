@@ -817,23 +817,40 @@ fun DetailsScreen(
 
 /**
  * The choices that belong to one archive rather than to the whole container:
- * the canvas it was made for, the rate it is paced at and the entries of its
- * own protection SDK that are kept out of the way.
+ * the canvas and window it was made for, the finished picture, and the entries
+ * of its own protection SDK that are kept out of the way.
+ *
+ * Display and window choices form one system: a value is either set for this
+ * archive or left on the global one, and the inherited value keeps following
+ * Settings as it changes. The reset row clears every such override at once.
  */
 @Composable
 fun PackageSettingsScreen(app: ApkInfo, onSilence: () -> Unit) {
     val context = LocalContext.current
-    // The package's own screen choices, read once per archive and kept here so
-    // the summary follows a pick without a trip through the shell. Null means
-    // "follow the global setting", and the row then names that setting.
+    // The package's own screen and window choices, read once per archive and
+    // kept here so the summary follows a pick without a trip through the shell.
+    // Null means "follow the global setting", and the row then names that
+    // setting.
+    var widescreen by remember(app.packageName) {
+        mutableStateOf(GuestScreen.widescreenOverride(context, app.packageName))
+    }
     var resolution by remember(app.packageName) {
         mutableStateOf(GuestScreen.resolutionOverride(context, app.packageName))
     }
     var refreshRate by remember(app.packageName) {
         mutableStateOf(GuestScreen.refreshOverride(context, app.packageName))
     }
+    var imageMode by remember(app.packageName) {
+        mutableStateOf(GuestImage.modeOverride(context, app.packageName))
+    }
+    var standalone by remember(app.packageName) {
+        mutableStateOf(LaunchMode.standaloneOverride(context, app.packageName))
+    }
+    var widescreenOpen by remember(app.packageName) { mutableStateOf(false) }
     var resolutionOpen by remember(app.packageName) { mutableStateOf(false) }
     var refreshRateOpen by remember(app.packageName) { mutableStateOf(false) }
+    var imageModeOpen by remember(app.packageName) { mutableStateOf(false) }
+    var standaloneOpen by remember(app.packageName) { mutableStateOf(false) }
     // The package's own network switch, read the same way.
     var networkEnabled by remember(app.packageName) {
         mutableStateOf(GuestNetwork.enabled(context, app.packageName))
@@ -843,8 +860,14 @@ fun PackageSettingsScreen(app: ApkInfo, onSilence: () -> Unit) {
         mutableStateOf(GuestServicesFramework.shown(context, app.packageName))
     }
     var frameworkOpen by remember(app.packageName) { mutableStateOf(false) }
+
+    val globalWidescreen = GuestScreen.widescreen(context, null)
     val globalResolution = GuestScreen.resolution(context, null)
     val globalRefreshRate = GuestScreen.refreshRate(context, null)
+    val globalImageMode = GuestImage.mode(context, null)
+    val globalStandalone = LaunchMode.standalone(context, null)
+    val overrideCount = listOf(widescreen, resolution, refreshRate, imageMode, standalone)
+        .count { it != null }
 
     Box(Modifier.fillMaxSize()) {
         Column(Modifier.fillMaxSize().background(HoloBlack)) {
@@ -852,6 +875,23 @@ fun PackageSettingsScreen(app: ApkInfo, onSilence: () -> Unit) {
             Box(Modifier.fillMaxWidth().height(1.dp).background(HoloBlue.copy(alpha = 0.7f)))
             Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
                 SectionLabel(stringResource(R.string.section_display))
+                SettingsRow(
+                    title = stringResource(R.string.widescreen),
+                    summary = if (widescreen == null) {
+                        stringResource(
+                            R.string.display_inherit,
+                            stringResource(
+                                if (globalWidescreen) R.string.widescreen_on else R.string.widescreen_off,
+                            ),
+                        )
+                    } else {
+                        stringResource(
+                            if (widescreen == true) R.string.widescreen_on else R.string.widescreen_off,
+                        )
+                    },
+                    onClick = { widescreenOpen = true },
+                )
+                HoloDivider()
                 // An engine that renders into its window draws what the window
                 // is worth, so the size belongs next to the archive that uses
                 // it. A package without a choice follows Settings.
@@ -873,6 +913,35 @@ fun PackageSettingsScreen(app: ApkInfo, onSilence: () -> Unit) {
                         refreshLabel(refreshRate ?: globalRefreshRate)
                     },
                     onClick = { refreshRateOpen = true },
+                )
+                HoloDivider()
+                SettingsRow(
+                    title = stringResource(R.string.image_effect),
+                    summary = if (imageMode == null) {
+                        stringResource(R.string.display_inherit, imageModeLabel(globalImageMode))
+                    } else {
+                        imageModeLabel(imageMode ?: globalImageMode)
+                    },
+                    onClick = { imageModeOpen = true },
+                )
+                SectionLabel(stringResource(R.string.section_launch))
+                // The window arrangement is chosen before the guest starts, so
+                // an override is read by the launcher at launch time.
+                SettingsRow(
+                    title = stringResource(R.string.own_window),
+                    summary = if (standalone == null) {
+                        stringResource(
+                            R.string.display_inherit,
+                            stringResource(
+                                if (globalStandalone) R.string.own_window_on else R.string.own_window_off,
+                            ),
+                        )
+                    } else {
+                        stringResource(
+                            if (standalone == true) R.string.own_window_on else R.string.own_window_off,
+                        )
+                    },
+                    onClick = { standaloneOpen = true },
                 )
                 SectionLabel(stringResource(R.string.section_app))
                 // The entries that keep this archive's own protection SDK out
@@ -914,7 +983,34 @@ fun PackageSettingsScreen(app: ApkInfo, onSilence: () -> Unit) {
                     ),
                     onClick = { networkOpen = true },
                 )
+                if (overrideCount > 0) {
+                    HoloDivider()
+                    SettingsRow(
+                        title = stringResource(R.string.reset_overrides),
+                        summary = stringResource(R.string.reset_overrides_summary),
+                        onClick = {
+                            AppSettings.resetOverrides(context, app.packageName)
+                            widescreen = null
+                            resolution = null
+                            refreshRate = null
+                            imageMode = null
+                            standalone = null
+                        },
+                    )
+                }
             }
+        }
+
+        if (widescreenOpen) {
+            PackageWidescreenDialog(
+                selected = widescreen,
+                onPick = {
+                    widescreenOpen = false
+                    widescreen = it
+                    GuestScreen.setWidescreenOverride(context, app.packageName, it)
+                },
+                onDismiss = { widescreenOpen = false },
+            )
         }
 
         if (resolutionOpen) {
@@ -938,6 +1034,30 @@ fun PackageSettingsScreen(app: ApkInfo, onSilence: () -> Unit) {
                     GuestScreen.setRefreshRate(context, app.packageName, it)
                 },
                 onDismiss = { refreshRateOpen = false },
+            )
+        }
+
+        if (imageModeOpen) {
+            PackageImageModeDialog(
+                selected = imageMode,
+                onPick = {
+                    imageModeOpen = false
+                    imageMode = it
+                    GuestImage.setModeOverride(context, app.packageName, it)
+                },
+                onDismiss = { imageModeOpen = false },
+            )
+        }
+
+        if (standaloneOpen) {
+            PackageStandaloneDialog(
+                selected = standalone,
+                onPick = {
+                    standaloneOpen = false
+                    standalone = it
+                    LaunchMode.setStandaloneOverride(context, app.packageName, it)
+                },
+                onDismiss = { standaloneOpen = false },
             )
         }
 
@@ -1464,7 +1584,7 @@ private fun imageModeLabel(mode: Int): String = when (mode) {
     else -> stringResource(R.string.image_effect_off)
 }
 
-/** The effect applied to the finished frame, one for every archive. */
+/** The effect applied to the finished frame by default for every archive. */
 @Composable
 private fun ImageModeDialog(
     selected: Int,
@@ -1559,6 +1679,84 @@ private fun PackageRefreshRateDialog(
     ChoiceDialog(
         title = stringResource(R.string.refresh_rate),
         options = options,
+        selected = selected,
+        onPick = onPick,
+        onDismiss = onDismiss,
+    )
+}
+
+/** The two values of widescreen with the global default as the first entry. */
+@Composable
+private fun PackageWidescreenDialog(
+    selected: Boolean?,
+    onPick: (Boolean?) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val context = LocalContext.current
+    val global = GuestScreen.widescreen(context, null)
+    val inherit = stringResource(
+        R.string.display_inherit,
+        stringResource(if (global) R.string.widescreen_on else R.string.widescreen_off),
+    )
+    ChoiceDialog(
+        title = stringResource(R.string.widescreen),
+        options = listOf<Pair<Boolean?, String>>(
+            null to inherit,
+            true to stringResource(R.string.widescreen_on),
+            false to stringResource(R.string.widescreen_off),
+        ),
+        selected = selected,
+        onPick = onPick,
+        onDismiss = onDismiss,
+    )
+}
+
+/** The post-processing modes with the global default as the first entry. */
+@Composable
+private fun PackageImageModeDialog(
+    selected: Int?,
+    onPick: (Int?) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val context = LocalContext.current
+    val inherit = stringResource(
+        R.string.display_inherit,
+        imageModeLabel(GuestImage.mode(context, null)),
+    )
+    ChoiceDialog(
+        title = stringResource(R.string.image_effect),
+        options = listOf<Pair<Int?, String>>(
+            null to inherit,
+            GuestImage.MODE_OFF to imageModeLabel(GuestImage.MODE_OFF),
+            GuestImage.MODE_SHARPEN to imageModeLabel(GuestImage.MODE_SHARPEN),
+            GuestImage.MODE_SMAA to imageModeLabel(GuestImage.MODE_SMAA),
+        ),
+        selected = selected,
+        onPick = onPick,
+        onDismiss = onDismiss,
+    )
+}
+
+/** The two window modes with the global default as the first entry. */
+@Composable
+private fun PackageStandaloneDialog(
+    selected: Boolean?,
+    onPick: (Boolean?) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val context = LocalContext.current
+    val global = LaunchMode.standalone(context, null)
+    val inherit = stringResource(
+        R.string.display_inherit,
+        stringResource(if (global) R.string.own_window_on else R.string.own_window_off),
+    )
+    ChoiceDialog(
+        title = stringResource(R.string.own_window),
+        options = listOf<Pair<Boolean?, String>>(
+            null to inherit,
+            true to stringResource(R.string.own_window_on),
+            false to stringResource(R.string.own_window_off),
+        ),
         selected = selected,
         onPick = onPick,
         onDismiss = onDismiss,
