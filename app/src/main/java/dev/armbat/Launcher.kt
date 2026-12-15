@@ -875,23 +875,6 @@ fun PackageSettingsScreen(app: ApkInfo, onSilence: () -> Unit) {
             Box(Modifier.fillMaxWidth().height(1.dp).background(HoloBlue.copy(alpha = 0.7f)))
             Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
                 SectionLabel(stringResource(R.string.section_display))
-                SettingsRow(
-                    title = stringResource(R.string.widescreen),
-                    summary = if (widescreen == null) {
-                        stringResource(
-                            R.string.display_inherit,
-                            stringResource(
-                                if (globalWidescreen) R.string.widescreen_on else R.string.widescreen_off,
-                            ),
-                        )
-                    } else {
-                        stringResource(
-                            if (widescreen == true) R.string.widescreen_on else R.string.widescreen_off,
-                        )
-                    },
-                    onClick = { widescreenOpen = true },
-                )
-                HoloDivider()
                 // An engine that renders into its window draws what the window
                 // is worth, so the size belongs next to the archive that uses
                 // it. A package without a choice follows Settings.
@@ -923,6 +906,23 @@ fun PackageSettingsScreen(app: ApkInfo, onSilence: () -> Unit) {
                         imageModeLabel(imageMode ?: globalImageMode)
                     },
                     onClick = { imageModeOpen = true },
+                )
+                SectionLabel(stringResource(R.string.section_experimental))
+                SettingsRow(
+                    title = stringResource(R.string.widescreen),
+                    summary = if (widescreen == null) {
+                        stringResource(
+                            R.string.display_inherit,
+                            stringResource(
+                                if (globalWidescreen) R.string.widescreen_on else R.string.widescreen_off,
+                            ),
+                        )
+                    } else {
+                        stringResource(
+                            if (widescreen == true) R.string.widescreen_on else R.string.widescreen_off,
+                        )
+                    },
+                    onClick = { widescreenOpen = true },
                 )
                 SectionLabel(stringResource(R.string.section_launch))
                 // The window arrangement is chosen before the guest starts, so
@@ -1174,15 +1174,6 @@ fun SettingsScreen(
                 )
 
                 SectionLabel(stringResource(R.string.section_display))
-                ToggleRow(
-                    title = stringResource(R.string.widescreen),
-                    summary = stringResource(
-                        if (widescreen) R.string.widescreen_on else R.string.widescreen_off,
-                    ),
-                    checked = widescreen,
-                    onToggle = { onWidescreen(!widescreen) },
-                )
-                HoloDivider()
                 // The two rows below describe the canvas and the pacing of every
                 // guest that has no entry of its own; an archive can override
                 // both in its details screen.
@@ -1206,6 +1197,15 @@ fun SettingsScreen(
                     title = stringResource(R.string.image_effect),
                     summary = imageModeLabel(imageMode),
                     onClick = { imageModeOpen = true },
+                )
+                SectionLabel(stringResource(R.string.section_experimental))
+                ToggleRow(
+                    title = stringResource(R.string.widescreen),
+                    summary = stringResource(
+                        if (widescreen) R.string.widescreen_on else R.string.widescreen_off,
+                    ),
+                    checked = widescreen,
+                    onToggle = { onWidescreen(!widescreen) },
                 )
                 // Rows for the updater only exist where it can act: a debug
                 // package cannot replace the release one, see Updates.enabled.

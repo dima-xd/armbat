@@ -7,6 +7,7 @@
     <string name="settings">Настройки</string>
     <string name="section_general">ОБЩИЕ</string>
     <string name="section_display">ЭКРАН</string>
+    <string name="section_experimental">ЭКСПЕРИМЕНТАЛЬНОЕ</string>
     <string name="section_app">ЭТО ПРИЛОЖЕНИЕ</string>
     <string name="section_launch">ЗАПУСК</string>
     <string name="section_updates">ОБНОВЛЕНИЯ</string>

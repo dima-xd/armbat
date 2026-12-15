@@ -7,6 +7,7 @@
     <string name="settings">Ajustes</string>
     <string name="section_general">GENERAL</string>
     <string name="section_display">PANTALLA</string>
+    <string name="section_experimental">EXPERIMENTAL</string>
     <string name="section_app">ESTA APLICACIÓN</string>
     <string name="section_launch">INICIO</string>
     <string name="section_updates">ACTUALIZACIONES</string>

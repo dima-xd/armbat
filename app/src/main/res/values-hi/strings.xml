@@ -7,6 +7,7 @@
     <string name="settings">सेटिंग्स</string>
     <string name="section_general">सामान्य</string>
     <string name="section_display">प्रदर्शन</string>
+    <string name="section_experimental">प्रयोगात्मक</string>
     <string name="section_app">यह ऐप</string>
     <string name="section_launch">लॉन्च</string>
     <string name="section_updates">अपडेट</string>
