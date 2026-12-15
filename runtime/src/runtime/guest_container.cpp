@@ -1440,9 +1440,19 @@ struct GuestContainer::Impl {
         // assumes its own API level and switches off every legacy behaviour:
         // it rejects ARMv5-era libraries with text relocations, and it stops
         // repairing DT_NEEDED entries that name an absolute path instead of a
-        // soname. Both are the difference between "the archive's own library
-        // loads" and "has text relocations".
-        bionic->SetTargetSdk(target_sdk);
+        // soname.
+        //
+        // Stop at the newest pre-M level. From 23 on the linker refuses any
+        // image whose segments it has to relocate (a non-PIC ARMv5 build puts
+        // tens of thousands of R_ARM_RELATIVE entries into .text) because
+        // rewriting a page the CPU executes defeats W^X on a real device. The
+        // arena executes no guest bytes -- Dynarmic interprets them -- so that
+        // ban protects nothing here, it only makes archives that every pre-M
+        // device ran unloadable. Staying below 23 also keeps the legacy
+        // DT_NEEDED and DT_SONAME repairs that such archives depend on. The
+        // value must be final before the first guest dlopen: the linker reopens
+        // a library whose stored SDK differs from the current one.
+        bionic->SetTargetSdk(std::min<std::uint32_t>(target_sdk, 22));
         // The platform libraries are not the device's: they are trampolines into
         // this table. Register the API implementations before the linker starts
         // resolving the application's imports through them.
