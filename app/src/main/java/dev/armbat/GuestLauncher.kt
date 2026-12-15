@@ -14,6 +14,7 @@ import android.content.IntentFilter
 import android.content.ServiceConnection
 import android.content.SharedPreferences
 import android.content.pm.ActivityInfo
+import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.content.res.Resources
@@ -1734,6 +1735,7 @@ class GuestLauncher(private val host: Activity) {
         val providers: Array<android.content.pm.ProviderInfo>?,
         val processName: String?,
         val targetSdk: Int,
+        val supportsXLarge: Boolean,
         val apkPath: String,
         val screenOrientation: Int,
         val packageName: String,
@@ -1790,6 +1792,8 @@ class GuestLauncher(private val host: Activity) {
         // guest's linker needs it to keep the behaviour this build was tested
         // against.
         val targetSdk = activity.applicationInfo?.targetSdkVersion ?: 0
+        val supportsXLarge = (activity.applicationInfo?.flags ?: 0) and
+            ApplicationInfo.FLAG_SUPPORTS_XLARGE_SCREENS != 0
         stage(LaunchStage.NATIVE)
         val native = nativeLibraries(apkPath)
         // A 64-bit archive names its activity's library in the manifest, the
@@ -1829,7 +1833,8 @@ class GuestLauncher(private val host: Activity) {
         // launch.
         val landscape = wantsLandscape(activity.screenOrientation)
         val resolution = GuestScreen.resolution(host, archivePackage)
-        val (virtualWidth, virtualHeight) = virtualSize(resolution, targetSdk, landscape)
+        val (virtualWidth, virtualHeight) =
+            virtualSize(resolution, targetSdk, landscape, supportsXLarge)
         val densityDpi = virtualDensity(resolution, minOf(virtualWidth, virtualHeight))
         val refreshRate = guestRefreshRate(GuestScreen.refreshRate(host, archivePackage))
         val screen = ApkResources.Screen(virtualWidth, virtualHeight, densityDpi)
@@ -1865,6 +1870,7 @@ class GuestLauncher(private val host: Activity) {
             providers = archivePackageInfo?.providers,
             processName = guestProcess,
             targetSdk = targetSdk,
+            supportsXLarge = supportsXLarge,
             apkPath = apkPath,
             screenOrientation = activity.screenOrientation,
             packageName = archivePackage,
@@ -3131,7 +3137,12 @@ class GuestLauncher(private val host: Activity) {
             return
         }
         val resolution = session.prepared.resolution
-        val (width, height) = virtualSize(resolution, session.prepared.targetSdk, landscape)
+        val (width, height) = virtualSize(
+            resolution,
+            session.prepared.targetSdk,
+            landscape,
+            session.prepared.supportsXLarge,
+        )
         ArmbatLog.i(TAG, "guest screen rotated: ${width}x$height")
         val densityDpi = virtualDensity(resolution, minOf(width, height))
         val metrics = android.util.DisplayMetrics()
@@ -3465,8 +3476,11 @@ class GuestLauncher(private val host: Activity) {
      *
      * Games of the Android 2.x/4.x era were laid out for a 480x800 "normal"
      * phone or a 720p panel, and draw their interface in display pixels; later
-     * ones expect a modern 1080p screen. The guest is given that size and the
-     * picture is then scaled to the real display. A fixed size in Settings
+     * ones expect a modern 1080p screen. Before API 9 xlarge support is off by
+     * default, so an archive from that era that declares it explicitly was
+     * built for the tablet/720p class, not for the WVGA phone; its assets may
+     * only carry a 1280x720 graphics config. The guest is given that size and
+     * the picture is then scaled to the real display. A fixed size in Settings
      * replaces the era's, and the panel's own pixels replace both (see
      * GuestScreen.Resolution).
      *
@@ -3481,6 +3495,7 @@ class GuestLauncher(private val host: Activity) {
         resolution: GuestScreen.Resolution,
         targetSdk: Int,
         landscape: Boolean,
+        supportsXLarge: Boolean,
     ): Pair<Int, Int> {
         if (resolution == GuestScreen.Resolution.NATIVE) {
             val (short, long) = GuestScreen.panelSize(host)
@@ -3492,6 +3507,7 @@ class GuestLauncher(private val host: Activity) {
             GuestScreen.Resolution.P1440 -> 1440 to 2560
             GuestScreen.Resolution.P2160 -> 2160 to 3840
             else -> when {
+                targetSdk < Build.VERSION_CODES.GINGERBREAD && supportsXLarge -> 720 to 1280
                 targetSdk <= Build.VERSION_CODES.KITKAT -> 480 to 800
                 targetSdk <= Build.VERSION_CODES.LOLLIPOP_MR1 -> 720 to 1280
                 else -> 1080 to 1920
