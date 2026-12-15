@@ -113,6 +113,11 @@ FIXED_API = {
 # table and the guest jumps to address zero. The names come from the NDK's own
 # GLES3 headers, so the shim still matches the toolchain it is built with.
 ES3_HEADERS = (
+    # Extension entry points live here, next to the ES3 core ones. A name the
+    # driver's extension string advertises must be exported by the shim too:
+    # an engine resolves it, keeps the pointer and calls it without a null
+    # check, so a missing name is a jump to address zero.
+    "GLES2/gl2ext.h",
     "GLES3/gl3.h",
     "GLES3/gl31.h",
     "GLES3/gl32.h",
