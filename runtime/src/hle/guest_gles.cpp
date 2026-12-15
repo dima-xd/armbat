@@ -3016,6 +3016,11 @@ void RegisterGlesFunctions(HleRegistry& registry) {
         }
         call.Return(program);
     });
+    // The driver is handed one contiguous copy of the source. A guest may split
+    // its shader into any number of strings, and a call dropped on an arbitrary
+    // count limit leaves the driver with no text at all: the compile then fails
+    // with an empty info log and a zero source length, which reads like a driver
+    // verdict instead of a call that never reached it.
     registry.Add("glShaderSource", [](HleCall& call) {
         static const auto function =
             Gl<void (*)(unsigned int, int, const char* const*, const int*)>("glShaderSource");
@@ -3023,7 +3028,13 @@ void RegisterGlesFunctions(HleRegistry& registry) {
             return;
         }
         const int count = static_cast<int>(call.Arg(1));
-        if (count <= 0 || count > 64) {
+        if (count <= 0 || count > 4096) {
+            static std::atomic<unsigned> dropped{0};
+            if (dropped.fetch_add(1, std::memory_order_relaxed) < 8) {
+                ARMBAT_LOG_WARN("Armbat",
+                                    "gles: glShaderSource shader=%u dropped, count=%d",
+                                    call.Arg(0), count);
+            }
             return;
         }
         std::vector<std::uint32_t> pointers(static_cast<std::size_t>(count), 0);
@@ -3040,37 +3051,38 @@ void RegisterGlesFunctions(HleRegistry& registry) {
         }
         // The sources are copied so the driver never scans guest memory looking
         // for a terminator it was not promised.
-        std::vector<std::string> copies(static_cast<std::size_t>(count));
-        std::vector<const char*> strings(static_cast<std::size_t>(count), nullptr);
-        std::vector<int> sizes(static_cast<std::size_t>(count), 0);
+        std::string source;
         for (int i = 0; i < count; ++i) {
-            if (pointers[static_cast<std::size_t>(i)] == 0) {
+            const std::uint32_t pointer = pointers[static_cast<std::size_t>(i)];
+            if (pointer == 0) {
                 continue;
             }
             if (lengths[static_cast<std::size_t>(i)] < 0) {
                 std::string text;
-                if (!call.ReadCString(pointers[static_cast<std::size_t>(i)], text, 1u << 20)) {
-                    RejectBuffer("glShaderSource", pointers[static_cast<std::size_t>(i)], 1);
+                if (!call.ReadCString(pointer, text, 1u << 20)) {
+                    RejectBuffer("glShaderSource", pointer, 1);
                     return;
                 }
-                copies[static_cast<std::size_t>(i)] = std::move(text);
+                source += text;
             } else {
                 const std::size_t length =
                     static_cast<std::size_t>(lengths[static_cast<std::size_t>(i)]);
-                const std::byte* source =
-                    call.Mapped(pointers[static_cast<std::size_t>(i)], length);
-                if (source == nullptr) {
-                    RejectBuffer("glShaderSource", pointers[static_cast<std::size_t>(i)], length);
+                const std::byte* text = call.Mapped(pointer, length);
+                if (text == nullptr) {
+                    RejectBuffer("glShaderSource", pointer, length);
                     return;
                 }
-                copies[static_cast<std::size_t>(i)].assign(
-                    reinterpret_cast<const char*>(source), length);
+                source.append(reinterpret_cast<const char*>(text), length);
             }
-            strings[static_cast<std::size_t>(i)] = copies[static_cast<std::size_t>(i)].data();
-            sizes[static_cast<std::size_t>(i)] =
-                static_cast<int>(copies[static_cast<std::size_t>(i)].size());
         }
-        function(call.Arg(0), count, strings.data(), sizes.data());
+        static std::atomic<unsigned> traced{0};
+        if (source.empty() && traced.fetch_add(1, std::memory_order_relaxed) < 8) {
+            ARMBAT_LOG_WARN("Armbat",
+                                "gles: glShaderSource shader=%u got an empty source, count=%d",
+                                call.Arg(0), count);
+        }
+        const char* text = source.c_str();
+        function(call.Arg(0), 1, &text, nullptr);
     });
     registry.Add("glCompileShader", [](HleCall& call) {
         static const auto function = Gl<void (*)(unsigned int)>("glCompileShader");
