@@ -119,7 +119,8 @@ only has to be copied into `android/obb/<package>/`, a save into `files/` or
 
 The dock has a second import for exactly those two files: an `.obb` or a `.zip`
 picked there is placed by the container itself, and the `.obb` is renamed to the
-version code the game will look up. Details and the four destinations are in
+version code the game will look up. A `.zip` opened from a file manager opens
+that placement panel directly. Details and the four destinations are in
 [guides/game-data.md](guides/game-data.md).
 
 Without "all files access" the folder cannot be read and the library stays empty

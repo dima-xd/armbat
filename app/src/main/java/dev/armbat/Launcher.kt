@@ -1584,8 +1584,8 @@ private fun Modifier.scrim(): Modifier {
  * A cache archive keeps the folder layout it was packed from, and the list names
  * the four layouts that actually occur instead of showing a file tree. Three of
  * them are addresses inside a game, so they carry the game as the second half of
- * the address; the fourth needs no game, because the archive's own
- * `Android/obb` and `Android/data` prefixes already name it.
+ * the address; the fourth sorts the archive by its contents: expansion files go
+ * to the obb tree, everything else to game data.
  */
 @Composable
 fun DataDialog(

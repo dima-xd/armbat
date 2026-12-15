@@ -176,7 +176,7 @@ class MainActivity : ComponentActivity() {
         pendingImport = viewArchive(intent)
     }
 
-    /** The URI of an APK handed over by a file manager, or null for a normal start. */
+    /** The URI of an archive handed over by a file manager, or null for a normal start. */
     private fun viewArchive(intent: Intent?): Uri? {
         when (intent?.action) {
             Intent.ACTION_VIEW, Intent.ACTION_INSTALL_PACKAGE -> Unit
@@ -780,9 +780,9 @@ class MainActivity : ComponentActivity() {
          *
          * A game reads its cache through paths the container maps, so the four
          * destinations are the four layouts that occur in the wild. The first
-         * one is the shared tree: the archive usually wraps its dump in a folder
-         * of its own, so [GuestData.shared] finds the `Android/obb` or
-         * `Android/data` part wherever it sits and drops everything above it.
+         * one is the shared tree: [GuestData.shared] strips any wrapper above
+         * `Android/obb` or `Android/data`, sends `.obb` entries into the obb
+         * tree, and puts the rest under game data.
          */
         suspend fun unpack(uri: Uri, name: String) {
             val app = zipApp
@@ -855,13 +855,18 @@ class MainActivity : ComponentActivity() {
                 try {
                     val zips = mutableListOf<Pair<Uri, String>>()
                     for (uri in uris) {
-                        val name = GuestData.displayName(this@MainActivity, uri) ?: continue
-                        val expansion = GuestData.expansion(name)
+                        val name = GuestData.displayName(this@MainActivity, uri)
+                        val zip = GuestData.isCacheArchive(this@MainActivity, uri, name)
+                        if (name == null && !zip) {
+                            continue
+                        }
+                        val shown = name ?: uri.lastPathSegment ?: "archive.zip"
+                        val expansion = GuestData.expansion(shown)
                         when {
-                            expansion != null -> placeExpansion(expansion, name, uri)
-                            name.endsWith(".zip", ignoreCase = true) -> zips += uri to name
+                            expansion != null -> placeExpansion(expansion, shown, uri)
+                            zip -> zips += uri to shown
                             else -> notice = Notice(
-                                context.getString(R.string.data_unknown, name),
+                                context.getString(R.string.data_unknown, shown),
                             )
                         }
                     }
@@ -907,13 +912,19 @@ class MainActivity : ComponentActivity() {
 
         // An archive opened from a file manager arrives as a VIEW intent with a
         // read grant for its content URI; the activity hands it over once and
-        // clears it so a recreation does not import the same file again. The
-        // handover is cleared only after the import finishes: clearing it first
-        // would change this effect's key and cancel the copy in flight.
+        // clears it so a recreation does not import the same file again. An APK
+        // joins the library, while a ZIP goes straight to the cache placement
+        // panel. The handover is cleared only after the import finishes:
+        // clearing it first would change this effect's key and cancel the copy
+        // in flight.
         val incoming = pendingImport
         LaunchedEffect(incoming) {
             val uri = incoming ?: return@LaunchedEffect
-            importArchive(uri)
+            if (GuestData.isCacheArchive(context, uri)) {
+                importData(listOf(uri))
+            } else {
+                importArchive(uri)
+            }
             pendingImport = null
         }
 
