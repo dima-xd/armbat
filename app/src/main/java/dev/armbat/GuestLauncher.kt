@@ -1113,6 +1113,7 @@ class GuestLauncher(private val host: Activity) {
         private var shiftY = 0f
         private val layers = SurfaceControl.Transaction()
         private var observing: ViewTreeObserver? = null
+        private var initialLayoutDone = false
 
         private val preDraw = ViewTreeObserver.OnPreDrawListener {
             // The SurfaceView rewrites its own layer when the position of its
@@ -1153,6 +1154,34 @@ class GuestLauncher(private val host: Activity) {
         override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
             super.onSizeChanged(w, h, oldw, oldh)
             fit()
+        }
+
+        override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {
+            super.onLayout(changed, left, top, right, bottom)
+            if (initialLayoutDone || width == 0 || height == 0) {
+                return
+            }
+            initialLayoutDone = true
+            // A guest that adds a view from its own onSizeChanged does so in the
+            // middle of this traversal. The platform records the layout request,
+            // then clears the force-layout flags while laying out that child at
+            // zero size, so no second pass follows; a real window gets one from
+            // the startup focus and insets changes, which an embedded decor never
+            // receives. Force a full follow-up pass after the first traversal.
+            post {
+                val decor = getChildAt(0) ?: return@post
+                forceLayoutTree(decor)
+                decor.requestLayout()
+            }
+        }
+
+        private fun forceLayoutTree(view: View) {
+            view.forceLayout()
+            if (view is ViewGroup) {
+                for (index in 0 until view.childCount) {
+                    forceLayoutTree(view.getChildAt(index))
+                }
+            }
         }
 
         override fun onAttachedToWindow() {
