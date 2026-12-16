@@ -6,6 +6,7 @@
 
     <string name="settings">सेटिंग्स</string>
     <string name="section_general">सामान्य</string>
+    <string name="section_personalization">व्यक्तिगतकरण</string>
     <string name="section_display">प्रदर्शन</string>
     <string name="section_experimental">प्रयोगात्मक</string>
     <string name="section_app">यह ऐप</string>
@@ -16,6 +17,18 @@
     <string name="language_system">सिस्टम डिफ़ॉल्ट</string>
     <string name="apps">ऐप्स</string>
     <string name="about">परिचय</string>
+    <string name="theme">थीम</string>
+    <string name="wallpaper">वॉलपेपर</string>
+    <string name="theme_original">Armbat Original</string>
+    <string name="theme_original_summary">Armbat का मूल रूप</string>
+    <string name="theme_kitkat">Android 4.4 KitKat</string>
+    <string name="theme_kitkat_summary">Android 4.4 का मूल Holo रूप</string>
+    <string name="wallpaper_picker_title">वॉलपेपर</string>
+    <string name="wallpaper_armbat">Armbat</string>
+    <string name="wallpaper_kitkat">KitKat</string>
+    <string name="wallpaper_custom">कस्टम छवि</string>
+    <string name="wallpaper_set">वॉलपेपर सेट करें</string>
+    <string name="wallpaper_pick_image">छवि चुनें</string>
     <string name="version_label">संस्करण</string>
     <string name="about_description">64-बिट Android पर 32-बिट ARM ऐप्स चलाता है।</string>
     <string name="section_links">लिंक</string>
