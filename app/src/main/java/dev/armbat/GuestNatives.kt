@@ -339,6 +339,22 @@ internal object GuestNatives {
     external fun setActivityParent(activity: Activity, parent: Activity): Boolean
 
     /**
+     * Reads the platform's IPackageManager handle, the static field an archive
+     * of the pre-API-33 era replaces with its own proxy.
+     *
+     * Returns null when the platform keeps the handle somewhere else.
+     */
+    external fun activityThreadPackageManager(): Any?
+
+    /**
+     * Writes the platform's IPackageManager handle back.
+     *
+     * The field is hidden from this application's classes, so native code
+     * reaches it, the same way and for the same reason as [setActivityParent].
+     */
+    external fun setActivityThreadPackageManager(manager: Any): Boolean
+
+    /**
      * Delivers a result the platform would have sent to the guest activity.
      *
      * A guest activity is attached by hand and has no ActivityClientRecord, so

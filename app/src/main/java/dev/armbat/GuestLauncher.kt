@@ -2829,7 +2829,16 @@ class GuestLauncher(private val host: Activity) {
             )
             method.isAccessible = true
             method.invoke(activity, requestCode, resultCode, data)
-        }.onFailure { ArmbatLog.w(TAG, "guest activity result: $it") }
+        }.onFailure {
+            // The wrapper alone says InvocationTargetException and nothing
+            // about which guest call failed; the cause is the guest's own.
+            val cause = it.cause ?: it
+            ArmbatLog.w(TAG, "guest activity result: $cause")
+            ArmbatLog.w(
+                TAG,
+                "guest activity result stack: " + android.util.Log.getStackTraceString(cause),
+            )
+        }
     }
 
     /**
@@ -3979,6 +3988,10 @@ class GuestLauncher(private val host: Activity) {
             runCatching { application.onCreate() }.onFailure {
                 ArmbatLog.w(TAG, "application onCreate ${application.javaClass.name}: $it")
             }
+            // onCreate is where an old archive installs its package manager
+            // proxy; the platform around it needs that proxy to understand the
+            // ABI of a newer interface than the archive was built for.
+            GuestPackageHook.adapt()
             // A protector's payload that never reached the class loader during
             // onCreate is still in memory; the activity needs it next.
             recoverProtectorDex(prepared, baseline)

@@ -1450,6 +1450,11 @@ void GuestKernel::NetTraceConnect(int fd, const std::string& peer, std::int64_t 
         trace.opened_ms.store(opened_ms, std::memory_order_relaxed);
         trace.first_tx.store(false, std::memory_order_relaxed);
         trace.first_rx.store(false, std::memory_order_relaxed);
+        trace.recv_calls.store(0, std::memory_order_relaxed);
+        trace.recv_empty.store(0, std::memory_order_relaxed);
+        trace.recv_eof.store(0, std::memory_order_relaxed);
+        trace.send_calls.store(0, std::memory_order_relaxed);
+        trace.send_empty.store(0, std::memory_order_relaxed);
         trace.active.store(true, std::memory_order_release);
         net_summary_ms_[fd].store(0, std::memory_order_relaxed);
     }
@@ -1516,6 +1521,32 @@ void GuestKernel::NetTraceFirstBytes(int fd, bool sending, const void* data,
                     peer, kind);
 }
 
+void GuestKernel::NetTraceCall(int fd, bool sending, std::int64_t result, int error) {
+    if (fd < 0 || fd >= kNetTraceSlots) {
+        return;
+    }
+    NetTrace& trace = net_trace_[fd];
+    const std::lock_guard lock(net_trace_mutex_);
+    if (!trace.active.load(std::memory_order_acquire)) {
+        return;
+    }
+    if (sending) {
+        trace.send_calls.fetch_add(1, std::memory_order_relaxed);
+        if (result <= 0) {
+            trace.send_empty.fetch_add(1, std::memory_order_relaxed);
+        }
+        return;
+    }
+    trace.recv_calls.fetch_add(1, std::memory_order_relaxed);
+    // A read of zero bytes is the peer closing, not an empty read: it belongs in
+    // its own column because it ends the conversation where EAGAIN only pauses it.
+    if (result == 0) {
+        trace.recv_eof.fetch_add(1, std::memory_order_relaxed);
+    } else if (result < 0 && (error == EAGAIN || error == EWOULDBLOCK)) {
+        trace.recv_empty.fetch_add(1, std::memory_order_relaxed);
+    }
+}
+
 void GuestKernel::NetTraceClose(int fd) {
     if (fd < 0 || fd >= kNetTraceSlots) {
         return;
@@ -1525,6 +1556,11 @@ void GuestKernel::NetTraceClose(int fd) {
     int owner_tid = 0;
     std::uint64_t tx = 0;
     std::uint64_t rx = 0;
+    std::uint64_t recv_calls = 0;
+    std::uint64_t recv_empty = 0;
+    std::uint64_t recv_eof = 0;
+    std::uint64_t send_calls = 0;
+    std::uint64_t send_empty = 0;
     std::int64_t life = 0;
     {
         // The whole slot is copied under the lock a connect resets it under: a
@@ -1538,13 +1574,25 @@ void GuestKernel::NetTraceClose(int fd) {
         owner_tid = trace.owner_tid;
         tx = trace.tx.load(std::memory_order_relaxed);
         rx = trace.rx.load(std::memory_order_relaxed);
+        recv_calls = trace.recv_calls.load(std::memory_order_relaxed);
+        recv_empty = trace.recv_empty.load(std::memory_order_relaxed);
+        recv_eof = trace.recv_eof.load(std::memory_order_relaxed);
+        send_calls = trace.send_calls.load(std::memory_order_relaxed);
+        send_empty = trace.send_empty.load(std::memory_order_relaxed);
         life = MonotonicMillis() - trace.opened_ms.load(std::memory_order_relaxed);
         net_summary_ms_[fd].store(0, std::memory_order_relaxed);
     }
-    ARMBAT_LOG_INFO("Armbat", "net fd=%d peer=%s owner=%d live=%lldms tx=%llu rx=%llu", fd,
-                    peer, owner_tid, static_cast<long long>(life),
+    ARMBAT_LOG_INFO("Armbat",
+                    "net fd=%d peer=%s owner=%d live=%lldms tx=%llu rx=%llu recv=%llu(%llu,%llu) "
+                    "send=%llu(%llu)",
+                    fd, peer, owner_tid, static_cast<long long>(life),
                     static_cast<unsigned long long>(tx),
-                    static_cast<unsigned long long>(rx));
+                    static_cast<unsigned long long>(rx),
+                    static_cast<unsigned long long>(recv_calls),
+                    static_cast<unsigned long long>(recv_empty),
+                    static_cast<unsigned long long>(recv_eof),
+                    static_cast<unsigned long long>(send_calls),
+                    static_cast<unsigned long long>(send_empty));
 }
 
 void GuestKernel::NetTraceSummary() {
@@ -1554,6 +1602,11 @@ void GuestKernel::NetTraceSummary() {
         char peer[48] = {};
         std::uint64_t tx = 0;
         std::uint64_t rx = 0;
+        std::uint64_t recv_calls = 0;
+        std::uint64_t recv_empty = 0;
+        std::uint64_t recv_eof = 0;
+        std::uint64_t send_calls = 0;
+        std::uint64_t send_empty = 0;
         std::int64_t age = 0;
         {
             // Everything this line reports is copied under the slot's lock, so
@@ -1564,6 +1617,11 @@ void GuestKernel::NetTraceSummary() {
             }
             tx = trace.tx.load(std::memory_order_relaxed);
             rx = trace.rx.load(std::memory_order_relaxed);
+            recv_calls = trace.recv_calls.load(std::memory_order_relaxed);
+            recv_empty = trace.recv_empty.load(std::memory_order_relaxed);
+            recv_eof = trace.recv_eof.load(std::memory_order_relaxed);
+            send_calls = trace.send_calls.load(std::memory_order_relaxed);
+            send_empty = trace.send_empty.load(std::memory_order_relaxed);
             age = now - trace.opened_ms.load(std::memory_order_relaxed);
             std::memcpy(peer, trace.peer, sizeof(peer));
             // A socket that just connected is normal; one that has lived through
@@ -1579,10 +1637,17 @@ void GuestKernel::NetTraceSummary() {
             }
             net_summary_ms_[fd].store(now, std::memory_order_relaxed);
         }
-        ARMBAT_LOG_INFO("Armbat", "net live fd=%d peer=%s age=%lldms tx=%llu rx=%llu", fd,
-                        peer, static_cast<long long>(age),
+        ARMBAT_LOG_INFO("Armbat",
+                        "net live fd=%d peer=%s age=%lldms tx=%llu rx=%llu recv=%llu(%llu,%llu) "
+                        "send=%llu(%llu)",
+                        fd, peer, static_cast<long long>(age),
                         static_cast<unsigned long long>(tx),
-                        static_cast<unsigned long long>(rx));
+                        static_cast<unsigned long long>(rx),
+                        static_cast<unsigned long long>(recv_calls),
+                        static_cast<unsigned long long>(recv_empty),
+                        static_cast<unsigned long long>(recv_eof),
+                        static_cast<unsigned long long>(send_calls),
+                        static_cast<unsigned long long>(send_empty));
     }
 }
 
@@ -2845,7 +2910,8 @@ std::int32_t GuestKernel::Dispatch(std::uint32_t number, const std::uint32_t* ar
             ForgetPendingModules(args[0], args[1]);
             armbat::UnregisterGuestMappings(args[0], args[1]);
             return 0;
-        }        return -EINVAL;
+        }
+        return -EINVAL;
 
     case kSysMsync:
         return memory_.Sync(args[0], args[1], static_cast<int>(args[2]));
@@ -3721,12 +3787,14 @@ std::int32_t GuestKernel::Dispatch(std::uint32_t number, const std::uint32_t* ar
         const ssize_t result = number == kSysSend
                                    ? ::send(fd, arena_.Ptr(buffer), length, flags)
                                    : ::recv(fd, arena_.Ptr(buffer), length, flags);
+        const int error = result < 0 ? errno : 0;
+        NetTraceCall(fd, number == kSysSend, result, error);
         if (result > 0) {
             NetTraceBytes(fd, number == kSysSend, result);
             NetTraceFirstBytes(fd, number == kSysSend, arena_.Ptr(buffer),
                                static_cast<std::size_t>(result));
         }
-        return result < 0 ? -errno : static_cast<std::int32_t>(result);
+        return result < 0 ? -error : static_cast<std::int32_t>(result);
     }
 
     case kSysSendto:
@@ -3762,10 +3830,12 @@ std::int32_t GuestKernel::Dispatch(std::uint32_t number, const std::uint32_t* ar
             }
             const ssize_t result = ::sendto(fd, arena_.Ptr(buffer), length, flags,
                                             reinterpret_cast<const sockaddr*>(&peer), peer_length);
+            const int error = result < 0 ? errno : 0;
+            NetTraceCall(fd, true, result, error);
             if (result > 0) {
                 NetTraceBytes(fd, true, result);
             }
-            return result < 0 ? -errno : static_cast<std::int32_t>(result);
+            return result < 0 ? -error : static_cast<std::int32_t>(result);
         }
         const std::uint32_t length_address = args[5];
         socklen_t peer_capacity = 0;
@@ -3786,8 +3856,10 @@ std::int32_t GuestKernel::Dispatch(std::uint32_t number, const std::uint32_t* ar
             ::recvfrom(fd, arena_.Ptr(buffer), length, flags,
                        length_address != 0 ? reinterpret_cast<sockaddr*>(&peer) : nullptr,
                        length_address != 0 ? &peer_length : nullptr);
+        const int error = result < 0 ? errno : 0;
+        NetTraceCall(fd, false, result, error);
         if (result < 0) {
-            return -errno;
+            return -error;
         }
         if (result > 0) {
             NetTraceBytes(fd, false, result);
@@ -3859,8 +3931,10 @@ std::int32_t GuestKernel::Dispatch(std::uint32_t number, const std::uint32_t* ar
         host.msg_flags = 0;
 
         const ssize_t result = sending ? ::sendmsg(fd, &host, flags) : ::recvmsg(fd, &host, flags);
+        const int error = result < 0 ? errno : 0;
+        NetTraceCall(fd, sending, result, error);
         if (result < 0) {
-            return -errno;
+            return -error;
         }
         if (result > 0) {
             NetTraceBytes(fd, sending, result);

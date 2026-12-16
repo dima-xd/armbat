@@ -1303,6 +1303,61 @@ Java_dev_armbat_GuestNatives_setActivityParent(JNIEnv* env, jclass /*self*/, job
                : JNI_FALSE;
 }
 
+// The platform's package manager handle: a static field of ActivityThread that
+// the whole process shares. An archive built for the pre-API-33 platform
+// replaces it with a proxy of its own (signature spoofing), and the container
+// adapts that proxy to the ABI the archive was built against (GuestPackageHook),
+// which needs both directions here. The field is hidden from this application's
+// classes, but JNI reaches it without the non-SDK policy in the way.
+namespace {
+
+jfieldID PackageManagerField(JNIEnv* env) {
+    jclass activity_thread = env->FindClass("android/app/ActivityThread");
+    if (activity_thread == nullptr) {
+        return nullptr;
+    }
+    jfieldID field = env->GetStaticFieldID(activity_thread, "sPackageManager",
+        "Landroid/content/pm/IPackageManager;");
+    env->DeleteLocalRef(activity_thread);
+    return field;
+}
+
+}  // namespace
+
+extern "C" JNIEXPORT jobject JNICALL
+Java_dev_armbat_GuestNatives_activityThreadPackageManager(JNIEnv* env, jclass /*self*/) {
+    jfieldID field = PackageManagerField(env);
+    if (field == nullptr) {
+        return nullptr;
+    }
+    jclass activity_thread = env->FindClass("android/app/ActivityThread");
+    if (activity_thread == nullptr) {
+        return nullptr;
+    }
+    jobject manager = env->GetStaticObjectField(activity_thread, field);
+    env->DeleteLocalRef(activity_thread);
+    return manager;
+}
+
+extern "C" JNIEXPORT jboolean JNICALL
+Java_dev_armbat_GuestNatives_setActivityThreadPackageManager(JNIEnv* env, jclass /*self*/,
+                                                             jobject manager) {
+    if (manager == nullptr) {
+        return JNI_FALSE;
+    }
+    jfieldID field = PackageManagerField(env);
+    if (field == nullptr) {
+        return JNI_FALSE;
+    }
+    jclass activity_thread = env->FindClass("android/app/ActivityThread");
+    if (activity_thread == nullptr) {
+        return JNI_FALSE;
+    }
+    env->SetStaticObjectField(activity_thread, field, manager);
+    env->DeleteLocalRef(activity_thread);
+    return JNI_TRUE;
+}
+
 // Delivers a result the framework would have dispatched itself.
 //
 // A guest activity is attached by hand and has no ActivityClientRecord, so

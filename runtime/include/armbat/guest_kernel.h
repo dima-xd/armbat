@@ -55,6 +55,11 @@ public:
     void NetTraceConnect(int fd, const std::string& peer, std::int64_t opened_ms);
     void NetTraceBytes(int fd, bool sending, std::int64_t bytes);
     void NetTraceFirstBytes(int fd, bool sending, const void* data, std::size_t size);
+    // Every read and write attempt, including the ones that moved nothing. A
+    // peer that answered once and went quiet and a guest that stopped asking for
+    // more look identical in the byte counters; the calls and their empty
+    // results are what tell a stalled transfer from an abandoned one.
+    void NetTraceCall(int fd, bool sending, std::int64_t result, int error);
     void NetTraceClose(int fd);
     // One line per connection that is still open and either moved bytes or has
     // outlived the watchdog tick: a socket the guest opened and forgot.
@@ -315,6 +320,15 @@ private:
         // never logged.
         std::atomic<bool> first_tx{false};
         std::atomic<bool> first_rx{false};
+        // Calls in each direction, with the ones that moved nothing kept apart:
+        // `recv=12(9,0)` is a guest polling a socket with no data, `recv=1(0,0)`
+        // is a guest that read once and never came back, which is the shape of a
+        // transfer its own protocol stack abandoned.
+        std::atomic<std::uint64_t> recv_calls{0};
+        std::atomic<std::uint64_t> recv_empty{0};
+        std::atomic<std::uint64_t> recv_eof{0};
+        std::atomic<std::uint64_t> send_calls{0};
+        std::atomic<std::uint64_t> send_empty{0};
         // Written once when the connection opens and read later by the watchdog.
         // Slot reuse is the reason the mutex below exists: a descriptor closed and
         // reopened in the same slot would otherwise be described by the peer of
