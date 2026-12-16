@@ -14,6 +14,7 @@ import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -445,26 +446,39 @@ fun HomeScreen(
 
             Box(Modifier.weight(1f)) {
                 when {
-                    apps.isEmpty() -> Column(
-                        Modifier.fillMaxSize(),
-                        verticalArrangement = Arrangement.Center,
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                    ) {
-                        Text(
-                            stringResource(R.string.empty_title),
-                            color = HoloText,
-                            fontSize = 16.sp,
-                            fontWeight = FontWeight.Bold,
-                            style = TextStyle(
-                                shadow = Shadow(Color.Black, Offset(0f, 2f), 4f),
-                            ),
-                        )
-                        Spacer(Modifier.height(6.dp))
-                        Text(
-                            stringResource(R.string.empty_hint),
-                            color = HoloDim,
-                            fontSize = 13.sp,
-                        )
+                    apps.isEmpty() -> BoxWithConstraints(Modifier.fillMaxSize()) {
+                        // A short window (a phone in landscape) still has to fit
+                        // the two lines under the art, so the art takes a share
+                        // of the height rather than a fixed size.
+                        val artHeight = minOf(280.dp, maxHeight * 0.55f)
+                        Column(
+                            Modifier.fillMaxSize(),
+                            verticalArrangement = Arrangement.Center,
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                        ) {
+                            Image(
+                                painter = painterResource(R.drawable.mascot),
+                                contentDescription = null,
+                                modifier = Modifier.height(artHeight),
+                                contentScale = ContentScale.Fit,
+                            )
+                            Spacer(Modifier.height(18.dp))
+                            Text(
+                                stringResource(R.string.empty_title),
+                                color = HoloText,
+                                fontSize = 16.sp,
+                                fontWeight = FontWeight.Bold,
+                                style = TextStyle(
+                                    shadow = Shadow(Color.Black, Offset(0f, 2f), 4f),
+                                ),
+                            )
+                            Spacer(Modifier.height(6.dp))
+                            Text(
+                                stringResource(R.string.empty_hint),
+                                color = HoloDim,
+                                fontSize = 13.sp,
+                            )
+                        }
                     }
 
                     filtering -> LazyVerticalGrid(
@@ -2336,6 +2350,13 @@ fun AboutScreen(appCount: Int, version: String) {
                     textAlign = TextAlign.Center,
                 )
                 Spacer(Modifier.height(14.dp))
+                Image(
+                    painter = painterResource(R.drawable.mascot),
+                    contentDescription = null,
+                    modifier = Modifier.height(240.dp),
+                    contentScale = ContentScale.Fit,
+                )
+                Spacer(Modifier.height(8.dp))
             }
 
             SectionLabel(stringResource(R.string.section_links))
