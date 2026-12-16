@@ -12,6 +12,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -64,6 +65,7 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.pluralStringResource
@@ -92,11 +94,11 @@ import java.util.Locale
 import kotlin.math.roundToInt
 
 internal val HoloBlack = Color(0xFF000000)
-internal val HoloText = Color(0xFFF2F2F2)
-internal val HoloDim = Color(0xFF9A9A9A)
+internal val HoloText = Color(0xFFFFFFFF)
+internal val HoloDim = Color(0xFFBEBEBE)
 internal val HoloBlue = Color(0xFF33B5E5)
-internal val HoloRow = Color(0xFF1A1A1A)
-internal val HoloRule = Color(0xFF2E2E2E)
+internal val HoloRow = Color(0xFF111111)
+internal val HoloRule = Color(0xFF333333)
 internal val HoloButtonFill = Color(0xFF2B2B2B)
 internal val HoloButtonRule = Color(0xFF5A5A5A)
 internal val HoloRust = Color(0xFFD9694E)
@@ -113,39 +115,12 @@ private const val ITEMS_PER_PAGE = COLUMNS * ROWS
  */
 @Composable
 fun LauncherWallpaper(modifier: Modifier = Modifier) {
-    Canvas(modifier) {
-        val width = size.width
-        val height = size.height
-        drawRect(Color(0xFF05070A))
-
-        fun glow(x: Float, y: Float, radius: Float, color: Color, alpha: Float) {
-            val center = Offset(width * x, height * y)
-            drawCircle(
-                brush = Brush.radialGradient(
-                    colors = listOf(color.copy(alpha = alpha), Color.Transparent),
-                    center = center,
-                    radius = radius,
-                ),
-                radius = radius,
-                center = center,
-            )
-        }
-
-        glow(0.52f, 0.06f, width * 1.05f, Color(0xFF6C8398), 0.55f)
-        glow(0.30f, 0.42f, width * 0.85f, Color(0xFF2F4A5C), 0.35f)
-        glow(0.06f, 0.78f, width * 0.70f, Color(0xFF1E6E6A), 0.55f)
-        glow(0.95f, 0.90f, width * 0.85f, Color(0xFF8C3546), 0.50f)
-        glow(0.72f, 0.62f, width * 0.60f, Color(0xFF4A3A55), 0.30f)
-
-        drawRect(
-            Brush.verticalGradient(
-                0f to HoloBlack.copy(alpha = 0.75f),
-                0.18f to Color.Transparent,
-                0.80f to Color.Transparent,
-                1f to HoloBlack.copy(alpha = 0.65f),
-            ),
-        )
-    }
+    Image(
+        painter = painterResource(R.drawable.kitkat_wallpaper),
+        contentDescription = null,
+        contentScale = ContentScale.Crop,
+        modifier = modifier,
+    )
 }
 
 /** The grey search field of the era; it filters the library as it is typed. */
@@ -156,33 +131,35 @@ fun SearchBar(
     focusRequester: FocusRequester,
     modifier: Modifier = Modifier,
 ) {
+    val frame = rememberNinePatch(R.drawable.search_frame)
     Box(
         modifier
             .fillMaxWidth()
-            .height(46.dp)
-            .clip(RoundedCornerShape(3.dp))
-            .background(Color(0xFF8F9397))
-            .border(1.dp, Color(0xFFC3C7CB), RoundedCornerShape(3.dp))
-            .padding(4.dp),
+            .height(40.dp)
+            .ninePatchBackground(frame)
+            .padding(start = 10.dp, end = 10.dp),
     ) {
         Row(
-            Modifier
-                .fillMaxSize()
-                .clip(RoundedCornerShape(2.dp))
-                .background(Color(0xFFA9ADB1))
-                .padding(horizontal = 8.dp),
+            Modifier.fillMaxSize(),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            SearchIcon(Modifier.size(22.dp))
-            Spacer(Modifier.width(8.dp))
+            Image(
+                painter = painterResource(R.drawable.ic_home_search_normal_holo),
+                contentDescription = null,
+                modifier = Modifier.size(24.dp),
+            )
+            Spacer(Modifier.width(10.dp))
             Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
                 if (query.isEmpty()) {
                     Text(
-                        stringResource(R.string.search_hint),
-                        color = Color(0xFF4B4F53),
-                        fontSize = 16.sp,
-                        fontWeight = FontWeight.Bold,
-                        fontStyle = FontStyle.Italic,
+                        "Armbat",
+                        color = Color.White.copy(alpha = 0.95f),
+                        fontSize = 18.sp,
+                        lineHeight = 22.sp,
+                        fontWeight = FontWeight.Normal,
+                        fontFamily = KitKatFont,
+                        letterSpacing = 0.sp,
+                        maxLines = 1,
                     )
                 }
                 BasicTextField(
@@ -190,12 +167,13 @@ fun SearchBar(
                     onValueChange = onQueryChange,
                     singleLine = true,
                     textStyle = TextStyle(
-                        color = Color(0xFF2C3034),
+                        color = Color.White,
                         fontSize = 16.sp,
-                        fontWeight = FontWeight.Bold,
+                        fontFamily = KitKatFont,
                     ),
-                    cursorBrush = SolidColor(Color(0xFF2C3034)),
+                    cursorBrush = SolidColor(Color.White),
                     modifier = Modifier
+                        .align(Alignment.CenterStart)
                         .fillMaxWidth()
                         .focusRequester(focusRequester),
                 )
@@ -203,11 +181,10 @@ fun SearchBar(
             if (query.isNotEmpty()) {
                 Text(
                     "×",
-                    color = Color(0xFF3A3E42),
+                    color = Color.White,
                     fontSize = 20.sp,
-                    fontWeight = FontWeight.Bold,
                     modifier = Modifier
-                        .clickable { onQueryChange("") }
+                        .kitKatClickable { onQueryChange("") }
                         .padding(horizontal = 6.dp),
                 )
             }
@@ -284,21 +261,21 @@ private fun LauncherTile(
         AppIcon(
             app,
             Modifier
-                .size(58.dp)
+                .size(48.dp)
                 .alpha(if (loading) 0.35f else 1f),
         )
-        Spacer(Modifier.height(5.dp))
+        Spacer(Modifier.height(2.dp))
         Text(
             app.label,
-            color = HoloText,
+            color = Color.White,
             fontSize = 12.sp,
             lineHeight = 14.sp,
-            fontWeight = FontWeight.Bold,
+            fontWeight = FontWeight.Normal,
             textAlign = TextAlign.Center,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
             style = TextStyle(
-                shadow = Shadow(Color.Black.copy(alpha = 0.9f), Offset(0f, 2f), 4f),
+                shadow = Shadow(Color.Black.copy(alpha = 0.85f), Offset(0f, 2f), 3f),
             ),
         )
     }
@@ -339,8 +316,8 @@ fun AppContextMenu(
         Column(
             Modifier
                 .width(232.dp)
-                .background(Color(0xFF232323))
-                .border(1.dp, Color(0xFF4A4A4A)),
+                .kitKatPopup()
+                .padding(vertical = 6.dp),
         ) {
             Text(
                 app.label,
@@ -351,11 +328,16 @@ fun AppContextMenu(
                 modifier = Modifier.fillMaxWidth().padding(
                     start = 14.dp,
                     end = 14.dp,
-                    top = 10.dp,
+                    top = 6.dp,
                     bottom = 6.dp,
                 ),
             )
-            Box(Modifier.fillMaxWidth().height(1.dp).background(HoloRule))
+            Box(
+                Modifier
+                    .fillMaxWidth()
+                    .height(1.dp)
+                    .ninePatchBackground(rememberNinePatch(R.drawable.list_divider_holo_dark)),
+            )
             for (entry in entries) {
                 Text(
                     entry.label,
@@ -363,11 +345,11 @@ fun AppContextMenu(
                     fontSize = 15.sp,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clickable {
+                        .kitKatClickable {
                             onDismiss()
                             entry.onClick()
                         }
-                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                        .padding(horizontal = 14.dp, vertical = 13.dp),
                 )
             }
         }
@@ -420,19 +402,39 @@ fun HomeScreen(
     onApps: () -> Unit,
 ) {
     val searchFocus = remember { FocusRequester() }
-    val pages = remember(apps) { apps.chunked(ITEMS_PER_PAGE) }
+    // Same idea as Launcher3's dynamic grid: larger screens get more cells
+    // instead of four rows stretched across the whole workspace.
+    val configuration = LocalConfiguration.current
+    val columns = maxOf(COLUMNS, (configuration.screenWidthDp / 86f).roundToInt())
+    val contentHeightDp = maxOf(320, configuration.screenHeightDp - 226)
+    val rows = maxOf(ROWS, (contentHeightDp / 100f).roundToInt())
+    val cellHeight = (contentHeightDp / rows).dp
+    val pages = remember(apps, columns, rows) { apps.chunked(columns * rows) }
     val pagerState = androidx.compose.foundation.pager.rememberPagerState { pages.size }
 
     Box(Modifier.fillMaxSize()) {
         LauncherWallpaper(Modifier.matchParentSize())
 
         Column(Modifier.fillMaxSize()) {
-            SearchBar(
-                query = query,
-                onQueryChange = onQueryChange,
-                focusRequester = searchFocus,
-                modifier = Modifier.padding(horizontal = 8.dp, vertical = 8.dp),
-            )
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(start = 8.dp, end = 14.dp, top = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Image(
+                    painter = painterResource(R.drawable.ic_launcher_foreground_ny),
+                    contentDescription = null,
+                    modifier = Modifier.size(60.dp),
+                )
+                Spacer(Modifier.width(2.dp))
+                SearchBar(
+                    query = query,
+                    onQueryChange = onQueryChange,
+                    focusRequester = searchFocus,
+                    modifier = Modifier.weight(1f),
+                )
+            }
 
             if (message.isNotEmpty()) {
                 Text(
@@ -482,12 +484,12 @@ fun HomeScreen(
                     }
 
                     filtering -> LazyVerticalGrid(
-                        columns = GridCells.Fixed(COLUMNS),
+                        columns = GridCells.Fixed(columns),
                         modifier = Modifier.fillMaxSize(),
-                        contentPadding = androidx.compose.foundation.layout.PaddingValues(4.dp),
+                        contentPadding = androidx.compose.foundation.layout.PaddingValues(0.dp),
                     ) {
                         items(apps, key = { it.path }) { app ->
-                            Box(Modifier.height(92.dp)) {
+                            Box(Modifier.height(cellHeight)) {
                                 LauncherTile(
                                     app = app,
                                     loading = running == app.path,
@@ -502,11 +504,11 @@ fun HomeScreen(
                         state = pagerState,
                         modifier = Modifier.fillMaxSize(),
                     ) { index ->
-                        Column(Modifier.fillMaxSize().padding(horizontal = 4.dp)) {
-                            for (row in 0 until ROWS) {
+                        Column(Modifier.fillMaxSize()) {
+                            for (row in 0 until rows) {
                                 Row(Modifier.weight(1f).fillMaxWidth()) {
-                                    for (column in 0 until COLUMNS) {
-                                        val app = pages[index].getOrNull(row * COLUMNS + column)
+                                    for (column in 0 until columns) {
+                                        val app = pages[index].getOrNull(row * columns + column)
                                         Box(Modifier.weight(1f).fillMaxHeight()) {
                                             if (app != null) {
                                                 LauncherTile(
@@ -549,12 +551,17 @@ private fun PageDots(current: Int, count: Int) {
         verticalAlignment = Alignment.CenterVertically,
     ) {
         repeat(count) { index ->
-            Box(
-                Modifier
-                    .padding(horizontal = 4.dp)
-                    .size(if (index == current) 7.dp else 6.dp)
-                    .clip(CircleShape)
-                    .background(if (index == current) Color.White else Color(0x66FFFFFF)),
+            Image(
+                painter = painterResource(
+                    if (index == current) R.drawable.ic_pageindicator_current
+                    else R.drawable.ic_pageindicator_default,
+                ),
+                contentDescription = null,
+                modifier = if (index == current) {
+                    Modifier.size(width = 15.dp, height = 15.dp)
+                } else {
+                    Modifier.padding(horizontal = 1.dp).size(width = 9.dp, height = 9.dp)
+                },
             )
         }
     }
@@ -572,8 +579,10 @@ private fun Dock(
     Row(
         Modifier
             .fillMaxWidth()
-            .padding(horizontal = 10.dp, vertical = 6.dp),
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
+            .height(72.dp)
+            .padding(horizontal = 4.dp),
+        horizontalArrangement = Arrangement.spacedBy(2.dp),
+        verticalAlignment = Alignment.CenterVertically,
     ) {
         DockSlot(Modifier.weight(1f), onClick = onSearch) { SearchIcon(it) }
         DockSlot(Modifier.weight(1f), onClick = onAddApk) { AddApkIcon(it.alpha(if (busy) 0.5f else 1f)) }
@@ -589,11 +598,11 @@ private fun DockSlot(
     onClick: () -> Unit,
     icon: @Composable (Modifier) -> Unit,
 ) {
-    Box(modifier.height(62.dp), contentAlignment = Alignment.Center) {
+    Box(modifier.height(72.dp), contentAlignment = Alignment.Center) {
         Box(
             Modifier
-                .size(56.dp)
-                .clickable(onClick = onClick),
+                .size(50.dp)
+                .kitKatClickable(onClick = onClick),
         ) {
             icon(Modifier.fillMaxSize())
         }
@@ -606,14 +615,31 @@ fun NavBar(onBack: () -> Unit, onHome: () -> Unit, onRecents: () -> Unit) {
     Row(
         Modifier
             .fillMaxWidth()
-            .background(HoloBlack)
-            .windowInsetsPadding(WindowInsets.navigationBars)
+            .background(Color.Black)
             .height(48.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        NavSlot(Modifier.weight(1f), onBack) { BackGlyph(Modifier.size(26.dp)) }
-        NavSlot(Modifier.weight(1f), onHome) { HomeGlyph(Modifier.size(24.dp)) }
-        NavSlot(Modifier.weight(1f), onRecents) { RecentsGlyph(Modifier.size(24.dp)) }
+        NavSlot(Modifier.weight(1f), onBack) {
+            Image(
+                painterResource(R.drawable.ic_sysbar_back),
+                contentDescription = null,
+                modifier = Modifier.height(48.dp),
+            )
+        }
+        NavSlot(Modifier.weight(1f), onHome) {
+            Image(
+                painterResource(R.drawable.ic_sysbar_home),
+                contentDescription = null,
+                modifier = Modifier.height(48.dp),
+            )
+        }
+        NavSlot(Modifier.weight(1f), onRecents) {
+            Image(
+                painterResource(R.drawable.ic_sysbar_recent),
+                contentDescription = null,
+                modifier = Modifier.height(48.dp),
+            )
+        }
     }
 }
 
@@ -624,7 +650,7 @@ private fun NavSlot(
     glyph: @Composable () -> Unit,
 ) {
     Box(
-        modifier.fillMaxHeight().clickable(onClick = onClick),
+        modifier.fillMaxHeight().kitKatClickable(onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
         glyph()
@@ -633,20 +659,43 @@ private fun NavSlot(
 
 @Composable
 private fun HoloDivider() {
-    Box(Modifier.fillMaxWidth().height(1.dp).background(HoloRule))
+    val line = rememberNinePatch(R.drawable.list_divider_holo_dark)
+    Box(Modifier.fillMaxWidth().height(1.dp).ninePatchBackground(line))
 }
 
 @Composable
-private fun HoloHeader(title: String) {
+private fun HoloHeader(title: String, onBack: (() -> Unit)? = null) {
     Column(Modifier.fillMaxWidth()) {
-        Text(
-            title,
-            color = HoloText,
-            fontSize = 20.sp,
-            fontWeight = FontWeight.Bold,
-            modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 14.dp, bottom = 10.dp),
-        )
-        Box(Modifier.fillMaxWidth().height(1.dp).background(HoloBlue.copy(alpha = 0.7f)))
+        Row(
+            Modifier.fillMaxWidth().height(48.dp).kitKatActionBar(),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (onBack != null) {
+                Box(
+                    Modifier
+                        .fillMaxHeight()
+                        .width(48.dp)
+                        .kitKatClickable(onClick = onBack),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Image(
+                        painterResource(R.drawable.ic_ab_back_holo_dark_am),
+                        contentDescription = null,
+                        modifier = Modifier.size(24.dp),
+                    )
+                }
+            }
+            Text(
+                title,
+                color = Color.White,
+                fontSize = 18.sp,
+                fontWeight = FontWeight.Normal,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(start = if (onBack == null) 16.dp else 4.dp, end = 16.dp),
+            )
+        }
+        Box(Modifier.fillMaxWidth().height(2.dp).background(HoloBlue))
     }
 }
 
@@ -655,18 +704,17 @@ private fun SectionLabel(text: String) {
     Text(
         text,
         color = HoloBlue,
-        fontSize = 11.sp,
-        fontWeight = FontWeight.Bold,
-        letterSpacing = 1.sp,
-        modifier = Modifier.padding(start = 16.dp, top = 16.dp, bottom = 6.dp),
+        fontSize = 14.sp,
+        fontWeight = FontWeight.Normal,
+        modifier = Modifier.padding(start = 16.dp, top = 18.dp, bottom = 6.dp),
     )
 }
 
 @Composable
 private fun InfoLine(label: String, value: String) {
-    Row(Modifier.fillMaxWidth().padding(vertical = 5.dp)) {
-        Text(label, color = HoloDim, fontSize = 12.sp, modifier = Modifier.width(90.dp))
-        Text(value, color = HoloText, fontSize = 13.sp)
+    Row(Modifier.fillMaxWidth().padding(vertical = 6.dp)) {
+        Text(label, color = HoloDim, fontSize = 13.sp, modifier = Modifier.width(96.dp))
+        Text(value, color = HoloText, fontSize = 14.sp)
     }
 }
 
@@ -693,20 +741,57 @@ private fun HoloButton(
     modifier: Modifier = Modifier,
     onClick: () -> Unit,
 ) {
+    val source = remember { MutableInteractionSource() }
+    val pressed by source.collectIsPressedAsState()
+    val background = rememberNinePatch(
+        when {
+            !enabled -> R.drawable.btn_default_disabled_holo_dark
+            pressed -> R.drawable.btn_default_pressed_holo_dark
+            else -> R.drawable.btn_default_normal_holo_dark
+        },
+    )
     Box(
         modifier
-            .height(44.dp)
-            .border(1.dp, if (enabled) HoloButtonRule else HoloRule)
-            .background(HoloButtonFill)
-            .clickable(enabled = enabled, onClick = onClick),
+            .height(48.dp)
+            .ninePatchBackground(background)
+            .clickable(
+                interactionSource = source,
+                indication = null,
+                enabled = enabled,
+                onClick = onClick,
+            )
+            .padding(horizontal = 16.dp),
         contentAlignment = Alignment.Center,
     ) {
         Text(
-            label,
+            label.uppercase(Locale.getDefault()),
             color = if (enabled) HoloText else HoloDim,
-            fontSize = 13.sp,
+            fontSize = 14.sp,
             fontWeight = FontWeight.Bold,
-            letterSpacing = 1.sp,
+        )
+    }
+}
+
+/** A Holo dark dialog button: uppercase blue label with a pressed selector. */
+@Composable
+private fun DialogAction(
+    text: String,
+    color: Color = HoloBlue,
+    enabled: Boolean = true,
+    onClick: () -> Unit,
+) {
+    Box(
+        Modifier
+            .kitKatClickable(enabled = enabled, onClick = onClick)
+            .padding(horizontal = 10.dp, vertical = 10.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text.uppercase(Locale.getDefault()),
+            color = if (enabled) color else HoloDim,
+            fontSize = 14.sp,
+            fontWeight = FontWeight.Bold,
+            letterSpacing = 0.5.sp,
         )
     }
 }
@@ -746,14 +831,15 @@ fun DetailsScreen(
     app: ApkInfo,
     launching: Boolean,
     launchError: String,
+    onBack: () -> Unit,
     onLaunch: () -> Unit,
     onDelete: () -> Unit,
 ) {
     val context = LocalContext.current
     Box(Modifier.fillMaxSize()) {
         Column(Modifier.fillMaxSize().background(HoloBlack)) {
+            HoloHeader(app.label, onBack)
             PackageHeader(app)
-            Box(Modifier.fillMaxWidth().height(1.dp).background(HoloBlue.copy(alpha = 0.7f)))
 
             Column(
                 Modifier
@@ -839,7 +925,7 @@ fun DetailsScreen(
  * Settings as it changes. The reset row clears every such override at once.
  */
 @Composable
-fun PackageSettingsScreen(app: ApkInfo, onSilence: () -> Unit) {
+fun PackageSettingsScreen(app: ApkInfo, onBack: () -> Unit, onSilence: () -> Unit) {
     val context = LocalContext.current
     // The package's own screen and window choices, read once per archive and
     // kept here so the summary follows a pick without a trip through the shell.
@@ -885,8 +971,8 @@ fun PackageSettingsScreen(app: ApkInfo, onSilence: () -> Unit) {
 
     Box(Modifier.fillMaxSize()) {
         Column(Modifier.fillMaxSize().background(HoloBlack)) {
+            HoloHeader(app.label, onBack)
             PackageHeader(app)
-            Box(Modifier.fillMaxWidth().height(1.dp).background(HoloBlue.copy(alpha = 0.7f)))
             Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
                 SectionLabel(stringResource(R.string.section_display))
                 // An engine that renders into its window draws what the window
@@ -1147,6 +1233,7 @@ fun SettingsScreen(
     onChannel: (String) -> Unit,
     onCheckUpdates: () -> Unit,
     onAbout: () -> Unit,
+    onBack: () -> Unit,
 ) {
     var languageOpen by remember { mutableStateOf(false) }
     var logLevelOpen by remember { mutableStateOf(false) }
@@ -1157,7 +1244,7 @@ fun SettingsScreen(
 
     Box(Modifier.fillMaxSize()) {
         Column(Modifier.fillMaxSize().background(HoloBlack)) {
-            HoloHeader(stringResource(R.string.settings))
+            HoloHeader(stringResource(R.string.settings), onBack)
             Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
                 SectionLabel(stringResource(R.string.section_general))
                 SettingsRow(
@@ -1323,10 +1410,15 @@ fun SettingsScreen(
  * what is edited here is exactly what the file holds.
  */
 @Composable
-fun SilenceEditorScreen(packageName: String, title: String, onDone: () -> Unit) {
+fun SilenceEditorScreen(
+    packageName: String,
+    title: String,
+    onDone: () -> Unit,
+    onBack: () -> Unit = onDone,
+) {
     var text by remember(packageName) { mutableStateOf(Silence.effective(packageName) ?: "") }
     Column(Modifier.fillMaxSize().background(HoloBlack)) {
-        HoloHeader(title)
+        HoloHeader(title, onBack)
         Column(Modifier.weight(1f).padding(horizontal = 16.dp, vertical = 12.dp)) {
             Text(
                 packageName,
@@ -1341,13 +1433,12 @@ fun SilenceEditorScreen(packageName: String, title: String, onDone: () -> Unit) 
                 Modifier
                     .fillMaxWidth()
                     .weight(1f)
-                    .background(HoloRow)
-                    .border(1.dp, HoloRule),
+                    .kitKatTextArea(),
             ) {
                 BasicTextField(
                     value = text,
                     onValueChange = { text = it },
-                    modifier = Modifier.fillMaxSize().padding(12.dp),
+                    modifier = Modifier.fillMaxSize(),
                     textStyle = TextStyle(
                         color = HoloText,
                         fontSize = 13.sp,
@@ -1430,14 +1521,14 @@ private fun SettingsRow(title: String, summary: String, onClick: () -> Unit) {
     Row(
         Modifier
             .fillMaxWidth()
-            .heightIn(min = 68.dp)
-            .clickable(onClick = onClick)
-            .padding(horizontal = 16.dp, vertical = 10.dp),
+            .heightIn(min = 72.dp)
+            .kitKatClickable(onClick = onClick)
+            .padding(horizontal = 16.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(Modifier.weight(1f)) {
-            Text(title, color = HoloText, fontSize = 16.sp)
-            Spacer(Modifier.height(2.dp))
+            Text(title, color = HoloText, fontSize = 16.sp, fontWeight = FontWeight.Normal)
+            Spacer(Modifier.height(3.dp))
             Text(summary, color = HoloDim, fontSize = 13.sp)
         }
         Spacer(Modifier.width(12.dp))
@@ -1459,26 +1550,25 @@ private fun ToggleRow(
     Row(
         Modifier
             .fillMaxWidth()
-            .heightIn(min = 68.dp)
-            .clickable(onClick = onToggle)
-            .padding(horizontal = 16.dp, vertical = 10.dp),
+            .heightIn(min = 72.dp)
+            .kitKatClickable(onClick = onToggle)
+            .padding(horizontal = 16.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(Modifier.weight(1f)) {
-            Text(title, color = HoloText, fontSize = 16.sp)
-            Spacer(Modifier.height(2.dp))
+            Text(title, color = HoloText, fontSize = 16.sp, fontWeight = FontWeight.Normal)
+            Spacer(Modifier.height(3.dp))
             Text(summary, color = HoloDim, fontSize = 13.sp)
         }
         Spacer(Modifier.width(12.dp))
-        Box(
-            Modifier
-                .size(18.dp)
-                .border(1.dp, if (checked) HoloBlue else HoloRule),
-        ) {
-            if (checked) {
-                Box(Modifier.fillMaxSize().padding(4.dp).background(HoloBlue))
-            }
-        }
+        Image(
+            painter = painterResource(
+                if (checked) R.drawable.btn_check_on_holo_dark
+                else R.drawable.btn_check_off_holo_dark,
+            ),
+            contentDescription = null,
+            modifier = Modifier.size(32.dp),
+        )
     }
 }
 
@@ -1843,14 +1933,13 @@ fun DataDialog(
         Column(
             Modifier
                 .width(300.dp)
-                .background(Color(0xFF232323))
-                .border(1.dp, Color(0xFF4A4A4A)),
+                .kitKatDialog(),
         ) {
             Text(
                 stringResource(R.string.data_unpack_title),
                 color = HoloBlue,
-                fontSize = 17.sp,
-                fontWeight = FontWeight.Bold,
+                fontSize = 20.sp,
+                fontWeight = FontWeight.Normal,
                 modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 18.dp, bottom = 4.dp),
             )
             Text(
@@ -1880,26 +1969,15 @@ fun DataDialog(
                 Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 12.dp),
                 horizontalArrangement = Arrangement.End,
             ) {
-                Text(
-                    stringResource(R.string.cancel),
-                    color = HoloBlue,
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.Bold,
-                    letterSpacing = 1.sp,
-                    modifier = Modifier
-                        .clickable(onClick = onDismiss)
-                        .padding(8.dp),
+                DialogAction(
+                    text = stringResource(R.string.cancel),
+                    onClick = onDismiss,
                 )
-                Spacer(Modifier.width(20.dp))
-                Text(
-                    stringResource(R.string.data_unpack),
-                    color = if (ready) HoloBlue else HoloDim,
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.Bold,
-                    letterSpacing = 1.sp,
-                    modifier = Modifier
-                        .clickable(enabled = ready, onClick = onUnpack)
-                        .padding(8.dp),
+                Spacer(Modifier.width(8.dp))
+                DialogAction(
+                    text = stringResource(R.string.data_unpack),
+                    enabled = ready,
+                    onClick = onUnpack,
                 )
             }
         }
@@ -1967,14 +2045,13 @@ fun DataProgressDialog(name: String, percent: Int, onCancel: () -> Unit) {
         Column(
             Modifier
                 .width(300.dp)
-                .background(Color(0xFF232323))
-                .border(1.dp, Color(0xFF4A4A4A)),
+                .kitKatDialog(),
         ) {
             Text(
                 stringResource(R.string.data_progress_title),
                 color = HoloBlue,
-                fontSize = 17.sp,
-                fontWeight = FontWeight.Bold,
+                fontSize = 20.sp,
+                fontWeight = FontWeight.Normal,
                 modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 18.dp, bottom = 4.dp),
             )
             Text(
@@ -1985,26 +2062,24 @@ fun DataProgressDialog(name: String, percent: Int, onCancel: () -> Unit) {
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.padding(horizontal = 20.dp),
             )
+            KitKatProgressBar(
+                progress = percent / 100f,
+                modifier = Modifier.padding(horizontal = 20.dp, vertical = 10.dp).fillMaxWidth(),
+            )
             Text(
                 stringResource(R.string.data_progress_percent, percent.coerceIn(0, 100)),
                 color = HoloText,
                 fontSize = 15.sp,
-                modifier = Modifier.padding(horizontal = 20.dp, vertical = 10.dp),
+                modifier = Modifier.padding(horizontal = 20.dp, vertical = 6.dp),
             )
             HoloDivider()
             Row(
                 Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 12.dp),
                 horizontalArrangement = Arrangement.End,
             ) {
-                Text(
-                    stringResource(R.string.cancel),
-                    color = HoloBlue,
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.Bold,
-                    letterSpacing = 1.sp,
-                    modifier = Modifier
-                        .clickable(onClick = onCancel)
-                        .padding(8.dp),
+                DialogAction(
+                    text = stringResource(R.string.cancel),
+                    onClick = onCancel,
                 )
             }
         }
@@ -2030,22 +2105,21 @@ private fun <T> ChoiceDialog(
         Column(
             Modifier
                 .width(300.dp)
-                .background(Color(0xFF232323))
-                .border(1.dp, Color(0xFF4A4A4A)),
+                .kitKatDialog(),
         ) {
             Text(
                 title,
                 color = HoloBlue,
-                fontSize = 17.sp,
-                fontWeight = FontWeight.Bold,
+                fontSize = 20.sp,
+                fontWeight = FontWeight.Normal,
                 modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 18.dp, bottom = 10.dp),
             )
             for ((value, label) in options) {
                 Row(
                     Modifier
                         .fillMaxWidth()
-                        .height(48.dp)
-                        .clickable { onPick(value) }
+                        .height(52.dp)
+                        .kitKatClickable { onPick(value) }
                         .padding(horizontal = 20.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
@@ -2063,15 +2137,9 @@ private fun <T> ChoiceDialog(
                 Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 14.dp),
                 horizontalArrangement = Arrangement.End,
             ) {
-                Text(
-                    stringResource(R.string.cancel),
-                    color = HoloBlue,
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.Bold,
-                    letterSpacing = 1.sp,
-                    modifier = Modifier
-                        .clickable(onClick = onDismiss)
-                        .padding(8.dp),
+                DialogAction(
+                    text = stringResource(R.string.cancel),
+                    onClick = onDismiss,
                 )
             }
         }
@@ -2095,14 +2163,13 @@ fun MessageDialog(title: String, text: String?, onDismiss: () -> Unit) {
         Column(
             Modifier
                 .width(300.dp)
-                .background(Color(0xFF232323))
-                .border(1.dp, Color(0xFF4A4A4A)),
+                .kitKatDialog(),
         ) {
             Text(
                 title,
                 color = HoloBlue,
-                fontSize = 17.sp,
-                fontWeight = FontWeight.Bold,
+                fontSize = 20.sp,
+                fontWeight = FontWeight.Normal,
                 modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 18.dp, bottom = 8.dp),
             )
             if (!text.isNullOrEmpty()) {
@@ -2121,15 +2188,9 @@ fun MessageDialog(title: String, text: String?, onDismiss: () -> Unit) {
                 Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 14.dp),
                 horizontalArrangement = Arrangement.End,
             ) {
-                Text(
-                    stringResource(R.string.ok),
-                    color = HoloBlue,
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.Bold,
-                    letterSpacing = 1.sp,
-                    modifier = Modifier
-                        .clickable(onClick = onDismiss)
-                        .padding(8.dp),
+                DialogAction(
+                    text = stringResource(R.string.ok),
+                    onClick = onDismiss,
                 )
             }
         }
@@ -2158,14 +2219,13 @@ fun ConfirmDialog(
         Column(
             Modifier
                 .width(300.dp)
-                .background(Color(0xFF232323))
-                .border(1.dp, Color(0xFF4A4A4A)),
+                .kitKatDialog(),
         ) {
             Text(
                 title,
                 color = HoloBlue,
-                fontSize = 17.sp,
-                fontWeight = FontWeight.Bold,
+                fontSize = 20.sp,
+                fontWeight = FontWeight.Normal,
                 modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 18.dp, bottom = 8.dp),
             )
             if (!text.isNullOrEmpty()) {
@@ -2183,26 +2243,15 @@ fun ConfirmDialog(
                 horizontalArrangement = Arrangement.End,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text(
-                    stringResource(R.string.cancel),
-                    color = HoloDim,
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.Bold,
-                    letterSpacing = 1.sp,
-                    modifier = Modifier
-                        .clickable(onClick = onDismiss)
-                        .padding(8.dp),
+                DialogAction(
+                    text = stringResource(R.string.cancel),
+                    onClick = onDismiss,
                 )
-                Spacer(Modifier.width(10.dp))
-                Text(
-                    confirm,
-                    color = HoloRust,
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.Bold,
-                    letterSpacing = 1.sp,
-                    modifier = Modifier
-                        .clickable(onClick = onConfirm)
-                        .padding(8.dp),
+                Spacer(Modifier.width(8.dp))
+                DialogAction(
+                    text = confirm,
+                    color = HoloBlue,
+                    onClick = onConfirm,
                 )
             }
         }
@@ -2234,14 +2283,13 @@ fun UpdateDialog(
         Column(
             Modifier
                 .width(300.dp)
-                .background(Color(0xFF232323))
-                .border(1.dp, Color(0xFF4A4A4A)),
+                .kitKatDialog(),
         ) {
             Text(
                 stringResource(R.string.update_title),
                 color = HoloBlue,
-                fontSize = 17.sp,
-                fontWeight = FontWeight.Bold,
+                fontSize = 20.sp,
+                fontWeight = FontWeight.Normal,
                 modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 18.dp, bottom = 8.dp),
             )
             Text(
@@ -2256,14 +2304,10 @@ fun UpdateDialog(
                 modifier = Modifier.padding(start = 20.dp, end = 20.dp, bottom = 16.dp),
             )
             if (busy) {
-                Box(Modifier.fillMaxWidth().height(2.dp).background(HoloRule)) {
-                    Box(
-                        Modifier
-                            .fillMaxHeight()
-                            .fillMaxWidth(download / 100f)
-                            .background(HoloBlue),
-                    )
-                }
+                KitKatProgressBar(
+                    progress = download / 100f,
+                    modifier = Modifier.padding(horizontal = 20.dp).fillMaxWidth(),
+                )
             }
             HoloDivider()
             Row(
@@ -2271,26 +2315,16 @@ fun UpdateDialog(
                 horizontalArrangement = Arrangement.End,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text(
-                    stringResource(R.string.update_later),
-                    color = if (busy) HoloDim else HoloDim.copy(alpha = 0.85f),
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.Bold,
-                    letterSpacing = 1.sp,
-                    modifier = Modifier
-                        .clickable(enabled = !busy, onClick = onDismiss)
-                        .padding(8.dp),
+                DialogAction(
+                    text = stringResource(R.string.update_later),
+                    enabled = !busy,
+                    onClick = onDismiss,
                 )
-                Spacer(Modifier.width(10.dp))
-                Text(
-                    stringResource(R.string.update_now),
-                    color = if (busy) HoloDim else HoloBlue,
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.Bold,
-                    letterSpacing = 1.sp,
-                    modifier = Modifier
-                        .clickable(enabled = !busy, onClick = onInstall)
-                        .padding(8.dp),
+                Spacer(Modifier.width(8.dp))
+                DialogAction(
+                    text = stringResource(R.string.update_now),
+                    enabled = !busy,
+                    onClick = onInstall,
                 )
             }
         }
@@ -2298,7 +2332,7 @@ fun UpdateDialog(
 }
 
 @Composable
-fun AboutScreen(appCount: Int, version: String) {
+fun AboutScreen(appCount: Int, version: String, onBack: () -> Unit = {}) {
     val context = LocalContext.current
     val openLink = { url: String ->
         runCatching {
@@ -2307,7 +2341,7 @@ fun AboutScreen(appCount: Int, version: String) {
         Unit
     }
     Column(Modifier.fillMaxSize().background(HoloBlack)) {
-        HoloHeader(stringResource(R.string.about))
+        HoloHeader(stringResource(R.string.about), onBack)
         Column(
             Modifier
                 .weight(1f)
@@ -2410,10 +2444,10 @@ fun AboutScreen(appCount: Int, version: String) {
 private fun AppMark() {
     Box(
         Modifier
-            .size(88.dp)
-            .clip(RoundedCornerShape(20.dp))
+            .size(72.dp)
+            .clip(RoundedCornerShape(8.dp))
             .background(Color.White)
-            .border(1.dp, Color(0xFFB9B9C6), RoundedCornerShape(20.dp)),
+            .border(1.dp, Color(0xFFB9B9C6), RoundedCornerShape(8.dp)),
         contentAlignment = Alignment.Center,
     ) {
         Image(
@@ -2434,7 +2468,8 @@ private fun AboutLinkRow(
     Row(
         Modifier
             .fillMaxWidth()
-            .clickable(onClick = onClick)
+            .heightIn(min = 64.dp)
+            .kitKatClickable(onClick = onClick)
             .padding(horizontal = 16.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -2462,17 +2497,14 @@ private fun AboutLinkRow(
 
 @Composable
 private fun RadioMark(selected: Boolean) {
-    Box(
-        Modifier
-            .size(20.dp)
-            .clip(CircleShape)
-            .border(2.dp, if (selected) HoloBlue else Color(0xFF6A6A6A), CircleShape),
-        contentAlignment = Alignment.Center,
-    ) {
-        if (selected) {
-            Box(Modifier.size(9.dp).clip(CircleShape).background(HoloBlue))
-        }
-    }
+    Image(
+        painter = painterResource(
+            if (selected) R.drawable.btn_radio_on_holo_dark
+            else R.drawable.btn_radio_off_holo_dark,
+        ),
+        contentDescription = null,
+        modifier = Modifier.size(32.dp),
+    )
 }
 
 @Composable
@@ -2481,9 +2513,10 @@ fun AppsScreen(
     running: String?,
     onLaunch: (ApkInfo) -> Unit,
     onMenu: (ApkInfo, Rect) -> Unit,
+    onBack: () -> Unit = {},
 ) {
     Column(Modifier.fillMaxSize().background(HoloBlack)) {
-        HoloHeader(stringResource(R.string.apps))
+        HoloHeader(stringResource(R.string.apps), onBack)
         LazyVerticalGrid(
             columns = GridCells.Fixed(COLUMNS),
             modifier = Modifier.fillMaxSize(),

@@ -17,12 +17,19 @@ import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.material3.LocalTextStyle
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.unit.sp
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
@@ -159,12 +166,29 @@ class GuestActivity : ComponentActivity() {
 
     @Composable
     private fun Boot() {
-        LaunchScreen(
-            label = label,
-            iconPath = iconPath,
-            stage = stage,
-            modifier = Modifier.fillMaxSize(),
-        )
+        CompositionLocalProvider(
+            LocalTextStyle provides TextStyle(
+                fontFamily = KitKatFont,
+                fontSize = 14.sp,
+                lineHeight = 20.sp,
+            ),
+        ) {
+            Column(
+                Modifier
+                    .fillMaxSize()
+                    .background(androidx.compose.ui.graphics.Color.Black),
+            ) {
+                KitKatStatusBar()
+                Box(Modifier.weight(1f)) {
+                    LaunchScreen(
+                        label = label,
+                        iconPath = iconPath,
+                        stage = stage,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                }
+            }
+        }
     }
 
     /**
@@ -252,8 +276,8 @@ class GuestActivity : ComponentActivity() {
         val inset = (24 * resources.displayMetrics.density).toInt()
         val view = TextView(this).apply {
             setBackgroundColor(Color.BLACK)
-            setTextColor(Color.rgb(0xD8, 0xA6, 0x57))
-            typeface = Typeface.MONOSPACE
+            setTextColor(Color.rgb(0x33, 0xB5, 0xE5))
+            typeface = Typeface.DEFAULT
             textSize = 14f
             gravity = Gravity.CENTER
             setPadding(inset, inset, inset, inset)

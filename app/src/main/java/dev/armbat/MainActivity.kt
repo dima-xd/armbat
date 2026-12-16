@@ -24,7 +24,10 @@ import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBars
+import androidx.compose.material3.LocalTextStyle
+import androidx.compose.ui.unit.sp
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -155,7 +158,18 @@ class MainActivity : ComponentActivity() {
         if (savedInstanceState == null) {
             pendingImport = viewArchive(intent)
         }
-        setContent { Shell() }
+        setContent {
+            CompositionLocalProvider(
+                LocalTextStyle provides androidx.compose.ui.text.TextStyle(
+                    fontFamily = KitKatFont,
+                    color = HoloText,
+                    fontSize = 14.sp,
+                    lineHeight = 20.sp,
+                ),
+            ) {
+                Shell()
+            }
+        }
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -219,7 +233,7 @@ class MainActivity : ComponentActivity() {
         val controller = WindowCompat.getInsetsController(window, window.decorView)
         controller.systemBarsBehavior =
             WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-        controller.hide(WindowInsetsCompat.Type.navigationBars())
+        controller.hide(WindowInsetsCompat.Type.systemBars())
     }
 
     override fun onPause() {
@@ -242,6 +256,7 @@ class MainActivity : ComponentActivity() {
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         ArmbatLog.i("Armbat", "host focus: $hasFocus")
         super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) hideSystemNav()
     }
 
     /**
@@ -350,7 +365,18 @@ class MainActivity : ComponentActivity() {
      */
     private fun showLibrary() {
         intent?.removeExtra(EXTRA_LAUNCH)
-        setContent { Shell() }
+        setContent {
+            CompositionLocalProvider(
+                LocalTextStyle provides androidx.compose.ui.text.TextStyle(
+                    fontFamily = KitKatFont,
+                    color = HoloText,
+                    fontSize = 14.sp,
+                    lineHeight = 20.sp,
+                ),
+            ) {
+                Shell()
+            }
+        }
     }
 
     /**
@@ -953,11 +979,8 @@ class MainActivity : ComponentActivity() {
         BackHandler(enabled = dataPercent >= 0) { dataJob?.cancel() }
 
         Box(Modifier.fillMaxSize().background(HoloBlack)) {
-            Column(
-                Modifier
-                    .fillMaxSize()
-                    .padding(top = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()),
-            ) {
+            Column(Modifier.fillMaxSize()) {
+                KitKatStatusBar()
                 Box(Modifier.weight(1f)) {
                     when (val current = screen) {
                         Screen.Home -> HomeScreen(
@@ -983,12 +1006,14 @@ class MainActivity : ComponentActivity() {
                             app = current.app,
                             launching = running == current.app.path,
                             launchError = launchError,
+                            onBack = { screen = Screen.Home },
                             onLaunch = { run(current.app) },
                             onDelete = { deleteApp = current.app },
                         )
 
                         is Screen.PackageSettings -> PackageSettingsScreen(
                             app = current.app,
+                            onBack = { screen = Screen.Home },
                             onSilence = {
                                 screen = Screen.SilenceEdit(
                                     current.app,
@@ -1050,17 +1075,20 @@ class MainActivity : ComponentActivity() {
                             },
                             onCheckUpdates = { scope.launch { checkUpdates(manual = true) } },
                             onAbout = { screen = Screen.About },
+                            onBack = { screen = Screen.Home },
                         )
 
                         is Screen.SilenceEdit -> SilenceEditorScreen(
                             packageName = current.app.packageName,
                             title = current.app.label,
                             onDone = { screen = current.back },
+                            onBack = { screen = current.back },
                         )
 
                         Screen.About -> AboutScreen(
                             appCount = apps.size,
                             version = version,
+                            onBack = { screen = Screen.Settings },
                         )
 
                         Screen.Apps -> AppsScreen(
@@ -1071,6 +1099,7 @@ class MainActivity : ComponentActivity() {
                                 menuAnchor = anchor
                                 menuApp = app
                             },
+                            onBack = { screen = Screen.Home },
                         )
                     }
 
