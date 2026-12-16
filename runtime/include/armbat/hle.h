@@ -325,6 +325,12 @@ std::string GraphicsCallSummary();
 // stopped getting resources.
 std::uint32_t GraphicCallCount(const char* name);
 
+// Draws, uploads and queries the container refused because the guest handed it
+// a range it never mapped. The refused draw still counts as a draw, so the
+// watchdog reports this next to the counters: an engine whose every scene draw
+// is dropped looks exactly like an engine that draws nothing at all.
+std::uint64_t GraphicsRejectedBuffers();
+
 // The registry a fault report reads: a guest that dies deep inside a library is
 // usually explained by the platform calls that led there, and those are only
 // known by the registry that recorded them.

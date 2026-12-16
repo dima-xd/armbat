@@ -545,8 +545,12 @@ struct GuestContainer::Impl {
                 }
                 const std::string graphics = GraphicsCallSummary();
                 if (!graphics.empty()) {
-                    ARMBAT_LOG_INFO("Armbat", "gfx counts: %s",
-                                        graphics.c_str());
+                    // The refused total rides on the same line: a draw the
+                    // container dropped is indistinguishable from a draw the
+                    // engine never issued once it reaches the counter.
+                    ARMBAT_LOG_INFO("Armbat", "gfx counts: %s rejected=%llu",
+                                        graphics.c_str(), static_cast<unsigned long long>(
+                                                              GraphicsRejectedBuffers()));
                 }
                 // Frames without a new texture are worth one line: an engine
                 // that draws and never uploads is usually waiting for content
@@ -578,10 +582,12 @@ struct GuestContainer::Impl {
                         reported_at = quiet_ticks;
                         ARMBAT_LOG_WARN(
                             "Armbat",
-                            "guest draws (draws=%u) with no new texture for %d s: "
+                            "guest draws (draws=%u rejected=%llu) with no new texture for %d s: "
                             "either it waits on content the platform never delivered "
                             "or it draws a scene it already has",
-                            draws, quiet_ticks * 5);
+                            draws,
+                            static_cast<unsigned long long>(GraphicsRejectedBuffers()),
+                            quiet_ticks * 5);
                     }
                 }
                 // A guest that opens sockets and never reads them is invisible
