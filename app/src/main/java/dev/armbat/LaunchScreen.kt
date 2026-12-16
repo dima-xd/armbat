@@ -93,7 +93,7 @@ fun LaunchScreen(
                         "A",
                         color = HoloText,
                         fontSize = 34.sp,
-                        fontFamily = FontFamily.SansSerif,
+                        fontFamily = KitKatFont,
                     )
                 }
             }
@@ -102,21 +102,21 @@ fun LaunchScreen(
                 label ?: "Armbat",
                 color = HoloText,
                 fontSize = 18.sp,
-                fontWeight = FontWeight.Medium,
-                fontFamily = FontFamily.SansSerif,
+                fontWeight = FontWeight.Normal,
+                fontFamily = KitKatFont,
                 textAlign = TextAlign.Center,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
             Spacer(Modifier.height(20.dp))
             Row(verticalAlignment = Alignment.CenterVertically) {
-                HoloSpinner(Modifier.size(28.dp))
+                HoloSpinner(Modifier.size(32.dp))
                 Spacer(Modifier.width(12.dp))
                 Text(
                     stringResource(statusOf(stage)),
                     color = HoloDim,
-                    fontSize = 13.sp,
-                    fontFamily = FontFamily.SansSerif,
+                    fontSize = 14.sp,
+                    fontFamily = KitKatFont,
                 )
             }
         }
@@ -141,7 +141,7 @@ private fun HoloSpinner(modifier: Modifier = Modifier) {
             val radians = Math.toRadians((index * 30f + angle).toDouble())
             val direction = Offset(cos(radians).toFloat(), sin(radians).toFloat())
             drawLine(
-                color = HoloBlue.copy(alpha = 0.15f + 0.85f * (index / 11f)),
+                color = Color.White.copy(alpha = 0.15f + 0.85f * (index / 11f)),
                 start = center + direction * inner,
                 end = center + direction * outer,
                 strokeWidth = 3.dp.toPx(),
