@@ -6,6 +6,7 @@
 
     <string name="settings">Ajustes</string>
     <string name="section_general">GENERAL</string>
+    <string name="section_personalization">PERSONALIZACIÓN</string>
     <string name="section_display">PANTALLA</string>
     <string name="section_experimental">EXPERIMENTAL</string>
     <string name="section_app">ESTA APLICACIÓN</string>
@@ -16,6 +17,18 @@
     <string name="language_system">Predeterminado del sistema</string>
     <string name="apps">Apps</string>
     <string name="about">Acerca de</string>
+    <string name="theme">Tema</string>
+    <string name="wallpaper">Fondo de pantalla</string>
+    <string name="theme_original">Armbat Original</string>
+    <string name="theme_original_summary">El aspecto original de Armbat</string>
+    <string name="theme_kitkat">Android 4.4 KitKat</string>
+    <string name="theme_kitkat_summary">Holo original de Android 4.4</string>
+    <string name="wallpaper_picker_title">Fondos de pantalla</string>
+    <string name="wallpaper_armbat">Armbat</string>
+    <string name="wallpaper_kitkat">KitKat</string>
+    <string name="wallpaper_custom">Imagen personalizada</string>
+    <string name="wallpaper_set">ESTABLECER FONDO</string>
+    <string name="wallpaper_pick_image">Elegir imagen</string>
     <string name="version_label">Versión</string>
     <string name="about_description">Ejecuta aplicaciones ARM de 32 bits en Android de 64 bits.</string>
     <string name="section_links">ENLACES</string>

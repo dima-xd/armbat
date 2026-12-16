@@ -6,6 +6,7 @@
 
     <string name="settings">Настройки</string>
     <string name="section_general">ОБЩИЕ</string>
+    <string name="section_personalization">ПЕРСОНАЛИЗАЦИЯ</string>
     <string name="section_display">ЭКРАН</string>
     <string name="section_experimental">ЭКСПЕРИМЕНТАЛЬНОЕ</string>
     <string name="section_app">ЭТО ПРИЛОЖЕНИЕ</string>
@@ -16,6 +17,18 @@
     <string name="language_system">Как в системе</string>
     <string name="apps">Приложения</string>
     <string name="about">О программе</string>
+    <string name="theme">Тема</string>
+    <string name="wallpaper">Обои</string>
+    <string name="theme_original">Armbat Original</string>
+    <string name="theme_original_summary">Оригинальный стиль Armbat</string>
+    <string name="theme_kitkat">Android 4.4 KitKat</string>
+    <string name="theme_kitkat_summary">Штатный Holo из Android 4.4</string>
+    <string name="wallpaper_picker_title">Обои</string>
+    <string name="wallpaper_armbat">Armbat</string>
+    <string name="wallpaper_kitkat">KitKat</string>
+    <string name="wallpaper_custom">Своё изображение</string>
+    <string name="wallpaper_set">УСТАНОВИТЬ ОБОИ</string>
+    <string name="wallpaper_pick_image">Выбрать изображение</string>
     <string name="version_label">Версия</string>
     <string name="about_description">Запускает 32-битные ARM-приложения на 64-битном Android.</string>
     <string name="section_links">ССЫЛКИ</string>

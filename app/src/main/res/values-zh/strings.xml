@@ -8,6 +8,7 @@
 
     <string name="settings">设置</string>
     <string name="section_general">通用</string>
+    <string name="section_personalization">个性化</string>
     <string name="section_display">显示</string>
     <string name="section_experimental">实验性</string>
     <string name="section_app">此应用</string>
@@ -18,6 +19,18 @@
     <string name="language_system">跟随系统</string>
     <string name="apps">应用</string>
     <string name="about">关于</string>
+    <string name="theme">主题</string>
+    <string name="wallpaper">壁纸</string>
+    <string name="theme_original">Armbat Original</string>
+    <string name="theme_original_summary">Armbat 原始外观</string>
+    <string name="theme_kitkat">Android 4.4 KitKat</string>
+    <string name="theme_kitkat_summary">Android 4.4 原生 Holo 风格</string>
+    <string name="wallpaper_picker_title">壁纸</string>
+    <string name="wallpaper_armbat">Armbat</string>
+    <string name="wallpaper_kitkat">KitKat</string>
+    <string name="wallpaper_custom">自定义图片</string>
+    <string name="wallpaper_set">设置壁纸</string>
+    <string name="wallpaper_pick_image">选择图片</string>
     <string name="version_label">版本</string>
     <string name="about_description">在 64 位 Android 上运行 32 位 ARM 应用。</string>
     <string name="section_links">链接</string>

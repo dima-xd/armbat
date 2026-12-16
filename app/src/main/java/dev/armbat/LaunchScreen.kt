@@ -133,6 +133,7 @@ private fun HoloSpinner(modifier: Modifier = Modifier) {
         animationSpec = infiniteRepeatable(tween(900, easing = LinearEasing)),
         label = "angle",
     )
+    val spinnerColor = HoloText
     Canvas(modifier) {
         val center = Offset(size.width / 2f, size.height / 2f)
         val inner = size.minDimension * 0.22f
@@ -141,7 +142,7 @@ private fun HoloSpinner(modifier: Modifier = Modifier) {
             val radians = Math.toRadians((index * 30f + angle).toDouble())
             val direction = Offset(cos(radians).toFloat(), sin(radians).toFloat())
             drawLine(
-                color = Color.White.copy(alpha = 0.15f + 0.85f * (index / 11f)),
+                color = spinnerColor.copy(alpha = 0.15f + 0.85f * (index / 11f)),
                 start = center + direction * inner,
                 end = center + direction * outer,
                 strokeWidth = 3.dp.toPx(),

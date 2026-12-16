@@ -38,6 +38,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
@@ -64,6 +65,8 @@ class MainActivity : ComponentActivity() {
         data class Details(val app: ApkInfo) : Screen
         data class PackageSettings(val app: ApkInfo) : Screen
         data object Settings : Screen
+        data object Themes : Screen
+        data object Wallpapers : Screen
         // The editor belongs to whatever opened it: the info screen before this
         // menu existed, the package's own settings now.
         data class SilenceEdit(val app: ApkInfo, val back: Screen = Details(app)) : Screen
@@ -158,18 +161,7 @@ class MainActivity : ComponentActivity() {
         if (savedInstanceState == null) {
             pendingImport = viewArchive(intent)
         }
-        setContent {
-            CompositionLocalProvider(
-                LocalTextStyle provides androidx.compose.ui.text.TextStyle(
-                    fontFamily = KitKatFont,
-                    color = HoloText,
-                    fontSize = 14.sp,
-                    lineHeight = 20.sp,
-                ),
-            ) {
-                Shell()
-            }
-        }
+        setContent { Shell() }
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -365,18 +357,7 @@ class MainActivity : ComponentActivity() {
      */
     private fun showLibrary() {
         intent?.removeExtra(EXTRA_LAUNCH)
-        setContent {
-            CompositionLocalProvider(
-                LocalTextStyle provides androidx.compose.ui.text.TextStyle(
-                    fontFamily = KitKatFont,
-                    color = HoloText,
-                    fontSize = 14.sp,
-                    lineHeight = 20.sp,
-                ),
-            ) {
-                Shell()
-            }
-        }
+        setContent { Shell() }
     }
 
     /**
@@ -416,6 +397,8 @@ class MainActivity : ComponentActivity() {
     private fun Shell() {
         val context = LocalContext.current
         val scope = rememberCoroutineScope()
+        var themeId by remember { mutableStateOf(UiCustomization.themeId(context)) }
+        var wallpaperChoice by remember { mutableStateOf(UiCustomization.wallpaper(context)) }
         var apps by remember { mutableStateOf<List<ApkInfo>>(emptyList()) }
         var screen by remember { mutableStateOf<Screen>(Screen.Home) }
         var query by remember { mutableStateOf("") }
@@ -969,6 +952,7 @@ class MainActivity : ComponentActivity() {
         BackHandler(enabled = screen != Screen.Home) {
             screen = when (val current = screen) {
                 is Screen.SilenceEdit -> current.back
+                Screen.Themes, Screen.Wallpapers -> Screen.Settings
                 else -> Screen.Home
             }
         }
@@ -978,7 +962,13 @@ class MainActivity : ComponentActivity() {
         // before it dismisses anything underneath.
         BackHandler(enabled = dataPercent >= 0) { dataJob?.cancel() }
 
-        Box(Modifier.fillMaxSize().background(HoloBlack)) {
+        val selectedTheme = ArmbatThemes.resolve(themeId)
+        ArmbatThemeProvider(theme = selectedTheme, wallpaper = wallpaperChoice) {
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .background(LocalArmbatTheme.current.palette.background),
+            ) {
             Column(Modifier.fillMaxSize()) {
                 KitKatStatusBar()
                 Box(Modifier.weight(1f)) {
@@ -1033,6 +1023,12 @@ class MainActivity : ComponentActivity() {
                             channel = channel,
                             version = version,
                             updateStatus = updateStatus,
+                            themeName = stringResource(selectedTheme.name),
+                            wallpaperName = stringResource(
+                                resolvedWallpaper(selectedTheme, wallpaperChoice, context).label,
+                            ),
+                            onTheme = { screen = Screen.Themes },
+                            onWallpaper = { screen = Screen.Wallpapers },
                             onLocale = { tag ->
                                 localeTag = tag
                                 AppLocale.set(this@MainActivity, tag)
@@ -1100,6 +1096,25 @@ class MainActivity : ComponentActivity() {
                                 menuApp = app
                             },
                             onBack = { screen = Screen.Home },
+                        )
+
+                        Screen.Themes -> ThemePickerScreen(
+                            currentThemeId = themeId,
+                            onPick = { id ->
+                                themeId = id
+                                UiCustomization.setThemeId(context, id)
+                            },
+                            onBack = { screen = Screen.Settings },
+                        )
+
+                        Screen.Wallpapers -> WallpaperPickerScreen(
+                            choice = wallpaperChoice,
+                            onApply = { picked ->
+                                wallpaperChoice = picked
+                                UiCustomization.setWallpaper(context, picked)
+                                screen = Screen.Settings
+                            },
+                            onBack = { screen = Screen.Settings },
                         )
                     }
 
@@ -1191,6 +1206,7 @@ class MainActivity : ComponentActivity() {
                     onBack = {
                         when (screen) {
                             Screen.Home -> finish()
+                            Screen.Themes, Screen.Wallpapers -> screen = Screen.Settings
                             else -> screen = Screen.Home
                         }
                     },
@@ -1205,6 +1221,7 @@ class MainActivity : ComponentActivity() {
                     stage = launchStage,
                 )
             }
+        }
         }
     }
 

@@ -206,11 +206,12 @@ fun KitKatStatusBar(modifier: Modifier = Modifier) {
             delay(15_000L)
         }
     }
+    val palette = LocalArmbatTheme.current.palette
     Row(
         modifier
             .fillMaxWidth()
             .height(24.dp)
-            .background(Color.Black)
+            .background(palette.statusBar)
             .padding(end = 6.dp),
         horizontalArrangement = Arrangement.End,
         verticalAlignment = Alignment.CenterVertically,
@@ -229,7 +230,7 @@ fun KitKatStatusBar(modifier: Modifier = Modifier) {
         Spacer(Modifier.width(5.dp))
         Text(
             time,
-            color = Color.White,
+            color = palette.textPrimary,
             fontSize = 15.sp,
             lineHeight = 16.sp,
             fontFamily = KitKatCondensed,

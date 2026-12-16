@@ -93,16 +93,6 @@ import java.util.Date
 import java.util.Locale
 import kotlin.math.roundToInt
 
-internal val HoloBlack = Color(0xFF000000)
-internal val HoloText = Color(0xFFFFFFFF)
-internal val HoloDim = Color(0xFFBEBEBE)
-internal val HoloBlue = Color(0xFF33B5E5)
-internal val HoloRow = Color(0xFF111111)
-internal val HoloRule = Color(0xFF333333)
-internal val HoloButtonFill = Color(0xFF2B2B2B)
-internal val HoloButtonRule = Color(0xFF5A5A5A)
-internal val HoloRust = Color(0xFFD9694E)
-
 private const val COLUMNS = 4
 private const val ROWS = 4
 private const val ITEMS_PER_PAGE = COLUMNS * ROWS
@@ -115,12 +105,10 @@ private const val ITEMS_PER_PAGE = COLUMNS * ROWS
  */
 @Composable
 fun LauncherWallpaper(modifier: Modifier = Modifier) {
-    Image(
-        painter = painterResource(R.drawable.kitkat_wallpaper),
-        contentDescription = null,
-        contentScale = ContentScale.Crop,
-        modifier = modifier,
-    )
+    val theme = LocalArmbatTheme.current
+    val choice = LocalWallpaperChoice.current
+    val context = LocalContext.current
+    WallpaperArtwork(resolvedWallpaper(theme, choice, context).visual, modifier)
 }
 
 /** The grey search field of the era; it filters the library as it is typed. */
@@ -153,7 +141,7 @@ fun SearchBar(
                 if (query.isEmpty()) {
                     Text(
                         "Armbat",
-                        color = Color.White.copy(alpha = 0.95f),
+                        color = HoloText.copy(alpha = 0.95f),
                         fontSize = 18.sp,
                         lineHeight = 22.sp,
                         fontWeight = FontWeight.Normal,
@@ -167,11 +155,11 @@ fun SearchBar(
                     onValueChange = onQueryChange,
                     singleLine = true,
                     textStyle = TextStyle(
-                        color = Color.White,
+                        color = HoloText,
                         fontSize = 16.sp,
                         fontFamily = KitKatFont,
                     ),
-                    cursorBrush = SolidColor(Color.White),
+                    cursorBrush = SolidColor(HoloText),
                     modifier = Modifier
                         .align(Alignment.CenterStart)
                         .fillMaxWidth()
@@ -181,7 +169,7 @@ fun SearchBar(
             if (query.isNotEmpty()) {
                 Text(
                     "×",
-                    color = Color.White,
+                    color = HoloText,
                     fontSize = 20.sp,
                     modifier = Modifier
                         .kitKatClickable { onQueryChange("") }
@@ -267,7 +255,7 @@ private fun LauncherTile(
         Spacer(Modifier.height(2.dp))
         Text(
             app.label,
-            color = Color.White,
+            color = HoloText,
             fontSize = 12.sp,
             lineHeight = 14.sp,
             fontWeight = FontWeight.Normal,
@@ -615,7 +603,7 @@ fun NavBar(onBack: () -> Unit, onHome: () -> Unit, onRecents: () -> Unit) {
     Row(
         Modifier
             .fillMaxWidth()
-            .background(Color.Black)
+            .background(LocalArmbatTheme.current.palette.navigationBar)
             .height(48.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -664,7 +652,7 @@ private fun HoloDivider() {
 }
 
 @Composable
-private fun HoloHeader(title: String, onBack: (() -> Unit)? = null) {
+internal fun HoloHeader(title: String, onBack: (() -> Unit)? = null) {
     Column(Modifier.fillMaxWidth()) {
         Row(
             Modifier.fillMaxWidth().height(48.dp).kitKatActionBar(),
@@ -687,7 +675,7 @@ private fun HoloHeader(title: String, onBack: (() -> Unit)? = null) {
             }
             Text(
                 title,
-                color = Color.White,
+                color = HoloText,
                 fontSize = 18.sp,
                 fontWeight = FontWeight.Normal,
                 maxLines = 1,
@@ -1223,6 +1211,8 @@ fun SettingsScreen(
     channel: String,
     version: String,
     updateStatus: Updates.Status,
+    themeName: String,
+    wallpaperName: String,
     onLocale: (String) -> Unit,
     onLogLevel: (Int) -> Unit,
     onWidescreen: (Boolean) -> Unit,
@@ -1233,6 +1223,8 @@ fun SettingsScreen(
     onChannel: (String) -> Unit,
     onCheckUpdates: () -> Unit,
     onAbout: () -> Unit,
+    onTheme: () -> Unit,
+    onWallpaper: () -> Unit,
     onBack: () -> Unit,
 ) {
     var languageOpen by remember { mutableStateOf(false) }
@@ -1272,6 +1264,18 @@ fun SettingsScreen(
                     title = stringResource(R.string.log_level),
                     summary = stringResource(logLevelLabel(logLevel)),
                     onClick = { logLevelOpen = true },
+                )
+                SectionLabel(stringResource(R.string.section_personalization))
+                SettingsRow(
+                    title = stringResource(R.string.theme),
+                    summary = themeName,
+                    onClick = onTheme,
+                )
+                HoloDivider()
+                SettingsRow(
+                    title = stringResource(R.string.wallpaper),
+                    summary = wallpaperName,
+                    onClick = onWallpaper,
                 )
 
                 SectionLabel(stringResource(R.string.section_display))
@@ -1574,19 +1578,20 @@ private fun ToggleRow(
 
 @Composable
 private fun Chevron() {
+    val color = HoloDim.copy(alpha = 0.85f)
     Canvas(Modifier.size(9.dp)) {
         val width = size.width
         val height = size.height
         val stroke = width * 0.18f
         drawLine(
-            color = HoloDim.copy(alpha = 0.85f),
+            color = color,
             start = Offset(width * 0.15f, height * 0.10f),
             end = Offset(width * 0.80f, height * 0.50f),
             strokeWidth = stroke,
             cap = StrokeCap.Round,
         )
         drawLine(
-            color = HoloDim.copy(alpha = 0.85f),
+            color = color,
             start = Offset(width * 0.80f, height * 0.50f),
             end = Offset(width * 0.15f, height * 0.90f),
             strokeWidth = stroke,
@@ -2175,7 +2180,7 @@ fun MessageDialog(title: String, text: String?, onDismiss: () -> Unit) {
             if (!text.isNullOrEmpty()) {
                 Text(
                     text,
-                    color = Color(0xFFCCCCCC),
+                    color = HoloDim,
                     fontSize = 15.sp,
                     lineHeight = 21.sp,
                     modifier = Modifier.padding(start = 20.dp, end = 20.dp, bottom = 16.dp),
@@ -2231,7 +2236,7 @@ fun ConfirmDialog(
             if (!text.isNullOrEmpty()) {
                 Text(
                     text,
-                    color = Color(0xFFCCCCCC),
+                    color = HoloDim,
                     fontSize = 15.sp,
                     lineHeight = 21.sp,
                     modifier = Modifier.padding(start = 20.dp, end = 20.dp, bottom = 16.dp),
@@ -2298,7 +2303,7 @@ fun UpdateDialog(
                 } else {
                     stringResource(R.string.update_detail, version)
                 },
-                color = Color(0xFFCCCCCC),
+                color = HoloDim,
                 fontSize = 15.sp,
                 lineHeight = 21.sp,
                 modifier = Modifier.padding(start = 20.dp, end = 20.dp, bottom = 16.dp),
