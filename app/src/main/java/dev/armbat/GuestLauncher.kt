@@ -2230,6 +2230,18 @@ class GuestLauncher(private val host: Activity) {
 
     /** Builds an activity the archive asked for and drives it to the screen. */
     private fun open(session: Session, start: Action.Start) {
+        // An activity the archive declares singleTop/singleTask/singleInstance
+        // is not built a second time. On a device the platform routes the start
+        // to the instance already in the task and delivers the intent through
+        // onNewIntent(). The archive may keep process-wide state in a static
+        // (Sonic 4's FoxActivity_Core skips its sensor setup once its static
+        // flag is set), so a fresh instance would throw from its first
+        // lifecycle callback that reads a field set only by that setup.
+        val existing = reusableHosted(session, start)
+        if (existing != null) {
+            bringToFront(session, existing, start)
+            return
+        }
         val caller = session.stack.lastOrNull()
         if (caller != null) {
             suspendHosted(caller)
@@ -2247,6 +2259,64 @@ class GuestLauncher(private val host: Activity) {
             return
         }
         settle(created)
+    }
+
+    /**
+     * The activity of the stack that the archive's manifest says a start has
+     * to reuse instead of instantiating anew, if any.
+     *
+     * singleTop reuses only the activity already on top; singleTask and
+     * singleInstance reuse their one instance wherever it sits in the task.
+     */
+    private fun reusableHosted(session: Session, start: Action.Start): Hosted? {
+        val archive = archiveActivity(session.prepared, start.className) ?: return null
+        val mode = archive.launchMode
+        val singleTask = mode == ActivityInfo.LAUNCH_SINGLE_TASK ||
+            mode == ActivityInfo.LAUNCH_SINGLE_INSTANCE
+        val singleTop = mode == ActivityInfo.LAUNCH_SINGLE_TOP ||
+            start.intent.flags and Intent.FLAG_ACTIVITY_SINGLE_TOP != 0
+        val top = session.stack.lastOrNull { !it.finished && !it.destroyed }
+        if (!singleTask) {
+            return if (singleTop && top != null && top.info.name == start.className) top else null
+        }
+        return session.stack.lastOrNull {
+            !it.finished && !it.destroyed && it.info.name == start.className
+        }
+    }
+
+    /**
+     * Brings an activity already in the task back to the front for a
+     * singleTask/singleInstance start: everything above it is finished (as the
+     * platform clears the task down to it), its window is shown again and the
+     * intent reaches it through onNewIntent() before it is started and resumed.
+     */
+    private fun bringToFront(session: Session, target: Hosted, start: Action.Start) {
+        while (true) {
+            val top = session.stack.lastOrNull() ?: break
+            if (top === target) {
+                break
+            }
+            session.stack.remove(top)
+            destroyHosted(top)
+        }
+        if (this.hosted !== target) {
+            settle(target)
+        }
+        target.activity.setIntent(start.intent)
+        lifecycle(target.activity, "onNewIntent", start.intent)
+        ArmbatLog.i(TAG, "lifecycle: onNewIntent returned")
+        if (pending.isNotEmpty()) {
+            return
+        }
+        if (!target.started) {
+            startHosted(target)
+            if (pending.isNotEmpty()) {
+                return
+            }
+        }
+        if (!target.resumed) {
+            resumeHosted(target)
+        }
     }
 
     /**
@@ -2380,6 +2450,7 @@ class GuestLauncher(private val host: Activity) {
         info.metaData = archive.metaData
         info.screenOrientation = archive.screenOrientation
         info.configChanges = archive.configChanges
+        info.launchMode = archive.launchMode
         return info
     }
 
@@ -3338,10 +3409,10 @@ class GuestLauncher(private val host: Activity) {
             "onStop" -> fragments(activity) { it.dispatchStop() }
             "onDestroy" -> fragments(activity) { it.dispatchDestroy() }
         }
-        val method = if (name == "onCreate") {
-            Activity::class.java.getDeclaredMethod(name, android.os.Bundle::class.java)
-        } else {
-            Activity::class.java.getDeclaredMethod(name)
+        val method = when (name) {
+            "onCreate" -> Activity::class.java.getDeclaredMethod(name, android.os.Bundle::class.java)
+            "onNewIntent" -> Activity::class.java.getDeclaredMethod(name, Intent::class.java)
+            else -> Activity::class.java.getDeclaredMethod(name)
         }
         method.isAccessible = true
         if (argument != null || name == "onCreate") {
