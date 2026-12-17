@@ -2927,39 +2927,26 @@ void RegisterGlesFunctions(HleRegistry& registry) {
         }
         function(call.Arg(0), call.Arg(1), out);
     });
-    // glMapBufferRange hands the guest a pointer into the driver's buffer. That
-    // memory is host memory the guest cannot address, so the range is mapped
-    // through a staging cell instead: filled from the driver when the guest asked
-    // for the old contents, uploaded back on unmap. Answering null here lost
-    // everything an engine wrote through the pointer -- dynamic geometry never
-    // reached the GPU while every call counter looked healthy.
-    registry.Add("glMapBufferRange", [&registry, state](HleCall& call) {
-        const unsigned int target = call.Arg(0);
-        const std::int64_t offset = static_cast<std::int32_t>(call.Arg(1));
-        const std::int64_t length = static_cast<std::int32_t>(call.Arg(2));
-        const unsigned int access = call.Arg(3);
+    const auto map_buffer = [&registry, state](unsigned int target, std::intptr_t offset,
+                                               std::intptr_t length, bool read, bool writable) {
         if (offset < 0 || length <= 0 ||
             static_cast<std::uint64_t>(offset) + static_cast<std::uint64_t>(length) >
                 0x7fffffffull ||
             length > static_cast<std::int64_t>(kMaxStagedBytes)) {
-            call.Return(0);
-            return;
+            return 0u;
         }
         const std::uint32_t cell = registry.AllocateData(static_cast<std::uint32_t>(length));
         if (cell == 0) {
-            call.Return(0);
-            return;
+            return 0u;
         }
         auto* staging = static_cast<std::byte*>(registry.Arena().Ptr(cell));
         if (staging == nullptr) {
             registry.ReleaseData(cell);
-            call.Return(0);
-            return;
+            return 0u;
         }
         std::memset(staging, 0, static_cast<std::size_t>(length));
-        if ((access & 0x0001u) != 0) {  // GL_MAP_READ_BIT
-            ReadBackRange(target, static_cast<std::intptr_t>(offset),
-                          static_cast<std::intptr_t>(length), staging);
+        if (read) {
+            ReadBackRange(target, offset, length, staging);
         }
         std::uint32_t replaced = 0;
         {
@@ -2968,19 +2955,18 @@ void RegisterGlesFunctions(HleRegistry& registry) {
             GlesState::Mapping& mapping = state->mappings[owner];
             replaced = mapping.cell;
             mapping.cell = cell;
-            mapping.offset = static_cast<std::intptr_t>(offset);
-            mapping.length = static_cast<std::intptr_t>(length);
+            mapping.offset = offset;
+            mapping.length = length;
             mapping.buffer = owner;
             mapping.target = target;
-            mapping.writable = (access & 0x0002u) != 0;  // GL_MAP_WRITE_BIT
+            mapping.writable = writable;
         }
         if (replaced != 0) {
             registry.ReleaseData(replaced);
         }
-        call.Return(cell);
-    });
-    registry.Add("glUnmapBuffer", [&registry, state](HleCall& call) {
-        const unsigned int target = call.Arg(0);
+        return cell;
+    };
+    const auto unmap_buffer = [&registry, state](unsigned int target) {
         GlesState::Mapping mapping;
         unsigned int owner = 0;
         bool mapped = false;
@@ -2992,14 +2978,64 @@ void RegisterGlesFunctions(HleRegistry& registry) {
             }
         }
         if (!mapped || mapping.cell == 0) {
-            call.Return(0);  // the driver answers GL_FALSE for an unmapped target
-            return;
+            return 0;  // the driver answers GL_FALSE for an unmapped target
         }
         if (mapping.writable) {
             UploadMappedRange(registry, *state, target, mapping, 0, mapping.length);
         }
         registry.ReleaseData(mapping.cell);
-        call.Return(1);  // GL_TRUE
+        return 1;  // GL_TRUE
+    };
+    // glMapBufferRange and glMapBufferOES hand the guest a pointer into the
+    // driver's buffer. That memory is host memory the guest cannot address, so
+    // the range is mapped through a staging cell instead: filled from the driver
+    // when the guest asked for the old contents, uploaded back on unmap.
+    // Answering null here lost everything an engine wrote through the pointer --
+    // dynamic geometry never reached the GPU while every call counter looked
+    // healthy.
+    registry.Add("glMapBufferRange", [map_buffer](HleCall& call) {
+        const unsigned int target = call.Arg(0);
+        const std::intptr_t offset = static_cast<std::int32_t>(call.Arg(1));
+        const std::intptr_t length = static_cast<std::int32_t>(call.Arg(2));
+        const unsigned int access = call.Arg(3);
+        const bool read = (access & 0x0001u) != 0;       // GL_MAP_READ_BIT
+        const bool writable = (access & 0x0002u) != 0;   // GL_MAP_WRITE_BIT
+        call.Return(map_buffer(target, offset, length, read, writable));
+    });
+    registry.Add("glUnmapBuffer", [unmap_buffer](HleCall& call) {
+        call.Return(unmap_buffer(call.Arg(0)));
+    });
+    // GL_OES_mapbuffer is the ES 2.0 spelling Unity uses whenever the driver
+    // advertises it. The generated entry point skipped the pointer return and
+    // answered zero, so every mapped geometry or texture update silently became
+    // a no-op: characters stayed in bind pose and textures never changed.
+    registry.Add("glMapBufferOES", [state, map_buffer](HleCall& call) {
+        const unsigned int target = call.Arg(0);
+        const unsigned int access = call.Arg(1);
+        constexpr unsigned int kReadOnlyOes = 0x88b8;   // GL_READ_ONLY_OES
+        constexpr unsigned int kWriteOnlyOes = 0x88b9;  // GL_WRITE_ONLY_OES
+        constexpr unsigned int kReadWriteOes = 0x88ba;  // GL_READ_WRITE_OES
+        if (access != kReadOnlyOes && access != kWriteOnlyOes && access != kReadWriteOes) {
+            call.Return(0);
+            return;
+        }
+        static const auto get_buffer_parameter =
+            Gl<void (*)(unsigned int, unsigned int, int*)>("glGetBufferParameteriv");
+        if (get_buffer_parameter == nullptr) {
+            call.Return(0);
+            return;
+        }
+        int size = 0;
+        get_buffer_parameter(target, 0x8764 /* GL_BUFFER_SIZE */, &size);
+        StashHostError(state->pending_error);
+        if (size <= 0) {
+            call.Return(0);
+            return;
+        }
+        call.Return(map_buffer(target, 0, size, access != kWriteOnlyOes, access != kReadOnlyOes));
+    });
+    registry.Add("glUnmapBufferOES", [unmap_buffer](HleCall& call) {
+        call.Return(unmap_buffer(call.Arg(0)));
     });
     registry.Add("glFlushMappedBufferRange", [&registry, state](HleCall& call) {
         const unsigned int target = call.Arg(0);
