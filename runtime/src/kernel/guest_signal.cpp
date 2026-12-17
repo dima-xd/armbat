@@ -400,6 +400,14 @@ bool DeliverGuestFault(A32Machine& machine, std::uint32_t address) {
     machine.CallNestedPreservingRegisters(action.handler, arguments);
     depth = 0;
     machine.SetBlockedSignals(previous);
+    if (machine.NestedHandlerFailed()) {
+        // The handler itself faulted or stopped: it never reached a return, so
+        // the interrupted context is untouched and retrying the fault would run
+        // a dead handler again until the retry watchdog fires. The nested
+        // failure has already been reported; let the caller report this fault.
+        ReleaseFrame(frame);
+        return false;
+    }
 
     // The handler ran with the interrupted file saved and restored around it, so
     // the only way to say "continue elsewhere" is the context it was given.

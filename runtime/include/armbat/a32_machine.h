@@ -83,6 +83,12 @@ public:
     std::uint32_t CallNestedPreservingRegisters(std::uint32_t entry,
                                                 const std::vector<std::uint32_t>& args);
 
+    // True when the last CallNestedPreservingRegisters run ended in a JIT
+    // error (the handler itself faulted or was stopped) instead of returning.
+    // A handler that died did not repair the context it was given, so the run
+    // that invoked it must not take that context as a successful recovery.
+    bool NestedHandlerFailed() const;
+
     // Called from the JIT's memory callbacks when the arena cannot serve an
     // access. The run then stops at the faulting instruction, and the fault is
     // what the guest's own signal handler is allowed to answer first.
