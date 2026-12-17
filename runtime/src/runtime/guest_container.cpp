@@ -2346,6 +2346,22 @@ std::string GuestContainer::LoadApk(const std::string& apk_path, const std::stri
         ARMBAT_LOG_INFO("Armbat", "platform properties: guest profile loaded and exported");
     }
 
+    // Old bionic stdio statically linked into an application expects its
+    // 32-bit seek callback in the legacy FILE slot, which current libc leaves
+    // empty. The shim fills it for streams the application creates; it goes
+    // into the global symbol group before the application for the same reason
+    // as the resolver and property shims.
+    const std::uint32_t stdio_handle =
+        impl_->bionic->Dlopen("/system/lib/libarmbat_stdio.so", 2 /*RTLD_NOW*/);
+    if (stdio_handle == 0) {
+        ARMBAT_LOG_WARN("Armbat", "stdio compatibility shim not loaded: %s",
+                        impl_->bionic->LastError().c_str());
+    } else if (impl_->bionic->Dlsym(stdio_handle, "fopen") == 0) {
+        ARMBAT_LOG_WARN("Armbat", "stdio shim loaded but fopen is not exported");
+    } else {
+        ARMBAT_LOG_INFO("Armbat", "stdio: legacy stream layout compatibility loaded");
+    }
+
     std::vector<GuestApk::ExtractedNative> extracted;
     std::string extract_error;
     if (!apk.ExtractNativeLibraries(impl_->app_lib_dir, &extracted, &extract_error)) {

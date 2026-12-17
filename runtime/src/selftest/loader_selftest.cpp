@@ -1082,6 +1082,37 @@ SuiteReport RunLoaderSelftest() {
                          puts_result == 0 && captured == "stdio\ntail\n!",
                          detail::Format("puts+fputs+fputc produced \"%s\"", captured.c_str()));
 
+            const std::uint32_t seek_ok =
+                call_in(*stdio_lib, "lib_stdio_seek_after_read", {path_address});
+            report.Check("stdio.seek_after_read", seek_ok == 1,
+                         detail::Format("fread+ftell+fseeko+fread returned %u", seek_ok));
+
+            const std::uint32_t fdopen_position =
+                call_in(*stdio_lib, "lib_stdio_fdopen_position", {path_address});
+            report.Check("stdio.fdopen_position", fdopen_position == 9,
+                         detail::Format("fdopen at offset 5 read 4 bytes, ftell=%u",
+                                        fdopen_position));
+
+            const std::uint32_t append_ok =
+                call_in(*stdio_lib, "lib_stdio_fdopen_append", {path_address});
+            std::string appended;
+            std::FILE* appended_check = std::fopen(temp_path.c_str(), "rb");
+            if (appended_check != nullptr) {
+                char chunk[64];
+                const std::size_t count = std::fread(chunk, 1, sizeof(chunk), appended_check);
+                appended.assign(chunk, count);
+                std::fclose(appended_check);
+            }
+            report.Check("stdio.fdopen_append",
+                         append_ok == 1 && appended == "line one\nvalue=42\nADD",
+                         detail::Format("append returned %u, host reads \"%s\"", append_ok,
+                                        appended.c_str()));
+
+            const std::uint32_t pipe_ok =
+                call_in(*stdio_lib, "lib_stdio_pipe_seek_errno", {});
+            report.Check("stdio.pipe_eseek", pipe_ok == 1,
+                         detail::Format("fseek on a pipe returned %u", pipe_ok));
+
             SetStdioSink(std::move(forward));
         }
     }

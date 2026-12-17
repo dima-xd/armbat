@@ -319,6 +319,24 @@ armbat_embed_binary("${_guest_props_so}" "${_guest_props_header}" guest_props kP
 add_custom_target(guest_props DEPENDS "${_guest_props_header}")
 add_dependencies(armbat_core guest_props)
 
+# --- Guest legacy stdio bridge ---------------------------------------------
+# Some old applications carry their own copy of bionic stdio, which reads the
+# 32-bit seek callback from __sFILE+0x28. Current libc leaves that slot empty
+# and keeps the 64-bit callback in the FILE extension. The shim wraps stream
+# creation and fills the legacy slot; global so libraries loaded later bind
+# their fopen() here.
+set(_guest_stdio_so "${_guest_lib_dir}/libarmbat_stdio.so")
+set(_guest_stdio_flags ${ARMBAT_GUEST_LINKED_FLAGS} "-Wl,-z,global")
+armbat_guest_module("${_guest_stdio_so}" "libarmbat_stdio.so"
+    "${PROJECT_SOURCE_DIR}/runtime/guest/stdio.c"
+    "${CMAKE_C_COMPILER}" "${_guest_stdio_flags}")
+
+set(_guest_stdio_header "${CMAKE_BINARY_DIR}/generated/guest_stdio.h")
+armbat_embed_binary("${_guest_stdio_so}" "${_guest_stdio_header}" guest_stdio kStdio)
+
+add_custom_target(guest_stdio DEPENDS "${_guest_stdio_header}")
+add_dependencies(armbat_core guest_stdio)
+
 # --- Guest bionic sysroot ----------------------------------------------------
 # The guest runs the real Android userland: the linker from the ARMv7 system
 # image plus the libc/libm/libdl family it loads. The files are extracted from
