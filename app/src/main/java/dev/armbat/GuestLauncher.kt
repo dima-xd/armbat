@@ -2558,6 +2558,9 @@ class GuestLauncher(private val host: Activity) {
         frame.setOnApplyWindowInsetsListener { _, _ -> android.view.WindowInsets.CONSUMED }
         stage(LaunchStage.READY)
         host.setContentView(frame)
+        // The guest's window is on screen now; from here the platform may focus
+        // the host and drive keys and touch into the archive (see launch).
+        host.window.clearFlags(WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE)
         // The archive is visible from here, so a later failure keeps what the
         // session already has instead of taking the splash down with it.
         settled = true
@@ -2910,6 +2913,14 @@ class GuestLauncher(private val host: Activity) {
             return
         }
         worldOwner = this
+        // The host window must not take focus before the guest's first activity
+        // is on screen. A guest onCreate can block the main thread for longer
+        // than the input dispatcher's five seconds (Shrek's splash sleeps in
+        // onCreate); a focus event queued for the visible splash window then
+        // ends the process with an input ANR. settle() clears the flag once the
+        // guest's frame is actually shown, matching the point where a device
+        // resumes the activity and its window becomes focusable.
+        host.window.addFlags(WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE)
         stage(LaunchStage.PREPARE)
         Thread({
             var prepared: Prepared? = null
@@ -2930,6 +2941,7 @@ class GuestLauncher(private val host: Activity) {
                 if (ready == null) {
                     // Nothing was built, so the claim goes away with the failure.
                     releaseWorld()
+                    host.window.clearFlags(WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE)
                     onResult(failure)
                     return@runOnUiThread
                 }
@@ -2938,6 +2950,7 @@ class GuestLauncher(private val host: Activity) {
                     null
                 } catch (error: Throwable) {
                     ArmbatLog.e(TAG, "guest launch failed", error)
+                    host.window.clearFlags(WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE)
                     "${error.javaClass.simpleName}: ${error.message ?: host.getString(R.string.error_no_message)}"
                 })
             }
