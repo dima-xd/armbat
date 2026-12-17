@@ -36,7 +36,9 @@
     <string name="link_website">वेबसाइट</string>
     <string name="link_github">GitHub</string>
     <string name="link_discord">Discord</string>
-    <string name="link_sponsor">प्रायोजित करें</string>
+    <string name="link_monthly">मासिक सदस्यता</string>
+    <string name="link_donation">एकमुश्त दान</string>
+    <string name="link_crypto">Crypto</string>
     <string name="about_license">ओपन सोर्स · Apache-2.0</string>
     <string name="cancel">रद्द करें</string>
 

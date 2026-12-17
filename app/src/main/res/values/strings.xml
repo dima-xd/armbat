@@ -38,7 +38,9 @@
     <string name="link_website">Website</string>
     <string name="link_github">GitHub</string>
     <string name="link_discord">Discord</string>
-    <string name="link_sponsor">Sponsor</string>
+    <string name="link_monthly">Monthly subscription</string>
+    <string name="link_donation">One-time donation</string>
+    <string name="link_crypto">Crypto</string>
     <string name="about_license">Open source · Apache-2.0</string>
     <string name="cancel">CANCEL</string>
 
