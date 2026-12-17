@@ -473,7 +473,7 @@ private:
     template <typename T>
     void Write(VAddr addr, T value) {
         ++writes_;
-        if (!arena_.IsMapped(addr, sizeof(T))) {
+        if (!arena_.IsWritable(addr, sizeof(T))) {
             NoteFault(addr, sizeof(T), true);
             return;
         }
@@ -487,7 +487,7 @@ private:
     template <typename T>
     bool WriteExclusive(VAddr addr, T value, T expected) {
         ++writes_;
-        if (!arena_.IsMapped(addr, sizeof(T))) {
+        if (!arena_.IsWritable(addr, sizeof(T))) {
             NoteFault(addr, sizeof(T), true);
             return false;
         }
@@ -1088,7 +1088,7 @@ A32Machine::~A32Machine() {
 }
 
 bool A32Machine::LoadCode(std::uint32_t addr, const void* data, std::size_t len) {
-    if (!impl_->arena.IsMapped(addr, len)) {
+    if (!impl_->arena.IsWritable(addr, len)) {
         return false;
     }
     std::memcpy(impl_->arena.Ptr(addr), data, len);
