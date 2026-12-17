@@ -16,6 +16,7 @@
 #include "guest_boot.h"
 #include "guest_net.h"
 #include "guest_props.h"
+#include "guest_stdio.h"
 #include "shim_libandroid.h"
 #include "shim_libart.h"
 #include "shim_libdvm.h"
@@ -97,6 +98,11 @@ const Image kImages[] = {
     // container, so __system_property_get() answers from the guest profile.
     {"libarmbat_props.so", "/system/lib/libarmbat_props.so", guest_props::kPropsImage,
      guest_props::kPropsSize},
+    // Old bionic stdio statically linked into an application looks for its
+    // 32-bit seek callback in __sFILE+0x28, which current libc's fopen leaves
+    // empty. The shim wraps stream creation and fills that legacy slot.
+    {"libarmbat_stdio.so", "/system/lib/libarmbat_stdio.so", guest_stdio::kStdioImage,
+     guest_stdio::kStdioSize},
 };
 
 bool FileSize(const std::string& path, std::uint32_t* size) {

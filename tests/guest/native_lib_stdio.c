@@ -3,9 +3,11 @@
 // call here goes through the handle table.
 
 #include <errno.h>
+#include <fcntl.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <string.h>
+#include <unistd.h>
 
 // wb: fwrite + fprintf + ftell; rb: fgets + fseek + ftell. Returns the final
 // file size, or a negative error code.
@@ -134,4 +136,111 @@ int lib_stdio_vformat_double(char* buffer, int size) {
 // own sizeof(FILE) so a bionic change cannot silently break stdout.
 int lib_stdio_file_size(void) {
     return (int)sizeof(FILE);
+}
+
+// A buffered read must keep the position known to ftell, and fseeko must move
+// it back before the next read. This is the sequence an old bionic zip reader
+// uses when walking an archive.
+int lib_stdio_seek_after_read(const char* path) {
+    FILE* file = fopen(path, "rb");
+    if (file == NULL) {
+        return -1;
+    }
+    char buffer[8] = {0};
+    if (fread(buffer, 1, 5, file) != 5 || memcmp(buffer, "line ", 5) != 0) {
+        fclose(file);
+        return -2;
+    }
+    if (ftell(file) != 5) {
+        fclose(file);
+        return -3;
+    }
+    if (fseeko(file, 2, SEEK_SET) != 0) {
+        fclose(file);
+        return -4;
+    }
+    if (ftell(file) != 2) {
+        fclose(file);
+        return -5;
+    }
+    memset(buffer, 0, sizeof(buffer));
+    if (fread(buffer, 1, 4, file) != 4 || memcmp(buffer, "ne o", 4) != 0) {
+        fclose(file);
+        return -6;
+    }
+    fclose(file);
+    return 1;
+}
+
+// fdopen starts from the descriptor's current offset, not from zero, and ftell
+// must include that offset.
+int lib_stdio_fdopen_position(const char* path) {
+    const int fd = open(path, O_RDONLY);
+    if (fd < 0) {
+        return -1;
+    }
+    if (lseek(fd, 5, SEEK_SET) != 5) {
+        close(fd);
+        return -2;
+    }
+    FILE* file = fdopen(fd, "rb");
+    if (file == NULL) {
+        close(fd);
+        return -3;
+    }
+    char buffer[4] = {0};
+    if (fread(buffer, 1, 4, file) != 4 || memcmp(buffer, "one\n", 4) != 0) {
+        fclose(file);
+        return -4;
+    }
+    const long position = ftell(file);
+    fclose(file);
+    return (int)position;
+}
+
+// Mode "a" on fdopen must append even when the original descriptor was opened
+// without O_APPEND.
+int lib_stdio_fdopen_append(const char* path) {
+    const int fd = open(path, O_RDWR);
+    if (fd < 0) {
+        return -1;
+    }
+    if (lseek(fd, 0, SEEK_SET) != 0) {
+        close(fd);
+        return -2;
+    }
+    FILE* file = fdopen(fd, "a");
+    if (file == NULL) {
+        close(fd);
+        return -3;
+    }
+    if (fwrite("ADD", 1, 3, file) != 3) {
+        fclose(file);
+        return -4;
+    }
+    if (fclose(file) != 0) {
+        return -5;
+    }
+    return 1;
+}
+
+// A pipe is not seekable; fseek must fail with ESPIPE instead of pretending
+// the position moved.
+int lib_stdio_pipe_seek_errno(void) {
+    int fds[2] = {-1, -1};
+    if (pipe(fds) != 0) {
+        return -1;
+    }
+    FILE* reader = fdopen(fds[0], "rb");
+    if (reader == NULL) {
+        close(fds[0]);
+        close(fds[1]);
+        return -2;
+    }
+    errno = 0;
+    const int result = fseek(reader, 0, SEEK_SET);
+    const int error = errno;
+    fclose(reader);
+    close(fds[1]);
+    return result != 0 && error == ESPIPE ? 1 : -3;
 }
