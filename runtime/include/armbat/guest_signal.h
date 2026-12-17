@@ -29,11 +29,25 @@ void InitGuestSignals(GuestArena& arena);
 // inherits it blocked would never be woken.
 void UnblockGuestSignalWakeup();
 
-// Records an action the guest installed with sigaction. `handler` is a guest
+// An action as the guest installed it with sigaction. `handler` is a guest
 // entry point, or SIG_DFL (0) / SIG_IGN (1). `mask` is the action's sa_mask: the
 // signals the handler itself blocks while it runs.
+struct GuestSignalAction {
+    std::uint32_t handler = 0;
+    std::uint32_t flags = 0;
+    std::uint32_t restorer = 0;
+    std::uint64_t mask = 0;
+};
+
+// Records an action the guest installed with sigaction.
 void SetGuestSignalAction(int signal, std::uint32_t handler, std::uint32_t flags,
                           std::uint32_t restorer, std::uint64_t mask);
+
+// The action currently installed for `signal`. sigaction has to write it back
+// to the caller's oldact: a runtime that chains handlers (Mono saves the
+// previous action and calls it when a fault is not its own) reads it back and
+// chains to whatever it saved; a zeroed oldact makes it jump to address 0.
+GuestSignalAction GetGuestSignalAction(int signal);
 
 // True when the guest installed a real handler, so a signal has somewhere to go.
 bool HasGuestSignalHandler(int signal);
