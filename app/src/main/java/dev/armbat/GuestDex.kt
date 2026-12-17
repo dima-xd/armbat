@@ -323,11 +323,6 @@ object GuestDex {
                 )
             }
             val platform = platformDex(host)
-            ArmbatLog.i(
-                "Armbat",
-                "dex cache: ${if (hit) "hit" else "built"} ${entries.size} files in " +
-                    "${SystemClock.elapsedRealtime() - started} ms",
-            )
             (names + PLATFORM_DEX)
                 .sorted()
                 .map { name -> if (name == PLATFORM_DEX) platform else File(directory, name) }
