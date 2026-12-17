@@ -36,7 +36,9 @@
     <string name="link_website">Sitio web</string>
     <string name="link_github">GitHub</string>
     <string name="link_discord">Discord</string>
-    <string name="link_sponsor">Patrocinar</string>
+    <string name="link_monthly">Suscripción mensual</string>
+    <string name="link_donation">Donación única</string>
+    <string name="link_crypto">Crypto</string>
     <string name="about_license">Código abierto · Apache-2.0</string>
     <string name="cancel">CANCELAR</string>
 

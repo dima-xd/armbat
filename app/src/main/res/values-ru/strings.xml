@@ -36,7 +36,9 @@
     <string name="link_website">Сайт</string>
     <string name="link_github">GitHub</string>
     <string name="link_discord">Discord</string>
-    <string name="link_sponsor">Стать спонсором</string>
+    <string name="link_monthly">Ежемесячная подписка</string>
+    <string name="link_donation">Разовый донат</string>
+    <string name="link_crypto">Crypto</string>
     <string name="about_license">Открытый код · Apache-2.0</string>
     <string name="cancel">ОТМЕНА</string>
 

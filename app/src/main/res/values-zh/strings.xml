@@ -38,7 +38,9 @@
     <string name="link_website">网站</string>
     <string name="link_github">GitHub</string>
     <string name="link_discord">Discord</string>
-    <string name="link_sponsor">赞助</string>
+    <string name="link_monthly">月度订阅</string>
+    <string name="link_donation">一次性捐赠</string>
+    <string name="link_crypto">Crypto</string>
     <string name="about_license">开源 · Apache-2.0</string>
     <string name="cancel">取消</string>
 

@@ -2413,9 +2413,22 @@ fun AboutScreen(appCount: Int, version: String, onBack: () -> Unit = {}) {
 
             SectionLabel(stringResource(R.string.section_support))
             AboutLinkRow(
-                title = stringResource(R.string.link_sponsor),
+                title = stringResource(R.string.link_monthly),
+                value = "boosty.to/dev.armbat",
+            ) {
+                openLink("https://boosty.to/dev.armbat")
+            }
+            HoloDivider()
+            AboutLinkRow(
+                title = stringResource(R.string.link_donation),
+                value = "dalink.to/dimaxddd",
+            ) {
+                openLink("https://dalink.to/dimaxddd")
+            }
+            HoloDivider()
+            AboutLinkRow(
+                title = stringResource(R.string.link_crypto),
                 value = "abuchi.lol/support",
-                highlight = true,
             ) {
                 openLink("https://abuchi.lol/support")
             }
