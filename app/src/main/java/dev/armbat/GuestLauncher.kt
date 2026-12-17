@@ -19,10 +19,7 @@ import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.content.res.Resources
 import android.graphics.Region
-import android.graphics.SurfaceTexture
 import android.hardware.display.DisplayManager
-import android.hardware.display.VirtualDisplay
-import android.hardware.display.VirtualDisplayConfig
 import android.os.Build
 import android.os.IBinder
 import android.os.Looper
@@ -50,10 +47,6 @@ import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.net.URL
 import java.security.MessageDigest
-import java.lang.reflect.InvocationHandler
-import java.lang.reflect.InvocationTargetException
-import java.lang.reflect.Method
-import java.lang.reflect.Proxy
 import java.util.concurrent.ConcurrentHashMap
 import java.util.zip.ZipFile
 import kotlin.math.min
@@ -293,7 +286,7 @@ class GuestLauncher(private val host: Activity) {
         private val guestArchive: android.content.pm.ApplicationInfo?,
         private val guestProviders: Array<android.content.pm.ProviderInfo>?,
         private val guestLibraryDir: String?,
-        private val guestDisplay: Display,
+        private val guestToken: IBinder?,
         private val guestPackage: String,
         private val startGuest: (Intent) -> Boolean,
     ) : ContextWrapper(base) {
@@ -302,26 +295,29 @@ class GuestLauncher(private val host: Activity) {
         /**
          * The manager a guest obtains from this context, built on first use.
          *
-         * The activity's own manager is installed in createHosted; this one
-         * serves everything that asks the context instead -- a ContextThemeWrapper
-         * of it, a service, the application. Both are proxies over the host
-         * activity's manager, so both can answer the framework's hidden
-         * createLocalWindowManager (see GuestWindowHandler).
+         * It is a real platform WindowManagerImpl whose context is this one.
+         * Window.setWindowManager casts a manager to WindowManagerImpl and
+         * derives the parent window from it; a Dialog takes the activity's
+         * local manager, and any window added through it lands on the real
+         * default display with the guest's metrics (see guestDisplay).
          */
         private val guestWindowManager: WindowManager? by lazy {
-            val base = baseContext.getSystemService(android.content.Context.WINDOW_SERVICE)
-                as? WindowManager ?: return@lazy null
-            runCatching {
-                Proxy.newProxyInstance(
-                    WindowManager::class.java.classLoader,
-                    arrayOf(WindowManager::class.java),
-                    GuestWindowHandler(base, guestDisplay) {
-                        (baseContext as? Activity)?.window?.decorView?.windowToken
-                    },
-                ) as WindowManager
-            }.onFailure {
-                ArmbatLog.i(TAG, "guest window manager failed: $it")
+            createGuestWindowManager(this, guestToken) ?: runCatching {
+                baseContext.getSystemService(android.content.Context.WINDOW_SERVICE) as? WindowManager
             }.getOrNull()
+        }
+
+        /**
+         * The real default display viewed through the guest's resources.
+         *
+         * Its id stays 0, so windows the guest adds itself -- dialogs, popups,
+         * toasts -- go to the host display and are visible. DisplayInfo reads
+         * the virtual size from the guest configuration's app bounds and the
+         * density through compatibility info, so code that maps touches from
+         * the display still sees the guest screen, not the panel.
+         */
+        private val guestDisplay: Display by lazy {
+            compatibleDisplay(guestResources) ?: baseContext.display
         }
 
         /**
@@ -558,20 +554,22 @@ class GuestLauncher(private val host: Activity) {
         override fun getPackageName(): String = guestPackage
 
         /**
-         * The display a guest surface may be drawn on: the panel, not the
-         * virtual screen.
-         *
-         * Guest code that asks how big its screen is goes through the window
-         * manager, which still answers with the virtual display and its guest
-         * metrics (see guestWindowManager). A WebView, however, creates a
-         * window context on the display it reads from its context; when that
-         * was the virtual display, Chromium rendered into a display whose
-         * SurfaceTexture nobody consumes, and the page was never visible --
-         * the Rovio ad view in Angry Birds Go blocked the game on it. Reports
-         * the panel, so the guest's secondary windows are composed by the
-         * real display and land in the host window tree.
+         * The display a guest may draw on: the default display with the guest's
+         * metrics. Its real id keeps secondary windows (a WebView's window
+         * context included) on the host display, where they are visible, while
+         * the app bounds and compatibility scaling make its size and density
+         * the guest's own.
          */
-        override fun getDisplay(): Display = baseContext.display
+        override fun getDisplay(): Display = guestDisplay
+
+        /**
+         * Hidden Context method used by WindowManagerImpl. It has to answer
+         * with the same adjusted display: WindowManagerImpl.addView passes this
+         * Display to WindowManagerGlobal, which derives the window's display
+         * from its id.
+         */
+        @Suppress("unused")
+        fun getDisplayNoVerify(): Display = guestDisplay
 
         override fun getResources(): Resources = guestResources
 
@@ -614,12 +612,9 @@ class GuestLauncher(private val host: Activity) {
 
         override fun getSystemService(name: String): Any? = when (name) {
             LAYOUT_INFLATER_SERVICE -> guestInflater
-            // A Dialog takes its manager here, so this answers a manager that
-            // forwards every method -- including the hidden
-            // createLocalWindowManager that Android 17 asks for -- to the host
-            // activity's own, and reports the guest's display to the guest. See
-            // GuestWindowHandler for why it used to be a delegating class and
-            // why that stopped working.
+            // A Dialog takes its manager here and the platform casts it to
+            // WindowManagerImpl inside Window.setWindowManager, so this answers
+            // a real manager bound to this context, not a substitute.
             android.content.Context.WINDOW_SERVICE -> guestWindowManager ?: super.getSystemService(name)
             android.content.Context.TELEPHONY_SERVICE -> guestTelephony ?: super.getSystemService(name)
             else -> super.getSystemService(name)
@@ -990,101 +985,6 @@ class GuestLauncher(private val host: Activity) {
     }
 
     /**
-     * The window manager a guest Activity uses for its own windows.
-     *
-     * Two answers have to disagree here. getDefaultDisplay() has to describe
-     * the virtual screen, because engines of the 2.x era read the display to
-     * map input: N.O.V.A 3 scales every touch by 1920/screenHeight before it
-     * hit-tests its own canvas, so with the panel's size no touch reached the
-     * button it landed on. Adds, however, have to reach the container's
-     * display: the virtual display's surface has no consumer, and a window
-     * added on it is never visible. The platform derives both from the
-     * manager's context, so the split is only possible in a substituted
-     * manager -- the context is the host Activity, while getDefaultDisplay()
-     * answers the guest's display.
-     *
-     * WindowManagerImpl itself is @hide and, on Android 16, final: subclassing
-     * it made this class fail to link with a VerifyError, which was caught,
-     * logged once and replaced by the host's manager. Every guest activity then
-     * read the phone panel (2772x1272) as its display, and a game that sized a
-     * render surface from it drew 2773x956 for an 800x480 window, which the
-     * compositor showed as black.
-     *
-     * The substitute is a proxy, not a Kotlin `by` delegate. From Android 17 a
-     * Dialog no longer casts the manager to WindowManagerImpl: it asks it for a
-     * local window manager (Window.setWindowManager ->
-     * WindowManager.createLocalWindowManager), a method hidden from the SDK. A
-     * delegate cannot forward what it cannot name, so the call fell into the
-     * interface's own body, which throws UnsupportedOperationException, and
-     * Modern Combat 4's licence dialog died there -- the guest's catch hid it
-     * and the installer never started the game.
-     *
-     * The proxy answers that request with itself. A local window manager exists
-     * to attach a sub-window under its parent's token, and this one already
-     * adds every window under the activity's token (see addView below), so the
-     * dialog gets the same thing without the hidden method ever being called.
-     */
-    private class GuestWindowHandler(
-        private val base: WindowManager,
-        private val guestDisplay: Display,
-        private val token: () -> IBinder?,
-    ) : InvocationHandler {
-        override fun invoke(proxy: Any, method: Method, args: Array<out Any?>?): Any? {
-            val arguments: Array<Any?> = args?.map { it }?.toTypedArray() ?: emptyArray()
-            if (method.name == "getDefaultDisplay" && method.parameterTypes.isEmpty()) {
-                return guestDisplay
-            }
-            if (method.name == "createLocalWindowManager") {
-                return proxy
-            }
-            if (method.declaringClass == Any::class.java) {
-                return when (method.name) {
-                    "hashCode" -> System.identityHashCode(proxy)
-                    "equals" -> proxy === arguments[0]
-                    else -> "guest window manager"
-                }
-            }
-            if (method.name == "addView" && arguments.size == 2) {
-                // Every window the guest adds itself passes here: a dialog, a
-                // popup, a toast's view. The platform's own local manager would
-                // fill in the parent window's token before adding; without that
-                // step a dialog's window is added with a null token and the
-                // platform throws BadTokenException, which the guest's own
-                // catch hides.
-                val params = arguments[1] as? WindowManager.LayoutParams
-                if (params != null && params.token == null) {
-                    params.token = token()
-                }
-            }
-            val target = runCatching {
-                base.javaClass.getMethod(method.name, *method.parameterTypes)
-            }.getOrNull() ?: runCatching {
-                WindowManager::class.java.getMethod(method.name, *method.parameterTypes)
-            }.getOrNull()
-            if (target == null) {
-                return null
-            }
-            try {
-                return target.invoke(base, *arguments)
-            } catch (error: InvocationTargetException) {
-                throw error.targetException
-            }
-        }
-    }
-
-    private fun guestWindowManager(screen: Display): WindowManager? = runCatching {
-        Proxy.newProxyInstance(
-            WindowManager::class.java.classLoader,
-            arrayOf(WindowManager::class.java),
-            GuestWindowHandler(host.windowManager, screen) { hostToken },
-        ) as WindowManager
-    }.onFailure {
-        // Blowing up here used to be invisible and only cost the guest its
-        // display size, which showed up much later as a black screen.
-        ArmbatLog.i(TAG, "guest window manager failed: $it")
-    }.getOrNull()
-
-    /**
      * Shows the guest decor at the virtual aspect ratio and maps touches into
      * its coordinate space.
      *
@@ -1437,19 +1337,12 @@ class GuestLauncher(private val host: Activity) {
         val prepared: Prepared,
         val context: GuestContext,
         val application: Application,
-        val screen: VirtualScreen,
         var virtualWidth: Int,
         var virtualHeight: Int,
     ) {
         /** The archive's activities, bottom first; the last one is on screen. */
         val stack = ArrayDeque<Hosted>()
     }
-
-    private class VirtualScreen(
-        val display: VirtualDisplay,
-        val surface: Surface,
-        val texture: SurfaceTexture,
-    )
 
     private var session: Session? = null
     private var hosted: Hosted? = null
@@ -2032,12 +1925,6 @@ class GuestLauncher(private val host: Activity) {
             "guest screen ${virtualWidth}x$virtualHeight at ${prepared.densityDpi}dpi " +
                 "for targetSdk $targetSdk, ${prepared.resolution} ${prepared.refreshRate}Hz",
         )
-        val screen = createVirtualDisplay(
-            virtualWidth,
-            virtualHeight,
-            prepared.densityDpi,
-            prepared.refreshRate,
-        )
         val context = GuestContext(
             host,
             prepared.resources,
@@ -2046,7 +1933,7 @@ class GuestLauncher(private val host: Activity) {
             prepared.archiveInfo,
             prepared.providers,
             GUEST_LIBRARY_DIR,
-            screen.display.display,
+            hostToken,
             prepared.packageName,
             startGuest = { startGuestActivity(it, -1) },
         )
@@ -2137,7 +2024,7 @@ class GuestLauncher(private val host: Activity) {
                 host.getString(R.string.error_not_activity, prepared.name),
             )
         }
-        val session = Session(prepared, context, application, screen, virtualWidth, virtualHeight)
+        val session = Session(prepared, context, application, virtualWidth, virtualHeight)
         this.session = session
         // The guest's display cannot be rotated, so the runtime is told how the
         // phone actually stands: the host's sensors report in the panel's frame,
@@ -2543,23 +2430,18 @@ class GuestLauncher(private val host: Activity) {
         // theme declares one. It has to happen before any content is added.
         window.requestFeature(Window.FEATURE_NO_TITLE)
         // A guest dialog is a window of its own: Dialog captures the activity's
-        // manager in its constructor and adds its decor through it. The window
-        // below is the hosted window, and setWindowManager gives it the host's
-        // token and registers it with the platform. The manager installed into
-        // the activity field further down carries the same token itself, so a
-        // dialog is added against the container's activity instead of with a
-        // null token. The platform casts the argument to WindowManagerImpl,
-        // which is what the container's own manager is.
-        window.setWindowManager(host.windowManager, hostToken, host.packageName)
-        // The manager the guest reads its screen size from and adds dialogs
-        // through. It answers getDefaultDisplay() with the virtual screen,
-        // while adds reach the host's display; see guestWindowManager.
-        field(
-            activity,
-            "mWindowManager",
-            guestWindowManager(session.screen.display.display)
-                ?: window.windowManager,
-        )
+        // manager in its constructor and adds its decor through it. As in
+        // Activity.attach, the base manager comes from the activity's context
+        // and Window.setWindowManager turns it into a local manager whose
+        // parent is this activity's guest window, which carries the host's
+        // token. The activity keeps that local manager, so a dialog is added
+        // against the container's activity instead of with a null token and
+        // with the guest's display metrics.
+        val baseManager = context.getSystemService(android.content.Context.WINDOW_SERVICE)
+            as? WindowManager
+            ?: host.windowManager
+        window.setWindowManager(baseManager, hostToken, host.packageName)
+        field(activity, "mWindowManager", window.windowManager)
         field(activity, "mWindow", window)
         window.callback = activity
         val attributes = window.attributes
@@ -3231,26 +3113,28 @@ class GuestLauncher(private val host: Activity) {
         val densityDpi = virtualDensity(resolution, minOf(width, height))
         val metrics = android.util.DisplayMetrics()
         metrics.setTo(session.prepared.resources.displayMetrics)
-        metrics.widthPixels = width
-        metrics.heightPixels = height
+        ApkResources.setScreenMetrics(metrics, width, height)
         // The configuration the archive resolves its resources against has to
         // describe the canvas, not the panel: an archive with a landscape
         // layout folder has to see the folder its screen now matches.
         val updated = Configuration(config)
-        updated.densityDpi = densityDpi
+        // Resources.applyToConfiguration() scales the density it is given by
+        // the compatibility info; the update therefore carries the real panel
+        // density and comes out as the guest's density in Resources.configuration.
+        updated.densityDpi = host.resources.displayMetrics.densityDpi
         updated.screenWidthDp = width * 160 / densityDpi
         updated.screenHeightDp = height * 160 / densityDpi
         updated.smallestScreenWidthDp = min(updated.screenWidthDp, updated.screenHeightDp)
+        ApkResources.setWindowBounds(updated, width, height)
         runCatching { session.prepared.resources.updateConfiguration(updated, metrics) }
             .onFailure { ArmbatLog.w(TAG, "guest configuration: $it") }
-        session.prepared.resources.displayMetrics.widthPixels = width
-        session.prepared.resources.displayMetrics.heightPixels = height
+        ApkResources.applyScreen(
+            session.prepared.resources,
+            session.prepared.resources.configuration,
+            ApkResources.Screen(width, height, densityDpi),
+        )
         session.virtualWidth = width
         session.virtualHeight = height
-        runCatching {
-            session.screen.display.resize(width, height, densityDpi)
-            session.screen.texture.setDefaultBufferSize(width, height)
-        }
         // A renderer usually reads the surface once and follows it afterwards,
         // and an activity is told about the new configuration the way the
         // platform tells one that declares it handles the change: the window
@@ -3283,10 +3167,6 @@ class GuestLauncher(private val host: Activity) {
             }
         }
         hosted = null
-        val session = session
-        runCatching { session?.screen?.display?.release() }
-        runCatching { session?.screen?.surface?.release() }
-        runCatching { session?.screen?.texture?.release() }
         // A hosted guest service belongs to the guest world: its threads and its
         // callbacks must not outlive the session that started it.
         runCatching { session?.context?.destroyGuestServices() }
@@ -3693,49 +3573,6 @@ class GuestLauncher(private val host: Activity) {
      */
     private fun guestRefreshRate(hz: Int): Float =
         if (hz <= GuestScreen.AUTO_RATE) GUEST_FRAME_RATE else hz.toFloat()
-
-    private fun createVirtualDisplay(
-        width: Int,
-        height: Int,
-        densityDpi: Int,
-        refreshRate: Float,
-    ): VirtualScreen {
-        val manager = host.getSystemService(DisplayManager::class.java)
-        val texture = SurfaceTexture(0)
-        texture.setDefaultBufferSize(width, height)
-        val surface = Surface(texture)
-        // The guest paces itself after the display it draws on -- its
-        // Choreographer, and any engine that asks the display for its rate,
-        // read the virtual display's mode -- so the rate has to belong to that
-        // display and not only to the host window. VirtualDisplayConfig is the
-        // first public API that carries it, and it arrived in Android 14; below
-        // it the display follows the panel and only the window requests a rate.
-        val configurable = Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE
-        val display: VirtualDisplay? = if (configurable) {
-            val config = VirtualDisplayConfig.Builder("armbat-guest", width, height, densityDpi)
-                .setSurface(surface)
-                .setRequestedRefreshRate(refreshRate)
-                .build()
-            manager.createVirtualDisplay(config)
-        } else {
-            manager.createVirtualDisplay(
-                "armbat-guest",
-                width,
-                height,
-                densityDpi,
-                surface,
-                0,
-            )
-        }
-        if (display == null) {
-            // Nothing will consume these; releasing them here keeps a refused
-            // launch from leaving a large buffer behind in a live process.
-            surface.release()
-            texture.release()
-            error("the platform refused the guest's virtual display")
-        }
-        return VirtualScreen(display, surface, texture)
-    }
 
     /**
      * The permissions a guest may need before it starts.
@@ -4419,3 +4256,47 @@ class GuestLauncher(private val host: Activity) {
         val DENSITY_BUCKETS = intArrayOf(120, 160, 240, 320, 480, 640)
     }
 }
+
+/**
+ * A real platform WindowManagerImpl bound to [context].
+ *
+ * The class is public at runtime but hidden from android.jar, hence reflection.
+ * Window.setWindowManager casts its argument to WindowManagerImpl, and its
+ * createLocalWindowManager creates dialogs' managers from the same class.
+ */
+private fun createGuestWindowManager(context: Context, token: IBinder?): WindowManager? =
+    runCatching {
+        val type = Class.forName("android.view.WindowManagerImpl")
+        val constructor = type.getDeclaredConstructor(Context::class.java)
+        constructor.isAccessible = true
+        val manager = constructor.newInstance(context) as WindowManager
+        if (token != null) {
+            // A dialog built on a non-activity context has no parent window, so
+            // the platform would see a null token; the host activity's token
+            // is the window this guest lives in.
+            runCatching {
+                val setter = type.getDeclaredMethod("setDefaultToken", IBinder::class.java)
+                setter.isAccessible = true
+                setter.invoke(manager, token)
+            }.onFailure { ArmbatLog.w("Armbat", "guest default window token: $it") }
+        }
+        manager
+    }.onFailure { ArmbatLog.w("Armbat", "guest window manager: $it") }.getOrNull()
+
+/**
+ * The default display adjusted by the guest's Resources: the real display id 0
+ * (so added windows are visible on the host display) with the virtual screen's
+ * app bounds, max bounds and compatibility density. Display gets both from the
+ * Resources' DisplayAdjustments (see ApkResources.applyScreen).
+ */
+private fun compatibleDisplay(resources: Resources): Display? = runCatching {
+    val type = Class.forName("android.hardware.display.DisplayManagerGlobal")
+    val instance = type.getDeclaredMethod("getInstance").apply { isAccessible = true }.invoke(null)
+    val method = type.getDeclaredMethod(
+        "getCompatibleDisplay",
+        Int::class.javaPrimitiveType,
+        Resources::class.java,
+    )
+    method.isAccessible = true
+    method.invoke(instance, Display.DEFAULT_DISPLAY, resources) as? Display
+}.onFailure { ArmbatLog.w("Armbat", "guest display: $it") }.getOrNull()
