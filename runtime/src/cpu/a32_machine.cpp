@@ -1055,6 +1055,7 @@ struct A32Machine::Impl {
     std::shared_ptr<MachineLink> link;
     std::vector<Dynarmic::A32::Jit*> stack;
     HaltReason halt_reason{};
+    bool nested_handler_failed = false;
 };
 
 A32Machine::A32Machine(GuestArena& arena) : A32Machine(arena, Config{}) {}
@@ -1325,6 +1326,7 @@ bool A32Machine::Thumb() const {
 
 std::uint32_t A32Machine::CallNestedPreservingRegisters(
     std::uint32_t entry, const std::vector<std::uint32_t>& args) {
+    impl_->nested_handler_failed = false;
     if (impl_->return_trap == 0) {
         impl_->callback_set.front()->NoteError("return trap is not configured");
         return 0;
@@ -1345,11 +1347,15 @@ std::uint32_t A32Machine::CallNestedPreservingRegisters(
     const std::array<std::uint32_t, 16> saved_regs = outer.Regs();
     const std::uint32_t saved_cpsr = outer.Cpsr();
 
+    Callbacks* const nested_callbacks = impl_->CallbacksOf(nested);
+    const bool had_error = !nested_callbacks->Error().empty();
+
     const std::uint32_t nested_sp = (saved_regs[13] - 64u) & ~7u;
     impl_->PushJit(&nested);
     const std::uint32_t result =
         impl_->Invoke(nested, impl_->return_trap, entry, args, nested_sp);
     impl_->PopJit();
+    impl_->nested_handler_failed = !had_error && !nested_callbacks->Error().empty();
 
     if ((static_cast<std::uint32_t>(impl_->halt_reason) &
          static_cast<std::uint32_t>(HaltReason::UserDefined3)) != 0) {
@@ -1364,6 +1370,10 @@ std::uint32_t A32Machine::CallNestedPreservingRegisters(
     outer.Regs() = saved_regs;
     outer.SetCpsr(saved_cpsr);
     return result;
+}
+
+bool A32Machine::NestedHandlerFailed() const {
+    return impl_->nested_handler_failed;
 }
 
 void A32Machine::RequestSignal(std::uint32_t signal) {
