@@ -62,15 +62,10 @@ constexpr std::uint32_t kSigIgn = 1;
 // only compare it against SI_USER/SI_TKILL.
 constexpr std::uint32_t kSiTkill = static_cast<std::uint32_t>(-6);
 
-struct Action {
-    std::uint32_t handler = kSigDfl;
-    std::uint32_t flags = 0;
-    std::uint32_t restorer = 0;
-    // sa_mask: signals the handler blocks while it runs. libmono's Boehm suspend
-    // handler is installed with every signal in it, which is what keeps the
-    // restart signal queued instead of running it inside the suspend handler.
-    std::uint64_t mask = 0;
-};
+// sa_mask: signals the handler blocks while it runs. libmono's Boehm suspend
+// handler is installed with every signal in it, which is what keeps the restart
+// signal queued instead of running it inside the suspend handler.
+using Action = GuestSignalAction;
 
 GuestArena* g_arena = nullptr;
 std::mutex g_actions_mutex;
@@ -203,6 +198,14 @@ void SetGuestSignalAction(int signal, std::uint32_t handler, std::uint32_t flags
     g_actions[signal].flags = flags;
     g_actions[signal].restorer = restorer;
     g_actions[signal].mask = mask;
+}
+
+GuestSignalAction GetGuestSignalAction(int signal) {
+    if (signal <= 0 || signal >= 65) {
+        return {};
+    }
+    const std::lock_guard lock(g_actions_mutex);
+    return g_actions[signal];
 }
 
 bool HasGuestSignalHandler(int signal) {

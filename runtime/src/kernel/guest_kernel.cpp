@@ -3425,24 +3425,23 @@ std::int32_t GuestKernel::Dispatch(std::uint32_t number, const std::uint32_t* ar
         // handler, the SA_* bits and sa_mask, which is what the delivery path
         // needs; alternate stacks are not emulated.
         //
-        // The old action is answered with the one field a caller reads back --
-        // the handler -- and nothing else. bionic's struct is a union of
-        // function pointers followed by a mask, flags and restorer whose sizes
-        // differ between the bionic versions these guests were built against,
-        // and signal() puts its stack canary immediately after its local copy:
-        // a write sized for one bionic quietly zeroes the canary of another and
-        // the guest dies of "stack corruption detected" before it draws a frame.
+        // Both the old and the new action use the layout the calling syscall
+        // expects: the raw rt_sigaction struct follows the kernel (handler,
+        // flags, restorer, then the sigset whose size the caller passes last),
+        // while the old ARM struct puts a 32-bit mask second and the flags
+        // third. The whole struct is written back, not just the handler: a
+        // runtime that chains signal handlers reads sa_flags from oldact to
+        // know whether the saved handler takes siginfo, and SA_SIGINFO set over
+        // a zero handler is a jump to address 0 the next time a fault happens.
+        // sa_mask matters too: a stop-the-world collector installs its suspend
+        // handler with every signal in it.
         const std::uint32_t signal = args[0];
         const std::uint32_t new_action = args[1];
         const bool rt = number == kSysRtSigaction;
-        // The raw rt_sigaction struct follows the kernel: handler, flags,
-        // restorer, then the sigset whose size the caller passes last. The old
-        // ARM struct puts a 32-bit mask second and the flags third. sa_mask
-        // matters: a stop-the-world collector installs its suspend handler with
-        // every signal in it.
         const std::uint32_t set_size =
             rt ? std::min<std::uint32_t>(args[3], sizeof(std::uint64_t)) : 4;
         const std::uint32_t action_size = rt ? 12 + set_size : 4 * sizeof(std::uint32_t);
+        const GuestSignalAction previous = GetGuestSignalAction(static_cast<int>(signal));
         if (new_action != 0 && arena_.IsMapped(new_action, action_size)) {
             const std::uint32_t* words =
                 reinterpret_cast<const std::uint32_t*>(arena_.Ptr(new_action));
@@ -3456,8 +3455,19 @@ std::int32_t GuestKernel::Dispatch(std::uint32_t number, const std::uint32_t* ar
                                  rt ? words[2] : words[3], mask);
         }
         const std::uint32_t old_action = args[2];
-        if (old_action != 0 && arena_.IsMapped(old_action, sizeof(std::uint32_t))) {
-            std::memset(arena_.Ptr(old_action), 0, sizeof(std::uint32_t));
+        if (old_action != 0 && arena_.IsMapped(old_action, action_size)) {
+            std::uint32_t* const out = reinterpret_cast<std::uint32_t*>(arena_.Ptr(old_action));
+            if (rt) {
+                out[0] = previous.handler;
+                out[1] = previous.flags;
+                out[2] = previous.restorer;
+                std::memcpy(arena_.Ptr(old_action + 12), &previous.mask, set_size);
+            } else {
+                out[0] = previous.handler;
+                out[1] = static_cast<std::uint32_t>(previous.mask);
+                out[2] = previous.flags;
+                out[3] = previous.restorer;
+            }
         }
         return 0;
     }
