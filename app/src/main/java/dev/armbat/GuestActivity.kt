@@ -350,6 +350,10 @@ class GuestActivity : ComponentActivity() {
         super.onActivityResult(requestCode, resultCode, data)
     }
 
+    /** A guest activity's moveTaskToBack; see [GuestLauncher.moveGuestTaskToBack]. */
+    internal fun moveGuestTaskToBack(activity: Activity, nonRoot: Boolean): Boolean =
+        guest.moveGuestTaskToBack(activity, nonRoot)
+
     @Suppress("DEPRECATION")
     override fun finishFromChild(child: Activity) {
         if (guest.finishGuestActivity(child)) {

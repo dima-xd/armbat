@@ -293,6 +293,10 @@ class MainActivity : ComponentActivity() {
         super.onDestroy()
     }
 
+    /** A guest activity's moveTaskToBack; see [GuestLauncher.moveGuestTaskToBack]. */
+    internal fun moveGuestTaskToBack(activity: Activity, nonRoot: Boolean): Boolean =
+        guest.moveGuestTaskToBack(activity, nonRoot)
+
     /**
      * An archive activity is a child of this activity (see GuestLauncher), so
      * the platform hands its finish() and its startActivityForResult() here.
