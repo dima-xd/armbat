@@ -1,6 +1,7 @@
 package dev.armbat
 
 import android.app.Activity
+import android.app.ActivityManager
 import android.content.Context
 import android.content.Intent
 import android.content.res.Configuration
@@ -405,13 +406,35 @@ class GuestActivity : ComponentActivity() {
          * screen. The task does not keep the library in it, so the back key
          * leaves the game rather than returning to a library that is not there.
          */
+        @Suppress("DEPRECATION")
         fun start(context: Context, apkPath: String, label: String?, iconPath: String?) {
+            // A standalone world owns the :guest process and can only end it
+            // from its own main thread (see GuestLauncher.endWorld). A guest
+            // whose onPause never returns wedges that thread, so its process
+            // outlives the task and singleTask routes the next archive back
+            // into the dead world, leaving only the splash screen. Every
+            // standalone launch starts from a fresh process.
+            val previous = previousGuestPid(context)
+            if (previous != null) {
+                ArmbatLog.i(TAG, "reaping stale guest process pid=$previous")
+                android.os.Process.killProcess(previous)
+            }
             val intent = Intent(context, GuestActivity::class.java)
                 .putExtra(EXTRA_ARCHIVE, apkPath)
                 .putExtra(EXTRA_LABEL, label)
                 .putExtra(EXTRA_ICON, iconPath)
-                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
             context.startActivity(intent)
+        }
+
+        /** The process a previous standalone world left behind, if it still runs. */
+        @Suppress("DEPRECATION")
+        private fun previousGuestPid(context: Context): Int? {
+            val name = context.packageName + ":guest"
+            val manager = context.getSystemService(ActivityManager::class.java) ?: return null
+            return manager.runningAppProcesses
+                ?.firstOrNull { it.processName == name }?.pid
+                ?.takeIf { it != android.os.Process.myPid() }
         }
     }
 }
