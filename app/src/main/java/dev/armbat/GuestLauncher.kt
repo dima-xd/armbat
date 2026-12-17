@@ -1409,6 +1409,16 @@ class GuestLauncher(private val host: Activity) {
     private var pumping = false
 
     /**
+     * Starts queued or currently being applied.
+     *
+     * The guest calls moveTaskToBack right after startActivity returns, while
+     * [pump] may already have taken the start off [pending] and still be
+     * preparing the new activity. Counting starts from the moment they are
+     * queued until [open] finishes closes that gap.
+     */
+    private val starts = java.util.concurrent.atomic.AtomicInteger()
+
+    /**
      * A request the archive sent outside the container and expects an answer to.
      *
      * `who` is the fragment the result belongs to, or null for an activity. The
@@ -2076,9 +2086,16 @@ class GuestLauncher(private val host: Activity) {
             while (true) {
                 val session = session ?: break
                 val action = pending.poll() ?: break
-                when (action) {
-                    is Action.Start -> open(session, action)
-                    is Action.Finish -> close(session, action.hosted)
+                val isStart = action is Action.Start
+                try {
+                    when (action) {
+                        is Action.Start -> open(session, action)
+                        is Action.Finish -> close(session, action.hosted)
+                    }
+                } finally {
+                    if (isStart) {
+                        starts.decrementAndGet()
+                    }
                 }
             }
         } catch (error: Throwable) {
@@ -2102,8 +2119,39 @@ class GuestLauncher(private val host: Activity) {
         }
     }
 
+    /**
+     * Answers a guest activity's moveTaskToBack call.
+     *
+     * All guest activities live in one flat stack inside the host's real task,
+     * while the platform would have put a singleInstance activity in a task of
+     * its own: whatever it starts goes to another task, so moving the caller's
+     * task to the back leaves the new activity in front. In this container the
+     * host task carries both, and forwarding the call would minimize the game
+     * right after it asked for its next activity. A caller that is no longer in
+     * front is already behind and is not moving the host either. Only the
+     * displayed activity with nothing launched behind it moves the host task.
+     */
+    fun moveGuestTaskToBack(activity: Activity, nonRoot: Boolean): Boolean {
+        val session = session ?: return host.moveTaskToBack(nonRoot)
+        val caller = session.stack.firstOrNull { it.activity === activity }
+            ?: return host.moveTaskToBack(nonRoot)
+        if (hosted?.activity !== activity) {
+            return true
+        }
+        val ownTask = caller.info.launchMode == ActivityInfo.LAUNCH_SINGLE_INSTANCE
+        if (ownTask && starts.get() > 0) {
+            return true
+        }
+        return host.moveTaskToBack(nonRoot)
+    }
+
     /** Queues a request, and applies it as soon as the caller has unwound. */
     private fun request(action: Action) {
+        // Count before publishing the action: pump may take it off the queue
+        // before this thread returns from startActivity.
+        if (action is Action.Start) {
+            starts.incrementAndGet()
+        }
         pending.add(action)
         if (pumping) {
             return

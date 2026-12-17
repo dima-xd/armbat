@@ -89,7 +89,7 @@ import java.util.zip.ZipFile
 object GuestDex {
 
     /** Bump when the rewrite rules or the cache layout change. */
-    private const val CACHE_VERSION = 30
+    private const val CACHE_VERSION = 31
 
     private const val CACHE_MARKER = ".ok"
     private const val DEX_CLASS_LOADER_CLASS = "Ldalvik/system/DexClassLoader;"
@@ -119,6 +119,7 @@ object GuestDex {
     private const val SYSTEM_CLASS = "Ljava/lang/System;"
     private const val GUEST_NATIVES = "Ldev/armbat/GuestNatives;"
     private const val GUEST_LOAD = "Ldev/armbat/GuestLoad;"
+    private const val GUEST_TASKS = "Ldev/armbat/GuestTasks;"
 
     private const val SIGNATURE_CLASS = "Ljava/security/Signature;"
     private const val GUEST_CRYPTO = "Ldev/armbat/GuestCrypto;"
@@ -479,6 +480,7 @@ object GuestDex {
                         displayRotation(instruction)?.let { return it }
                         playServices(instruction)?.let { return it }
                         adNetwork(instruction)?.let { return it }
+                        taskControl(instruction)?.let { return it }
                         redirect(instruction)?.let { return it }
                         val path = pathOf(instruction) ?: return super.rewrite(instruction)
                         val replacement = rewritePath(path, rules)
@@ -1013,6 +1015,34 @@ object GuestDex {
             )
             else -> null
         }
+    }
+
+    /**
+     * Sends the guest's moveTaskToBack calls through [GuestTasks].
+     *
+     * An archive calls it on its own activity subclass, not on Activity, so
+     * the owner is matched by name and descriptor rather than by class. The
+     * helper takes the activity as Object and checks it at runtime, which keeps
+     * the call valid for any class that declares the same signature.
+     */
+    private fun taskControl(instruction: Instruction): Instruction? {
+        val reference = (instruction as? ReferenceInstruction)?.reference
+            as? MethodReference ?: return null
+        if (reference.name != "moveTaskToBack" ||
+            reference.parameterTypes != listOf("Z") ||
+            reference.returnType.toString() != "Z"
+        ) {
+            return null
+        }
+        return asStatic(
+            instruction,
+            ImmutableMethodReference(
+                GUEST_TASKS,
+                "moveTaskToBack",
+                listOf("Ljava/lang/Object;", "Z"),
+                "Z",
+            ),
+        )
     }
 
     /** Whether the call takes exactly one String, as System.load(String) does. */
