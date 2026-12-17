@@ -23,6 +23,7 @@
 #include "armbat/hle.h"
 #include "armbat/handles.h"
 #include "armbat/image_enhance.h"
+#include "armbat/pvrtc.h"
 
 // GLES is forwarded to the host driver. The guest address space is the
 // arena and the arena is ordinary host memory, so a guest pointer is already a
@@ -524,6 +525,35 @@ std::size_t FixedQueryCount(unsigned pname) {
 // given, and a guest that cross-checks the two skips the pages it was told it
 // could upload.
 constexpr unsigned kEtc1Format = 0x8d64;  // GL_ETC1_RGB8_OES
+constexpr unsigned kPvrtcRgb4Format = 0x8c00;   // GL_COMPRESSED_RGB_PVRTC_4BPPV1_IMG
+constexpr unsigned kPvrtcRgb2Format = 0x8c01;   // GL_COMPRESSED_RGB_PVRTC_2BPPV1_IMG
+constexpr unsigned kPvrtcRgba4Format = 0x8c02;  // GL_COMPRESSED_RGBA_PVRTC_4BPPV1_IMG
+constexpr unsigned kPvrtcRgba2Format = 0x8c03;  // GL_COMPRESSED_RGBA_PVRTC_2BPPV1_IMG
+
+// S3TC/DXT formats are withheld from the guest together with the extension
+// names that advertise them: an engine that picks a cooked texture directory
+// by capability priority would otherwise prefer DXT assets this container
+// does not decode when the archive only carries another format (PVRTC).
+bool IsWithheldCompressedFormat(unsigned format) {
+    switch (format) {
+        case 0x83f0:  // GL_COMPRESSED_RGB_S3TC_DXT1_EXT
+        case 0x83f1:  // GL_COMPRESSED_RGBA_S3TC_DXT1_EXT
+        case 0x83f2:  // GL_COMPRESSED_RGBA_S3TC_DXT3_EXT
+        case 0x83f3:  // GL_COMPRESSED_RGBA_S3TC_DXT5_EXT
+        case 0x8c4c:  // GL_COMPRESSED_SRGB_S3TC_DXT1_EXT
+        case 0x8c4d:  // GL_COMPRESSED_SRGB_ALPHA_S3TC_DXT1_EXT
+        case 0x8c4e:  // GL_COMPRESSED_SRGB_ALPHA_S3TC_DXT3_EXT
+        case 0x8c4f:  // GL_COMPRESSED_SRGB_ALPHA_S3TC_DXT5_EXT
+            return true;
+        default:
+            return false;
+    }
+}
+
+bool IsPvrtcFormat(unsigned format) {
+    return format == kPvrtcRgb4Format || format == kPvrtcRgba4Format ||
+           format == kPvrtcRgb2Format || format == kPvrtcRgba2Format;
+}
 
 // One cap for the count, for the guest buffer sizing and for the append below.
 // The three used to read different limits, so a driver listing a full table
@@ -610,10 +640,17 @@ std::vector<int> AdvertisedCompressedFormats(PendingGlError& pending) {
     std::vector<int> out;
     out.reserve(kMaxCompressedFormats);
     out.push_back(static_cast<int>(kEtc1Format));
+    out.push_back(static_cast<int>(kPvrtcRgb4Format));
+    out.push_back(static_cast<int>(kPvrtcRgba4Format));
+    out.push_back(static_cast<int>(kPvrtcRgb2Format));
+    out.push_back(static_cast<int>(kPvrtcRgba2Format));
     const int raw = DriverCompressedFormatCountRaw(pending);
     if (raw > 0 && raw <= kMaxDriverFormats) {
         for (const int format : DriverCompressedFormats(pending, raw)) {
-            if (static_cast<unsigned>(format) == kEtc1Format) {
+            const unsigned value = static_cast<unsigned>(format);
+            if (value == kEtc1Format || value == kPvrtcRgb4Format ||
+                value == kPvrtcRgba4Format || value == kPvrtcRgb2Format ||
+                value == kPvrtcRgba2Format || IsWithheldCompressedFormat(value)) {
                 continue;
             }
             if (static_cast<int>(out.size()) >= kMaxCompressedFormats) {
@@ -1495,6 +1532,14 @@ constexpr WithheldExtension kWithheldExtensions[] = {
     // on ES 2 or 3 that believes the name calls a function that is not there.
     // The functionality is core from ES 2 on, so nothing is lost.
     {"GL_OES_framebuffer_object", 1},
+    // DXT assets are not decoded by the container; hiding the capability lets
+    // engines select the PVRTC/ETC1 assets this container serves instead of
+    // requesting a cooked directory the archive may not carry.
+    {"GL_EXT_texture_compression_s3tc", 0},
+    {"GL_EXT_texture_compression_s3tc_srgb", 0},
+    {"GL_EXT_texture_compression_dxt1", 0},
+    {"GL_ANGLE_texture_compression_dxt3", 0},
+    {"GL_ANGLE_texture_compression_dxt5", 0},
 };
 
 // ETC1 (GL_ETC1_RGB8_OES). The container decodes it instead of forwarding it,
@@ -1672,6 +1717,39 @@ std::vector<unsigned char> DecodeEtc1(const void* data, std::size_t size, int wi
     return out;
 }
 
+// PVRTC pages are decoded in software for the same reason as ETC1: drivers on
+// this class of device advertise S3TC/ETC1 but rarely PVRTC, while old engines
+// ship PVRTC-only asset sets. RGB variants force the decoded alpha opaque.
+std::vector<unsigned char> DecodePvrtcTexture(const void* data, std::size_t size, int width,
+                                              int height, unsigned format) {
+    std::vector<unsigned char> out;
+    if (!IsPvrtcFormat(format) || data == nullptr || width <= 0 || height <= 0) {
+        return out;
+    }
+    const bool two_bit = format == kPvrtcRgb2Format || format == kPvrtcRgba2Format;
+    const bool has_alpha = format == kPvrtcRgba4Format || format == kPvrtcRgba2Format;
+    const int limit = Etc1MaxDimension();
+    if (width > limit || height > limit) {
+        static std::atomic<bool> reported{false};
+        if (!reported.exchange(true)) {
+            ARMBAT_LOG_WARN("Armbat",
+                            "gles: PVRTC %dx%d refused, this container decodes up to %d", width,
+                            height, limit);
+        }
+        return out;
+    }
+    if (!DecodePvrtc(data, size, width, height, two_bit, has_alpha, out)) {
+        static std::atomic<bool> invalid_reported{false};
+        if (!invalid_reported.exchange(true)) {
+            ARMBAT_LOG_WARN("Armbat",
+                            "gles: PVRTC %dx%d upload rejected (size=%zu, format=0x%x)", width,
+                            height, size, format);
+        }
+        out.clear();
+    }
+    return out;
+}
+
 // The driver's extension list, read the way the current context allows. An ES 3
 // context keeps glGetString(GL_EXTENSIONS) valid; glGetStringi is an additional
 // indexed way to enumerate the same list, so on ES 3 the indexed path is tried
@@ -1807,6 +1885,18 @@ std::vector<std::string> AdvertisedExtensions() {
         // a guest that cross-checks the two answers must not find the extension
         // without a matching entry, which is the same silent skip again.
         out.emplace_back("GL_OES_compressed_ETC1_RGB8_texture");
+    }
+    // PVRTC has the same software-decoded guarantee, and the format list above
+    // always carries the four matching formats.
+    bool has_pvrtc = false;
+    for (const std::string& name : out) {
+        if (name == "GL_IMG_texture_compression_pvrtc") {
+            has_pvrtc = true;
+            break;
+        }
+    }
+    if (!has_pvrtc) {
+        out.emplace_back("GL_IMG_texture_compression_pvrtc");
     }
     {
         const std::lock_guard lock(cache_mutex);
@@ -5419,17 +5509,19 @@ void RegisterGlesFunctions(HleRegistry& registry) {
         if (!data.ok()) {
             return;
         }
-        // ETC1 is decoded by the container: an old engine ships ETC1 pages, and a
-        // newer GPU is not required to accept them. The advertised name is true
-        // because this path exists, not because Android promises it.
+        // ETC1 and PVRTC are decoded by the container: an old engine ships
+        // compressed pages, and a newer GPU is not required to accept them. The
+        // advertised names are true because these paths exist, not because
+        // Android promises them.
         // With a pixel unpack buffer bound the argument is an offset inside that
         // buffer object, not a pointer into guest memory. The bytes are read back
         // rather than handed to the driver: a texture needs one representation
         // for its whole life, and an uncompressed update into compressed storage
-        // (or the reverse) is not something a driver has to accept. Decoding
-        // every ETC1 page here is also what makes the advertised name true on a
-        // GPU that has no ETC1 of its own.
-        if (call.Arg(2) == kEtc1Rgb8Oes) {
+        // (or the reverse) is not something a driver has to accept.
+        const unsigned format = static_cast<unsigned>(call.Arg(2));
+        const bool is_etc1 = format == kEtc1Rgb8Oes;
+        const bool is_pvrtc = IsPvrtcFormat(format);
+        if (is_etc1 || is_pvrtc) {
             std::vector<unsigned char> staged;
             const void* source = data.bytes();
             if (!data.cpu()) {
@@ -5441,9 +5533,12 @@ void RegisterGlesFunctions(HleRegistry& registry) {
                 }
                 source = staged.data();
             }
+            const int width = static_cast<int>(call.Arg(3));
+            const int height = static_cast<int>(call.Arg(4));
             const std::vector<unsigned char> pixels =
-                DecodeEtc1(source, static_cast<std::size_t>(size),
-                           static_cast<int>(call.Arg(3)), static_cast<int>(call.Arg(4)));
+                is_etc1 ? DecodeEtc1(source, static_cast<std::size_t>(size), width, height)
+                        : DecodePvrtcTexture(source, static_cast<std::size_t>(size), width, height,
+                                             format);
             static const auto upload =
                 Gl<void (*)(unsigned int, int, int, int, int, int, unsigned int, unsigned int,
                             const void*)>("glTexImage2D");
@@ -5486,10 +5581,13 @@ void RegisterGlesFunctions(HleRegistry& registry) {
             return;
         }
         // Same decode as glCompressedTexImage2D, uploaded as a rectangle: the
-        // sub-image stride is its own width because ETC1 blocks start at its
-        // origin. A call that addresses a pixel unpack buffer is read back for
-        // the same reason as the image call above.
-        if (call.Arg(6) == kEtc1Rgb8Oes) {
+        // sub-image stride is its own width because compressed blocks start at
+        // its origin. A call that addresses a pixel unpack buffer is read back
+        // for the same reason as the image call above.
+        const unsigned format = static_cast<unsigned>(call.Arg(6));
+        const bool is_etc1 = format == kEtc1Rgb8Oes;
+        const bool is_pvrtc = IsPvrtcFormat(format);
+        if (is_etc1 || is_pvrtc) {
             std::vector<unsigned char> staged;
             const void* source = data.bytes();
             if (!data.cpu()) {
@@ -5501,9 +5599,12 @@ void RegisterGlesFunctions(HleRegistry& registry) {
                 }
                 source = staged.data();
             }
+            const int width = static_cast<int>(call.Arg(4));
+            const int height = static_cast<int>(call.Arg(5));
             const std::vector<unsigned char> pixels =
-                DecodeEtc1(source, static_cast<std::size_t>(size),
-                           static_cast<int>(call.Arg(4)), static_cast<int>(call.Arg(5)));
+                is_etc1 ? DecodeEtc1(source, static_cast<std::size_t>(size), width, height)
+                        : DecodePvrtcTexture(source, static_cast<std::size_t>(size), width, height,
+                                             format);
             static const auto upload =
                 Gl<void (*)(unsigned int, int, int, int, int, int, unsigned int, unsigned int,
                             const void*)>("glTexSubImage2D");

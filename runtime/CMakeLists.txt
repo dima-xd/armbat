@@ -19,6 +19,7 @@ add_library(armbat_core STATIC
     src/hle/guest_input.cpp
     src/hle/guest_sensors.cpp
     src/hle/guest_gles.cpp
+    src/hle/guest_pvrtc.cpp
     src/hle/image_enhance.cpp
     src/hle/smaa_tables.cpp
     src/kernel/guest_kernel.cpp
