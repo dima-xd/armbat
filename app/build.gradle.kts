@@ -151,10 +151,10 @@ androidComponents {
     }
 }
 
-// The guest's window manager inherits from the platform's WindowManagerImpl so
-// that the framework can still cast it in Window.setWindowManager. That class is
-// public at runtime but hidden from android.jar, so its declaration is compiled
-// here for the compiler only and never packaged into the APK.
+// Hidden platform classes used through reflection or type references are
+// compiled here for the compiler only and never packaged into the APK. The
+// guest's window manager is a real platform WindowManagerImpl created through
+// reflection, so no stub of it is needed here.
 val compileHiddenPlatformStubs = tasks.register<JavaCompile>("compileHiddenPlatformStubs") {
     source = fileTree("stubs") { include("**/*.java") }
     classpath = files(androidComponents.sdkComponents.bootClasspath)
