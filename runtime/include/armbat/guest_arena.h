@@ -59,6 +59,27 @@ public:
     // long, and a request for a few kilobytes must not pay for all of it.
     std::uint64_t AccessibleEnd(std::uint32_t addr, std::uint64_t limit = 0) const;
 
+    // Whether the guest may store to the range. IsMapped() answers "does this
+    // address belong to the guest", not "may it be written": a page the guest
+    // protected read-only is mapped, but the host has it PROT_READ, so a store
+    // through the JIT's slow path would raise SIGSEGV in the host instead of a
+    // guest fault.
+    bool IsWritable(std::uint32_t addr, std::uint64_t len = 1) const {
+        const std::uint64_t start = addr;
+        const std::uint64_t end = static_cast<std::uint64_t>(addr) + len;
+        if (len == 0 || end > size_ || pages_ == nullptr) {
+            return false;
+        }
+        const std::uint64_t first = start >> page_shift_;
+        const std::uint64_t last = (end - 1) >> page_shift_;
+        for (std::uint64_t index = first; index <= last; ++index) {
+            if (pages_[index].load(std::memory_order_acquire) != kPageReadWrite) {
+                return false;
+            }
+        }
+        return true;
+    }
+
     // Whether the guest has mapped the range, whatever protection it put on it.
     // mprotect validates against this: a page the guest itself made inaccessible
     // is still its page, and it must be able to make it accessible again.
