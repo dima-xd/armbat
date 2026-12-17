@@ -1244,8 +1244,14 @@ bool GuestKernel::ReadString(std::uint32_t address, std::string& out) const {
 }
 
 bool GuestKernel::WriteGuest(std::uint32_t address, const void* data, std::size_t size) {
-    if (size != 0 && !arena_.IsMapped(address, size)) {
-        return false;
+    if (size != 0) {
+        // IsMapped() accepts read-only pages too: the host store below would
+        // fault the whole container instead of the syscall returning EFAULT.
+        const std::uint64_t limit =
+            static_cast<std::uint64_t>(address) + static_cast<std::uint64_t>(size);
+        if (!arena_.IsMapped(address, size) || arena_.AccessibleEnd(address, limit) < limit) {
+            return false;
+        }
     }
     std::memcpy(arena_.Ptr(address), data, size);
     return true;
