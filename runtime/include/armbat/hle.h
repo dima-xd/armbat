@@ -212,6 +212,9 @@ private:
     // added later simply is not counted.
     mutable std::unique_ptr<std::atomic<std::uint32_t>[]> counts_;
     mutable std::size_t counts_size_ = 0;
+    // 0: not a graphics call, 1: gl*/egl*, 2: eglSwapBuffers. Computed once
+    // per name so the call path does not scan strings on every draw.
+    std::vector<std::uint8_t> census_kinds_;
     // The platform shims dispatch by name, and a trampoline always hands over
     // the address of the same name string. Resolving it through a string hash on
     // every GL call is pure overhead, so the address is the key of a direct
