@@ -87,7 +87,9 @@ class GuestLauncher(private val host: Activity) {
      * Class.getResourceAsStream("/assets/data/..."), which asks the defining
      * class loader, not the package's AssetManager. A plain DexClassLoader only
      * looks at its parent and at the extracted dex directory, so those lookups
-     * have to be answered from the APK's zip.
+     * have to be answered from the APK's zip. The same is true of resources at
+     * the zip root: on a device the APK is itself a class-path element, and
+     * libraries such as ResourceBundle read their version properties there.
      */
     private class GuestClassLoader(
         private val dexPath: String,
@@ -179,13 +181,11 @@ class GuestLauncher(private val host: Activity) {
         }
 
         override fun findResource(name: String): URL? {
-            if (name.startsWith("assets/")) {
-                val present = runCatching {
-                    ZipFile(apkPath).use { it.getEntry(name) != null }
-                }.getOrDefault(false)
-                if (present) {
-                    return URL("jar:$archive!/$name")
-                }
+            val present = runCatching {
+                ZipFile(apkPath).use { it.getEntry(name) != null }
+            }.getOrDefault(false)
+            if (present) {
+                return URL("jar:$archive!/$name")
             }
             return super.findResource(name)
         }
