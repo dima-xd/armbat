@@ -498,45 +498,32 @@ class GuestLauncher(private val host: Activity) {
         }
 
         /**
-         * The application info the guest sees is the archive's, with the paths
-         * the container answers for it. nativeLibraryDir matters most: a Unity
-         * application hands it to its native loader, which dlopens libunity.so
-         * from it, and the container's own directory holds 64-bit stand-ins
-         * instead of the guest's libraries.
+         * The application info the guest sees is the archive's manifest,
+         * presented in this installed process.
          *
-         * The presentation fields are resource ids in the archive's table and
-         * have to come from the archive as well. Left as the container's they
-         * point into the container's table while the platform resolves them
-         * against the archive's -- Corona asks for the application name to put
-         * it into its own alert and printed a colour instead.
+         * Cloning the archive wholesale would expose an uninstalled package:
+         * uid -1, a data directory that does not exist, and a repacker's
+         * FLAG_DEBUGGABLE. Those identity fields, together with the paths the
+         * container answers for the archive, are the only parts taken from
+         * the container; everything the manifest declares (SDK levels, theme,
+         * labels, flags) comes from the archive. The platform reads the SDK
+         * level here for behaviour the archive was built against, so leaving
+         * the container's would give an old archive the current platform's
+         * rules. (Android 17 removed WebView's own targetSdk gate; legacy
+         * WebView calls are dispatched to the main thread by [GuestDex] via
+         * LegacyWebViewDispatch.) nativeLibraryDir matters most for paths: a
+         * Unity application hands it to its native loader, which dlopens
+         * libunity.so from it, and the container's own directory holds 64-bit
+         * stand-ins instead of the guest's libraries.
          */
         private val guestApplicationInfo: android.content.pm.ApplicationInfo by lazy {
-            val info = android.content.pm.ApplicationInfo(baseContext.applicationInfo)
-            val archive = guestArchive
-            if (archive != null) {
-                if (archive.metaData != null) {
-                    info.metaData = android.os.Bundle(archive.metaData)
-                }
-                info.className = archive.className
-                info.packageName = archive.packageName
-                info.labelRes = archive.labelRes
-                info.nonLocalizedLabel = archive.nonLocalizedLabel
-                info.icon = archive.icon
-                info.logo = archive.logo
-                info.banner = archive.banner
-                info.descriptionRes = archive.descriptionRes
-                info.theme = archive.theme
-            }
-            info.sourceDir = guestApkPath
-            info.publicSourceDir = guestApkPath
-            // The directory a device installs an application's libraries into,
-            // not the container's own: the runtime answers that path from the
-            // directory the archive's libraries were unpacked into.
-            val presentedLibraryDir = guestPackageManager.presentedLibraryDir()
-            if (presentedLibraryDir != null) {
-                info.nativeLibraryDir = presentedLibraryDir
-            }
-            info
+            GuestApplicationInfo.present(
+                guestArchive,
+                baseContext.applicationInfo,
+                guestApkPath,
+                guestPackageManager.presentedLibraryDir(),
+                true,
+            )
         }
 
         override fun getApplicationInfo(): android.content.pm.ApplicationInfo = guestApplicationInfo
