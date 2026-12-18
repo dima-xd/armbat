@@ -89,7 +89,7 @@ import java.util.zip.ZipFile
 object GuestDex {
 
     /** Bump when the rewrite rules or the cache layout change. */
-    private const val CACHE_VERSION = 31
+    private const val CACHE_VERSION = 34
 
     private const val CACHE_MARKER = ".ok"
     private const val DEX_CLASS_LOADER_CLASS = "Ldalvik/system/DexClassLoader;"
@@ -188,6 +188,9 @@ object GuestDex {
     private const val BYTE_BUFFER_CLASS = "Ljava/nio/ByteBuffer;"
     private const val GL_SURFACE_VIEW_CLASS = "Landroid/opengl/GLSurfaceView;"
     private const val GUEST_PRESENT = "Ldev/armbat/GuestPresent;"
+
+    private const val WEBVIEW_CLASS = "Landroid/webkit/WebView;"
+    private const val LEGACY_WEBVIEW_DISPATCH = "Ldev/armbat/LegacyWebViewDispatch;"
 
     /** The owner of the operands that replace dangling references; see [stubReference]. */
     private const val INVALID_REFERENCE_CLASS = "Ldev/armbat/InvalidReference;"
@@ -294,6 +297,7 @@ object GuestDex {
         data: File,
         obb: File,
         onStage: ((LaunchStage) -> Unit)? = null,
+        legacyWebView: Boolean = false,
     ): List<File> {
         val apk = File(apkPath)
         val entries = dexEntries(apk)
@@ -305,7 +309,7 @@ object GuestDex {
         // The runtime writes the description of the emulated core here for
         // native readers; Java readers get the same file (see rules).
         val cpuInfo = File(host.codeCacheDir, "cpuinfo").absolutePath
-        val key = cacheKey(packageName, data, obb, cpuInfo, entries)
+        val key = cacheKey(packageName, data, obb, cpuInfo, entries, legacyWebView)
         return locked(root) {
             val directory = File(root, key)
             val names = entries.map { it.name }
@@ -320,7 +324,8 @@ object GuestDex {
                 }
             } else {
                 build(
-                    host, apk, packageName, data, obb, cpuInfo, root, directory, entries, onStage,
+                    host, apk, packageName, data, obb, cpuInfo, root, directory, entries,
+                    onStage, legacyWebView,
                 )
             }
             val platform = platformDex(host)
@@ -341,6 +346,8 @@ object GuestDex {
         obb: File,
         cpuInfo: String,
         onStage: ((LaunchStage) -> Unit)? = null,
+        legacyWebView: Boolean = false,
+        webViewOwners: Set<String>? = null,
     ) {
         if (packageName.isEmpty()) {
             return
@@ -372,7 +379,8 @@ object GuestDex {
                     URL_CLASS,
                     INET_ADDRESS_CLASS,
                     SSL_SOCKET_CLASS,
-                ) + HTTP_CONNECTION_CLASSES,
+                ) + HTTP_CONNECTION_CLASSES +
+                    if (legacyWebView) listOf(WEBVIEW_CLASS) else emptyList(),
             )
         ) {
             ArmbatLog.i("Armbat", "dex paths: ${file.name} unchanged")
@@ -387,6 +395,14 @@ object GuestDex {
         // A repackaged archive can carry operands that point past the end of a
         // reference table. See [repairReference]. The rewriter can visit the same
         // instruction more than once, so count the references, not the visits.
+        // A subclass in the archive makes javac/D8 put that subclass in the
+        // method owner of inherited WebView API calls. Resolve the archive's
+        // class hierarchy once so those call sites are dispatched as well.
+        val legacyOwners = if (legacyWebView) {
+            webViewOwners ?: resolveWebViewOwners(listOf(dex))
+        } else {
+            emptySet()
+        }
         val brokenReferences = mutableSetOf<String>()
         val rewriter = DexRewriter(object : RewriterModule() {
             override fun getInstructionRewriter(rewriters: Rewriters): Rewriter<Instruction> {
@@ -482,6 +498,9 @@ object GuestDex {
                         adNetwork(instruction)?.let { return it }
                         taskControl(instruction)?.let { return it }
                         redirect(instruction)?.let { return it }
+                        if (legacyWebView) {
+                            webViewDispatch(instruction, legacyOwners)?.let { return it }
+                        }
                         val path = pathOf(instruction) ?: return super.rewrite(instruction)
                         val replacement = rewritePath(path, rules)
                         if (replacement == path) {
@@ -737,18 +756,46 @@ object GuestDex {
         obb: File,
         cpuInfo: String,
         entries: List<DexEntry>,
+        legacyWebView: Boolean,
     ): String {
         val raw = buildString {
-            append(CACHE_VERSION).append('|')
-            append(packageName).append('|')
-            append(data.absolutePath).append('|')
-            append(obb.absolutePath).append('|')
-            append(cpuInfo).append('|')
+            append(rewriteFingerprint(packageName, data, obb, cpuInfo, legacyWebView))
+            append('|')
             for (entry in entries) {
                 append(entry.name).append(':').append(entry.crc).append(':').append(entry.size).append('|')
             }
         }
         return digest(raw).take(32)
+    }
+
+    /**
+     * The rewrite inputs without the archive's dex list. The protector's own
+     * dex cache shares this so a rule or targetSdk change cannot leave an old
+     * rewritten payload in service.
+     */
+    internal fun rewriteKey(
+        packageName: String,
+        data: File,
+        obb: File,
+        cpuInfo: String,
+        legacyWebView: Boolean,
+    ): String = digest(
+        rewriteFingerprint(packageName, data, obb, cpuInfo, legacyWebView)
+    ).take(32)
+
+    private fun rewriteFingerprint(
+        packageName: String,
+        data: File,
+        obb: File,
+        cpuInfo: String,
+        legacyWebView: Boolean,
+    ): String = buildString {
+        append(CACHE_VERSION).append('|')
+        append(legacyWebView).append('|')
+        append(packageName).append('|')
+        append(data.absolutePath).append('|')
+        append(obb.absolutePath).append('|')
+        append(cpuInfo)
     }
 
     private fun digest(raw: String): String {
@@ -818,6 +865,7 @@ object GuestDex {
         directory: File,
         entries: List<DexEntry>,
         onStage: ((LaunchStage) -> Unit)?,
+        legacyWebView: Boolean,
     ) {
         val names = entries.map { it.name }
         val temporary = File(root, ".tmp-${Process.myPid()}-${System.nanoTime()}")
@@ -826,6 +874,7 @@ object GuestDex {
             throw IOException(host.getString(R.string.error_dex_create, temporary.path))
         }
         try {
+            val targets = ArrayList<Pair<DexEntry, File>>(entries.size)
             ZipFile(apk).use { zip ->
                 for (entry in entries) {
                     val target = File(temporary, entry.name)
@@ -834,9 +883,20 @@ object GuestDex {
                     zip.getInputStream(source).use { input ->
                         target.outputStream().use { output -> input.copyTo(output) }
                     }
-                    rewrite(target, packageName, data, obb, cpuInfo, onStage)
-                    target.setReadOnly()
+                    targets += entry to target
                 }
+            }
+            val webViewOwners = if (legacyWebView) {
+                collectWebViewOwners(targets.map { it.second })
+            } else {
+                emptySet()
+            }
+            for ((_, target) in targets) {
+                rewrite(
+                    target, packageName, data, obb, cpuInfo, onStage, legacyWebView,
+                    webViewOwners,
+                )
+                target.setReadOnly()
             }
             // The marker is written last: a crash in the middle leaves a
             // directory that the next launch deletes instead of loading.
@@ -1174,6 +1234,87 @@ object GuestDex {
             }
             else -> null
         }
+
+    /**
+     * Descriptors of the archive's classes that derive from
+     * `android.webkit.WebView`, across all its dex files.
+     */
+    private fun collectWebViewOwners(files: List<File>): Set<String> {
+        val dexes = ArrayList<DexFile>(files.size)
+        for (file in files) {
+            try {
+                dexes += loadDex(file)
+            } catch (error: Exception) {
+                // The rewrite of that file reports the unreadable dex itself.
+            }
+        }
+        return resolveWebViewOwners(dexes)
+    }
+
+    private fun resolveWebViewOwners(dexes: Iterable<DexFile>): Set<String> {
+        val superclasses = HashMap<String, String?>()
+        for (dex in dexes) {
+            for (classDef in dex.classes) {
+                superclasses[classDef.type] = classDef.superclass
+            }
+        }
+        val owners = HashSet<String>()
+        var changed = true
+        while (changed) {
+            changed = false
+            for ((type, superclass) in superclasses) {
+                if (type == WEBVIEW_CLASS || type in owners) {
+                    continue
+                }
+                if (superclass == WEBVIEW_CLASS || superclass in owners) {
+                    owners += type
+                    changed = true
+                }
+            }
+        }
+        return owners
+    }
+
+    /**
+     * Redirects a plain virtual call made through `android.webkit.WebView` to
+     * [LEGACY_WEBVIEW_DISPATCH], which runs it synchronously on the main
+     * thread when needed.
+     *
+     * The old provider did this internally; modern Chromium enforces its
+     * thread check instead. Only calls whose exact signature has a helper are
+     * touched. Super calls are left alone: the helper's virtual dispatch must
+     * not land back in an archive's own override.
+     */
+    private fun webViewDispatch(
+        instruction: Instruction,
+        subclassOwners: Set<String>,
+    ): Instruction? {
+        val specific = when (instruction) {
+            is Instruction35c -> instruction.opcode == Opcode.INVOKE_VIRTUAL
+            is Instruction3rc -> instruction.opcode == Opcode.INVOKE_VIRTUAL_RANGE
+            else -> false
+        }
+        if (!specific) {
+            return null
+        }
+        val reference = (instruction as? ReferenceInstruction)?.reference as? MethodReference
+            ?: return null
+        val owner = reference.definingClass
+        if ((owner != WEBVIEW_CLASS && owner !in subclassOwners) || reference.name == "<init>") {
+            return null
+        }
+        val parameters = reference.parameterTypes.joinToString("")
+        if (!LegacyWebViewDispatch.hasSignature(reference.name, parameters, reference.returnType)) {
+            return null
+        }
+        val target = ImmutableMethodReference(
+            LEGACY_WEBVIEW_DISPATCH,
+            reference.name,
+            listOf(WEBVIEW_CLASS) + reference.parameterTypes,
+            reference.returnType,
+        )
+        return asStatic(instruction, target)
+    }
 
     /**
      * Redirects `SSLSocket.setEnabledProtocols` to [GuestTls].

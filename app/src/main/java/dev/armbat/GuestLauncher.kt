@@ -1710,21 +1710,22 @@ class GuestLauncher(private val host: Activity) {
             host.requestedOrientation = activity.screenOrientation
         }
 
+        // The archive's own target SDK, read before anything native happens: the
+        // guest's linker needs it to keep the behaviour this build was tested
+        // against.
+        val targetSdk = activity.applicationInfo?.targetSdkVersion ?: 0
         val dexFiles = GuestDex.prepare(
             host,
             apkPath,
             archivePackage,
             GuestStorage.dataDir(archivePackage),
             GuestStorage.obbDir(archivePackage),
-            ::stage,
+            onStage = ::stage,
+            legacyWebView = targetSdk < 18,
         )
         if (dexFiles.isEmpty()) {
             throw IllegalStateException(host.getString(R.string.error_no_dex))
         }
-        // The archive's own target SDK, read before anything native happens: the
-        // guest's linker needs it to keep the behaviour this build was tested
-        // against.
-        val targetSdk = activity.applicationInfo?.targetSdkVersion ?: 0
         val supportsXLarge = (activity.applicationInfo?.flags ?: 0) and
             ApplicationInfo.FLAG_SUPPORTS_XLARGE_SCREENS != 0
         stage(LaunchStage.NATIVE)
@@ -4056,9 +4057,16 @@ class GuestLauncher(private val host: Activity) {
         // Its own root: GuestDex sweeps everything but the current archive
         // build out of its cache, and this copy is not part of that build.
         val root = File(host.filesDir, "payload/${File(prepared.apkPath).nameWithoutExtension}")
-        val directory = File(root, "memory-$key")
+        val packageName = prepared.packageName
+        val data = GuestStorage.dataDir(packageName)
+        val obb = GuestStorage.obbDir(packageName)
+        val cpuInfo = File(host.codeCacheDir, "cpuinfo").absolutePath
+        val legacyWebView = prepared.targetSdk < 18
+        val rewriteKey = GuestDex.rewriteKey(packageName, data, obb, cpuInfo, legacyWebView)
+        val directory = File(root, "memory-$key-$rewriteKey")
         val target = File(directory, "classes.dex")
         if (target.isFile) {
+            sweepPayloadCache(root, directory)
             return target
         }
         val built = runCatching {
@@ -4068,10 +4076,11 @@ class GuestLauncher(private val host: Activity) {
             temporary.writeBytes(bytes)
             GuestDex.rewrite(
                 temporary,
-                prepared.packageName,
-                GuestStorage.dataDir(prepared.packageName),
-                GuestStorage.obbDir(prepared.packageName),
-                File(host.codeCacheDir, "cpuinfo").absolutePath,
+                packageName,
+                data,
+                obb,
+                cpuInfo,
+                legacyWebView = legacyWebView,
             )
             if (!temporary.renameTo(target)) {
                 target.delete()
@@ -4082,12 +4091,16 @@ class GuestLauncher(private val host: Activity) {
         }.onFailure {
             ArmbatLog.w(TAG, "protector dex rewrite: $it")
         }.getOrNull() ?: return null
+        sweepPayloadCache(root, directory)
+        return built
+    }
+
+    private fun sweepPayloadCache(root: File, keep: File) {
         root.listFiles()?.forEach { sibling ->
-            if (sibling != directory) {
+            if (sibling != keep) {
                 sibling.deleteRecursively()
             }
         }
-        return built
     }
 
     /** Anonymous writable mappings of this process: start address to length. */
