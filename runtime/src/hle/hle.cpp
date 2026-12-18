@@ -433,6 +433,15 @@ bool HleRegistry::Prepare(std::string* error) {
         }
         counts_size_ = functions_.size();
     }
+    census_kinds_.resize(functions_.size());
+    for (std::size_t i = 0; i < functions_.size(); ++i) {
+        const std::string& name = names_[i];
+        if (name.rfind("gl", 0) == 0 || name.rfind("egl", 0) == 0) {
+            census_kinds_[i] = name == "eglSwapBuffers" ? 2 : 1;
+        } else {
+            census_kinds_[i] = 0;
+        }
+    }
 
     if (!handler_installed_) {
         machine_.AddSvcHandler([this](std::uint32_t svc, A32Machine& machine) {
@@ -663,19 +672,19 @@ bool HleRegistry::DispatchIndex(std::uint32_t index, A32Machine& machine) {
 // buffer swaps are counted once per five seconds. The count is a relaxed
 // increment of a per-function atomic: this runs on every draw.
 void HleRegistry::CensusCall(std::uint32_t index) const {
-    if (counts_ == nullptr || index >= counts_size_) {
+    if (counts_ == nullptr || index >= counts_size_ || index >= census_kinds_.size()) {
         return;
     }
-    const std::string& name = names_[index];
-    if (name.rfind("gl", 0) != 0 && name.rfind("egl", 0) != 0) {
+    const std::uint8_t kind = census_kinds_[index];
+    if (kind == 0) {
         return;
     }
     const std::uint32_t count = counts_[index].fetch_add(1, std::memory_order_relaxed) + 1;
     if (count == 1) {
-        ARMBAT_LOG_INFO("Armbat", "gfx: first %s", name.c_str());
+        ARMBAT_LOG_INFO("Armbat", "gfx: first %s", names_[index].c_str());
         return;
     }
-    if (name == "eglSwapBuffers" && (count <= 3 || count % 60 == 0)) {
+    if (kind == 2 && (count <= 3 || count % 60 == 0)) {
         ARMBAT_LOG_INFO("Armbat", "gfx: eglSwapBuffers %u", count);
     }
 }
