@@ -1062,6 +1062,10 @@ struct A32Machine::Impl {
     Dynarmic::A32::Jit* base_jit = nullptr;
     // Signals queued by other threads, one bit per signal number.
     std::atomic<std::uint64_t> pending_signals{0};
+    // Number of guest handlers currently on the stack on this machine. Kept
+    // separate from the pending bits because a handler takes its bit before it
+    // runs; a borrower must not enter a context whose handler is still active.
+    std::atomic<unsigned> signal_deliveries{0};
     // Signals this thread currently blocks, one bit per signal number. Written
     // only by the owning thread (sigprocmask, sigsuspend, the delivery path) and
     // read by RequestSignal's target from the same thread, so it can be a plain
@@ -1469,6 +1473,18 @@ bool A32Machine::HasPendingSignal() const {
     return (pending & ~blocked) != 0;
 }
 
+void A32Machine::BeginSignalDelivery() {
+    impl_->signal_deliveries.fetch_add(1, std::memory_order_acq_rel);
+}
+
+void A32Machine::EndSignalDelivery() {
+    impl_->signal_deliveries.fetch_sub(1, std::memory_order_acq_rel);
+}
+
+bool A32Machine::SignalDeliveryActive() const {
+    return impl_->signal_deliveries.load(std::memory_order_acquire) != 0;
+}
+
 std::uint64_t A32Machine::BlockedSignals() const {
     return impl_->blocked_signals.load(std::memory_order_acquire);
 }
@@ -1566,6 +1582,7 @@ void A32Machine::ResetForThread() {
     impl_->fault = {};
     impl_->halt_reason = HaltReason{};
     impl_->pending_signals.store(0, std::memory_order_relaxed);
+    impl_->signal_deliveries.store(0, std::memory_order_relaxed);
     impl_->blocked_signals.store(0, std::memory_order_relaxed);
     impl_->signal_ticket.store(0, std::memory_order_relaxed);
     impl_->running_tid.store(0, std::memory_order_relaxed);

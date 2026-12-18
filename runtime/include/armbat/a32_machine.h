@@ -114,6 +114,12 @@ public:
     // True while at least one deliverable guest signal is queued on this machine.
     bool HasPendingSignal() const;
 
+    // Signal delivery is outgoing from the machine: a handler is running and
+    // must finish before another thread starts using the same borrowed context.
+    void BeginSignalDelivery();
+    void EndSignalDelivery();
+    bool SignalDeliveryActive() const;
+
     // The blocked set of this thread, one bit per signal (bit 0 is signal 1), as
     // rt_sigprocmask and rt_sigsuspend maintain it. A blocked signal stays
     // queued instead of being dropped: the suspend/resume protocol of a

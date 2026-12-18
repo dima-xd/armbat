@@ -138,6 +138,13 @@ static_assert(sizeof(WorkerContext) == 20, "the guest lender stub expects this l
 // Sized for the limit, since growth adds slots up to it.
 std::atomic<std::uint32_t> g_lender_tid[kWorkerSlotLimit];
 std::atomic<std::uint32_t> g_borrower_tid[kWorkerSlotLimit];
+// How many nested guest calls the current borrower is running on the slot's
+// context. Zero while the platform thread is back in host/Java code.
+std::atomic<std::uint32_t> g_borrower_guest_depth[kWorkerSlotLimit];
+// Serializes signal routing with the borrower's entry/exit transitions, and
+// wakes a borrower waiting for the parked lender to finish a handler.
+std::mutex g_context_routing_mutex;
+std::condition_variable g_context_routing_cv;
 static_assert(kWorkerSlotLimit * sizeof(WorkerContext) <= 0x1000,
               "the contexts must fit one page");
 // The pthread_t outputs live in the same page, right after the contexts. They used
@@ -1107,6 +1114,7 @@ struct GuestContainer::Impl {
         const WorkerContext& context = contexts[index];
         // Published before the machine exists: from here on, this thread is the
         // one a signal addressed to the lender has to reach.
+        g_borrower_guest_depth[index].store(0, std::memory_order_release);
         g_borrower_tid[index].store(static_cast<std::uint32_t>(::gettid()),
                                     std::memory_order_release);
         A32Machine* attached_machine = AttachMachine(context.tls, context.sp);
@@ -1140,7 +1148,7 @@ struct GuestContainer::Impl {
 
     // The guest context the calling platform thread borrows (RunOnGuestThread).
     // Null when none is free.
-    A32Machine* BorrowedMachine();
+    A32Machine* BorrowedMachine(int* slot_out = nullptr);
 
     // The machine guest code started on the calling thread runs on: the one the
     // thread is inside now, else the context it borrows, where its JNI_OnLoad
@@ -1707,7 +1715,7 @@ DynamicLoader& GuestContainer::Modules() { return *impl_->dynamic; }
 Elf32Loader& GuestContainer::Loader() { return *impl_->loader; }
 JniBridge& GuestContainer::Jni() { return *impl_->jni; }
 
-A32Machine* GuestContainer::Impl::BorrowedMachine() {
+A32Machine* GuestContainer::Impl::BorrowedMachine(int* slot_out) {
     // One guest context per platform thread, taken on its first native call and
     // kept while the thread lives: the guest keeps errno and the allocator's
     // thread cache in the TLS block, so a thread that swapped contexts would
@@ -1741,17 +1749,66 @@ A32Machine* GuestContainer::Impl::BorrowedMachine() {
         }
         mine.slot = slot;
     }
+    if (slot_out != nullptr) {
+        *slot_out = mine.slot;
+    }
     return mine.machine;
 }
 
 bool GuestContainer::RunOnGuestThread(std::uint32_t entry, const std::vector<std::uint32_t>& args,
                                       std::uint32_t* result, std::uint32_t* result_high) {
-    A32Machine* const machine = impl_->BorrowedMachine();
+    int slot = -1;
+    A32Machine* const machine = impl_->BorrowedMachine(&slot);
     if (machine == nullptr) {
         return false;
     }
     A32Machine& target = *machine;
-    if (target.Executing()) {
+    // A stop-the-world collector addresses the lender's identity. While this
+    // platform thread is outside guest code the signal must go to the parked
+    // lender so its guest thread runs the handler and acks; entering the guest
+    // waits here until a signal the lender already received has finished.
+    if (slot >= 0 && slot < static_cast<int>(kWorkerSlotLimit)) {
+        {
+            std::unique_lock lock(g_context_routing_mutex);
+            const std::uint32_t lender_tid = g_lender_tid[slot].load(std::memory_order_acquire);
+            A32Machine* const lender =
+                lender_tid != 0 ? FindLiveGuestThread(lender_tid) : nullptr;
+            if (g_borrower_guest_depth[slot].load(std::memory_order_relaxed) == 0 &&
+                lender != nullptr) {
+                g_context_routing_cv.wait(lock, [lender] {
+                    return !lender->HasPendingSignal() && !lender->SignalDeliveryActive();
+                });
+            }
+            g_borrower_guest_depth[slot].fetch_add(1, std::memory_order_acq_rel);
+        }
+        if (target.Executing()) {
+            target.CallNested(entry, args);
+        } else {
+            target.CallFunction(entry, args);
+        }
+        for (;;) {
+            bool drain = false;
+            {
+                std::lock_guard lock(g_context_routing_mutex);
+                const std::uint32_t depth =
+                    g_borrower_guest_depth[slot].load(std::memory_order_acquire);
+                if (depth > 1) {
+                    g_borrower_guest_depth[slot].fetch_sub(1, std::memory_order_acq_rel);
+                    break;
+                }
+                if (target.HasPendingSignal()) {
+                    drain = true;
+                } else {
+                    g_borrower_guest_depth[slot].store(0, std::memory_order_release);
+                    g_context_routing_cv.notify_all();
+                    break;
+                }
+            }
+            if (drain) {
+                target.RunSafePoint();
+            }
+        }
+    } else if (target.Executing()) {
         target.CallNested(entry, args);
     } else {
         target.CallFunction(entry, args);
@@ -2576,27 +2633,45 @@ std::string GuestContainer::LoadApk(const std::string& apk_path, const std::stri
     return report;
 }
 
-// A thread-directed signal names a guest thread, and a borrowed context's guest
-// identity is the lender: bionic caches that tid in the pthread it returns from
-// pthread_self(), and raise(), pthread_kill() and a collector's stop-the-world
-// all address it. What has to receive the signal is the platform thread running
-// on that context. Suspending the parked lender instead leaves the thread that
-// really holds the heap running, and the collector then collects objects that
-// are still in use.
-std::uint32_t BorrowingThreadForLender(std::uint32_t tid) {
+std::uint32_t RouteGuestSignal(std::uint32_t tid, int signal) {
     if (tid == 0) {
-        return tid;
+        return 0;
     }
+    std::lock_guard lock(g_context_routing_mutex);
+    std::uint32_t target = tid;
     for (std::uint32_t i = 0; i < kWorkerSlotLimit; ++i) {
         if (g_lender_tid[i].load(std::memory_order_acquire) != tid) {
             continue;
         }
         const std::uint32_t borrower = g_borrower_tid[i].load(std::memory_order_acquire);
-        // A lender nobody borrowed is parked in the container's own stub and has
-        // no guest state a signal could mean anything on.
-        return borrower != 0 ? borrower : tid;
+        // Only an actively borrowed context belongs to the platform thread. An
+        // idle borrower sits in host/Java code and will never reach a guest safe
+        // point, so the parked lender has to run the handler instead.
+        if (borrower != 0 && g_borrower_guest_depth[i].load(std::memory_order_acquire) != 0) {
+            target = borrower;
+        }
+        break;
     }
-    return tid;
+    if (FindLiveGuestThread(target) == nullptr) {
+        return 0;
+    }
+    RequestSignalForThread(target, signal);
+    return target;
+}
+
+std::uint32_t TakeGuestSignalForDelivery(A32Machine& machine) {
+    const std::lock_guard lock(g_context_routing_mutex);
+    const std::uint32_t signal = machine.TakePendingSignal();
+    if (signal != 0) {
+        machine.BeginSignalDelivery();
+    }
+    return signal;
+}
+
+void FinishGuestSignalDelivery(A32Machine& machine) {
+    const std::lock_guard lock(g_context_routing_mutex);
+    machine.EndSignalDelivery();
+    g_context_routing_cv.notify_all();
 }
 
 }  // namespace armbat

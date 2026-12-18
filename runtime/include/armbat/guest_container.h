@@ -15,6 +15,20 @@ class HleRegistry;
 class DynamicLoader;
 class JniBridge;
 
+// Routes a thread-directed guest signal to the thread that can answer it.
+// A platform thread borrows a parked lender's TLS and stack to run guest code;
+// while it is inside that call the signal belongs to the borrower, and while the
+// borrower is outside guest code it belongs to the parked lender, whose own guest
+// thread can still run the handler. Returns the host tid to wake, or 0 when no
+// live machine owns the target.
+std::uint32_t RouteGuestSignal(std::uint32_t tid, int signal);
+
+// Takes one deliverable signal from a machine and marks its handler as in flight.
+// Zero when none is queued. The two functions hold the context routing lock so a
+// borrower cannot enter the guest between taking the bit and starting the handler.
+std::uint32_t TakeGuestSignalForDelivery(A32Machine& machine);
+void FinishGuestSignalDelivery(A32Machine& machine);
+
 // One guest world for one application: the arena, the machine and the HLE
 // subsystems that its libraries can reach while being mapped and initialized.
 //
