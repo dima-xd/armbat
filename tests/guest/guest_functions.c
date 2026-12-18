@@ -196,6 +196,62 @@ GUEST_EXPORT void bench_vfp_reg(u32 iterations) {
     guest_exit((u32)(a0 + a1 + a2 + a3));
 }
 
+// HLE dispatch cost: calls a guest stub address through the normal ARM
+// call path, so the measurement includes the JIT BLX, the SVC trap, the host
+// dispatch and the stub's BX LR.
+GUEST_EXPORT void bench_hle(u32 fn, u32 iterations) {
+    u32 (*call)(void) = (u32 (*)(void))fn;
+    u32 sum = 0;
+    for (u32 i = 0; i < iterations; ++i) {
+        sum += call();
+    }
+    guest_exit(sum ^ iterations);
+}
+
+// Name-dispatched HLE trap: the platform shims put the name address in r12
+// and use SVC #0xFFFE.
+GUEST_EXPORT void bench_hle_name(u32 name_address, u32 iterations) {
+    u32 sum = 0;
+    for (u32 i = 0; i < iterations; ++i) {
+        u32 ret;
+        __asm__ volatile("mov r12, %1\n\tsvc #0xFFFE\n\tmov %0, r0"
+                         : "=&r"(ret)
+                         : "r"(name_address)
+                         : "r12", "r0", "memory");
+        sum += ret;
+    }
+    guest_exit(sum ^ iterations);
+}
+
+// Syscall dispatch cost: gettid (224) is the cheapest implemented call and
+// keeps the measurement focused on the SVC path and the kernel bookkeeping.
+GUEST_EXPORT void bench_syscall(u32 iterations) {
+    register u32 nr __asm__("r7") = 224;
+    register u32 out __asm__("r0");
+    u32 sum = 0;
+    for (u32 i = 0; i < iterations; ++i) {
+        __asm__ volatile("svc #0" : "=r"(out) : "r"(nr) : "memory");
+        sum += out;
+    }
+    guest_exit(sum);
+}
+
+// clock_gettime(CLOCK_MONOTONIC, ts): common syscall that also translates a
+// guest structure on every call.
+GUEST_EXPORT void bench_syscall_clock_gettime(u32 address, u32 iterations) {
+    register u32 nr __asm__("r7") = 263;
+    register u32 out __asm__("r0");
+    u32 sum = 0;
+    for (u32 i = 0; i < iterations; ++i) {
+        __asm__ volatile("mov r1, %1\n\tmov r0, #1\n\tsvc #0"
+                         : "=r"(out)
+                         : "r"(address), "r"(nr)
+                         : "r1", "r2", "r12", "memory");
+        sum += out;
+    }
+    guest_exit(sum);
+}
+
 // Reads FPSCR back from the guest after a saturating add. QC (bit 27) must be
 // set; this is what proves the FPSR handling is still correct after Armbat's
 // block-entry MSR removal.

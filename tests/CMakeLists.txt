@@ -5,6 +5,12 @@ add_executable(armbat-selftest runtime/selftest_cli.cpp)
 target_link_libraries(armbat-selftest PRIVATE armbat_selftest armbat_warnings)
 target_compile_features(armbat-selftest PRIVATE cxx_std_20)
 
+# Repeatable microbenchmarks for the host/guest boundary, run over adb.
+add_executable(armbat-bench runtime/bench_cli.cpp)
+target_link_libraries(armbat-bench PRIVATE armbat_core armbat_warnings)
+target_compile_features(armbat-bench PRIVATE cxx_std_20)
+add_dependencies(armbat-bench guest_blob)
+
 # Headless container: `armbat-apk <application.apk>` maps the APK's ARMv7
 # libraries and prints what happened. Same class the shell uses.
 add_executable(armbat-apk apk_tool.cpp)
