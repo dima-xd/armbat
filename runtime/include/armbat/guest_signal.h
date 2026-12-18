@@ -71,6 +71,14 @@ void DeliverGuestSignals(A32Machine& machine);
 // nobody took it and the caller reports the fault and ends the run.
 bool DeliverGuestFault(A32Machine& machine, std::uint32_t address);
 
+// Starts a handler for a synchronous CPU exception (SIGILL, SIGTRAP, ...) on
+// the current outer JIT context, so a handler that does siglongjmp resumes the
+// saved context in that same run. The interrupt frame lives on the guest stack
+// and is restored by RestoreGuestSynchronousSignal when the handler returns.
+bool DeliverGuestSynchronousSignal(A32Machine& machine, int signal, int code,
+                                   std::uint32_t fault_pc, std::uint32_t fault_address);
+bool RestoreGuestSynchronousSignal(A32Machine& machine, std::uint32_t* restored_r0);
+
 // Queues `signal` on the guest thread `tid` and interrupts it. `tid` is a host
 // thread id, which is what the guest's clone() returned. Returns false when no
 // such thread is alive.

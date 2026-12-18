@@ -376,6 +376,37 @@ public:
     }
 
     void ExceptionRaised(VAddr pc, Dynarmic::A32::Exception exception) override {
+        int signal = 0;
+        int code = 0;
+        switch (exception) {
+        case Dynarmic::A32::Exception::UndefinedInstruction:
+        case Dynarmic::A32::Exception::UnpredictableInstruction:
+        case Dynarmic::A32::Exception::DecodeError:
+            signal = 4;  // SIGILL
+            code = 1;    // ILL_ILLOPC
+            break;
+        case Dynarmic::A32::Exception::Breakpoint:
+            signal = 5;  // SIGTRAP
+            code = 1;    // TRAP_BRKPT
+            break;
+        case Dynarmic::A32::Exception::NoExecuteFault:
+            signal = 11;  // SIGSEGV
+            code = 2;     // SEGV_ACCERR
+            break;
+        default:
+            break;
+        }
+        if (signal != 0 && machine != nullptr && HasGuestSignalHandler(signal)) {
+            pending_sync = true;
+            pending_signal = signal;
+            pending_code = code;
+            pending_pc = pc;
+            pending_address = pc;
+            if (jit_ != nullptr) {
+                jit_->HaltExecution(Dynarmic::HaltReason::UserDefined4);
+            }
+            return;
+        }
         std::uint32_t word = 0;
         if (machine != nullptr) {
             (void)machine->ReadGuestWord(pc, &word);
@@ -602,6 +633,13 @@ public:
     // Set by Impl; tried in order for SVC #n. First true wins.
     std::vector<A32Machine::SvcHandler>* svc_handlers = nullptr;
     A32Machine* machine = nullptr;
+    // A synchronous CPU exception caught with a guest handler installed is
+    // handed to RunJit, which starts the handler in the outer JIT context.
+    bool pending_sync = false;
+    int pending_signal = 0;
+    int pending_code = 0;
+    VAddr pending_pc = 0;
+    VAddr pending_address = 0;
 };
 
 }  // namespace
@@ -916,6 +954,23 @@ struct A32Machine::Impl {
                 callbacks->SetTickBudget(slice);
             }
             halt_reason = target.Run();
+            if ((static_cast<std::uint32_t>(halt_reason) &
+                 static_cast<std::uint32_t>(HaltReason::UserDefined4)) != 0) {
+                target.ClearHalt(HaltReason::UserDefined4);
+                if (owner != nullptr && source->pending_sync) {
+                    const int signal = source->pending_signal;
+                    const int code = source->pending_code;
+                    const std::uint32_t pc = source->pending_pc;
+                    const std::uint32_t address = source->pending_address;
+                    source->pending_sync = false;
+                    if (DeliverGuestSynchronousSignal(*owner, signal, code, pc, address)) {
+                        continue;
+                    }
+                }
+                source->pending_sync = false;
+                source->NoteError("guest synchronous signal could not be delivered");
+                break;
+            }
             if ((static_cast<std::uint32_t>(halt_reason) &
                  static_cast<std::uint32_t>(HaltReason::MemoryAbort)) != 0) {
                 // A guest access the arena could not serve. On the device the

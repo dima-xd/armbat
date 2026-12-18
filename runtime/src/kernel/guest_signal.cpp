@@ -89,6 +89,16 @@ constexpr std::uint32_t kSegvMaperr = 1;  // the page is not mapped at all
 constexpr std::uint32_t kSegvAccerr = 2;  // the page exists, the access does not
 constexpr std::uint32_t kThumbCpsr = 0x20;
 
+// The restorer runs `mov r7, #__NR_rt_sigreturn; svc #0` from the trap page,
+// whose first word is the halt instruction. A handler that returns normally
+// lands here; one that siglongjmp()s abandons the stack frame below.
+constexpr std::uint32_t kSignalRestorer = 0x00f00100;
+constexpr std::uint32_t kSyncFrameSize = 0x520;
+constexpr std::uint32_t kSyncSavedMaskOffset = 0x500;
+constexpr std::uint32_t kSyncMagicOffset = 0x508;
+constexpr std::uint32_t kSyncMagic = 0x53494752u;  // "SIGR"
+constexpr std::uint32_t kHandlerStackSlack = 256;
+
 std::atomic<std::uint64_t> g_frame_used[kFrameWords];
 
 // Zero when every frame is in flight, which the caller reports instead of
@@ -148,6 +158,15 @@ void InitGuestSignals(GuestArena& arena) {
                             "signals: cannot map the signal frame page");
         return;
     }
+    if (!arena.IsWritable(kSignalRestorer, 8)) {
+        ARMBAT_LOG_ERROR("Armbat", "signals: cannot write the signal restorer");
+        return;
+    }
+    const std::uint32_t restorer[2] = {
+        0xE3A070ADu,  // mov r7, #173
+        0xEF000000u,  // svc #0
+    };
+    std::memcpy(arena.Ptr(kSignalRestorer), restorer, sizeof(restorer));
 
     struct sigaction action {};
     action.sa_handler = WakeupHandler;
@@ -471,6 +490,116 @@ bool DeliverGuestFault(A32Machine& machine, std::uint32_t address) {
     machine.SetCpsr(cpsr);
     ReleaseFrame(frame);
 
+    return true;
+}
+
+bool DeliverGuestSynchronousSignal(A32Machine& machine, int signal, int code,
+                                   std::uint32_t fault_pc, std::uint32_t fault_address) {
+    if (!g_ready.load(std::memory_order_acquire) || g_arena == nullptr) {
+        return false;
+    }
+    const Action action = GetGuestSignalAction(signal);
+    if (action.handler == kSigDfl || action.handler == kSigIgn) {
+        return false;
+    }
+
+    GuestArena& arena = *g_arena;
+    std::uint32_t interrupted[16] = {};
+    for (std::uint32_t index = 0; index < 16; ++index) {
+        interrupted[index] = machine.Reg(index);
+    }
+    // Dynarmic has already advanced the PC past the faulting instruction when
+    // ExceptionRaised reports it; the guest context must point at the
+    // instruction itself.
+    interrupted[15] = fault_pc;
+    const std::uint32_t interrupted_cpsr = machine.Cpsr();
+    const std::uint32_t sp = interrupted[13];
+    if (sp < kSyncFrameSize + kHandlerStackSlack) {
+        return false;
+    }
+    const std::uint32_t frame = (sp - kSyncFrameSize - kHandlerStackSlack) & ~7u;
+    if (!arena.IsWritable(frame - kHandlerStackSlack, kSyncFrameSize + kHandlerStackSlack)) {
+        return false;
+    }
+
+    // The frame stays on the guest stack. If the handler longjmps, the saved
+    // stack pointer abandons it without leaving any runtime bookkeeping behind.
+    std::memset(arena.Ptr(frame), 0, kSyncFrameSize);
+    auto* const info = reinterpret_cast<std::uint32_t*>(arena.Ptr(frame));
+    info[0] = static_cast<std::uint32_t>(signal);
+    info[2] = static_cast<std::uint32_t>(code);
+    info[3] = fault_address;
+    const std::uint32_t ucontext = frame + kUcontextOffset;
+    WriteSigcontext(arena, ucontext, interrupted, interrupted_cpsr, fault_address);
+    const std::uint64_t previous_mask = machine.BlockedSignals();
+    *reinterpret_cast<std::uint64_t*>(arena.Ptr(frame + kSyncSavedMaskOffset)) = previous_mask;
+    *reinterpret_cast<std::uint32_t*>(arena.Ptr(frame + kSyncMagicOffset)) = kSyncMagic;
+
+    std::uint64_t during = previous_mask | action.mask;
+    if ((action.flags & kSaNodefer) == 0 && signal >= 1 && signal <= 64) {
+        during |= 1ull << (signal - 1);
+    }
+    machine.SetBlockedSignals(during);
+
+    for (std::uint32_t index = 0; index < 13; ++index) {
+        machine.SetReg(index, interrupted[index]);
+    }
+    machine.SetReg(0, static_cast<std::uint32_t>(signal));
+    if ((action.flags & kSaSiginfo) != 0) {
+        machine.SetReg(1, frame);
+        machine.SetReg(2, ucontext);
+    } else {
+        machine.SetReg(1, 0);
+        machine.SetReg(2, 0);
+    }
+    machine.SetReg(13, frame);
+    machine.SetReg(14, kSignalRestorer);
+    machine.SetReg(15, action.handler & ~1u);
+    machine.SetCpsr((interrupted_cpsr & ~kThumbCpsr) |
+                    ((action.handler & 1u) != 0 ? kThumbCpsr : 0u));
+    return true;
+}
+
+bool RestoreGuestSynchronousSignal(A32Machine& machine, std::uint32_t* restored_r0) {
+    if (!g_ready.load(std::memory_order_acquire) || g_arena == nullptr) {
+        return false;
+    }
+    GuestArena& arena = *g_arena;
+    const std::uint32_t frame = machine.Reg(13);
+    if (frame == 0 || !arena.IsWritable(frame, kSyncFrameSize) ||
+        *reinterpret_cast<const std::uint32_t*>(arena.Ptr(frame + kSyncMagicOffset)) !=
+            kSyncMagic) {
+        return false;
+    }
+    const std::uint32_t ucontext = frame + kUcontextOffset;
+    const std::uint32_t* const context =
+        reinterpret_cast<const std::uint32_t*>(arena.Ptr(ucontext + kUcMcontext));
+    std::uint32_t registers[16] = {};
+    for (std::uint32_t index = 0; index <= 10; ++index) {
+        registers[index] = context[3 + index];
+    }
+    registers[11] = context[14];
+    registers[12] = context[15];
+    registers[13] = context[16];
+    registers[14] = context[17];
+    registers[15] = context[18];
+    std::uint32_t pc = registers[15];
+    std::uint32_t cpsr = context[19];
+    if ((pc & 1u) != 0) {
+        pc &= ~1u;
+        cpsr |= kThumbCpsr;
+    }
+    const std::uint64_t previous_mask =
+        *reinterpret_cast<const std::uint64_t*>(arena.Ptr(frame + kSyncSavedMaskOffset));
+    for (std::uint32_t index = 0; index < 15; ++index) {
+        machine.SetReg(index, registers[index]);
+    }
+    machine.SetReg(15, pc);
+    machine.SetCpsr(cpsr);
+    machine.SetBlockedSignals(previous_mask);
+    if (restored_r0 != nullptr) {
+        *restored_r0 = registers[0];
+    }
     return true;
 }
 

@@ -3551,8 +3551,13 @@ std::int32_t GuestKernel::Dispatch(std::uint32_t number, const std::uint32_t* ar
         return -EINTR;
     }
 
-    case kSysRtSigreturn:
-        return 0;
+    case kSysRtSigreturn: {
+        std::uint32_t restored_r0 = 0;
+        if (!RestoreGuestSynchronousSignal(CallingMachine(machine_), &restored_r0)) {
+            return -EFAULT;
+        }
+        return static_cast<std::int32_t>(restored_r0);
+    }
 
     case kSysSigaltstack: {
         const std::uint32_t old_stack = args[1];
