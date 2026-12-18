@@ -601,7 +601,7 @@ bool HleRegistry::Dispatch(std::uint32_t svc, A32Machine& machine) {
             machine.SetReg(0, 0);
             return true;
         }
-        std::uint32_t packed = 0;
+        std::uint64_t packed = 0;
         {
             const std::lock_guard lock(name_cache_mutex_);
             const auto it = by_name_.find(name);
