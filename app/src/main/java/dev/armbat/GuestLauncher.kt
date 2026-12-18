@@ -1740,6 +1740,7 @@ class GuestLauncher(private val host: Activity) {
         // core is the architecture it was built for, so the platform maps it
         // and the container only has to start the activity it exports.
         val hostLibrary: String?,
+        val libraryDir: String?,
     )
 
     private fun prepare(apkPath: String): Prepared {
@@ -1788,6 +1789,13 @@ class GuestLauncher(private val host: Activity) {
             ApplicationInfo.FLAG_SUPPORTS_XLARGE_SCREENS != 0
         stage(LaunchStage.NATIVE)
         val native = nativeLibraries(apkPath)
+        // The directory the archive's libraries really live in on this host:
+        // the guest's extracted images, or the 64-bit copies this process runs.
+        // It is reported as nativeLibraryDir, because a guest checks for a
+        // library with File.exists before loading it.
+        val libraryDir = native.directory?.let { directory ->
+            if (native.host) directory else File(host.codeCacheDir, "armbat/app-libs").absolutePath
+        }
         // A 64-bit archive names its activity's library in the manifest, the
         // way android.app.NativeActivity reads it, and the container's stand-in
         // for that class never loads anything: the file is resolved here.
@@ -1874,6 +1882,7 @@ class GuestLauncher(private val host: Activity) {
             widescreen = widescreen,
             refreshRate = refreshRate,
             hostLibrary = hostLibrary,
+            libraryDir = libraryDir,
         )
     }
 
@@ -2030,7 +2039,7 @@ class GuestLauncher(private val host: Activity) {
             prepared.apkPath,
             prepared.archiveInfo,
             prepared.providers,
-            GUEST_LIBRARY_DIR,
+            prepared.libraryDir,
             hostToken,
             prepared.packageName,
             startGuest = { startGuestActivity(it, -1) },
@@ -4322,18 +4331,34 @@ class GuestLauncher(private val host: Activity) {
     }
 
     private fun field(target: Any, name: String, value: Any?) {
+        // A guest subclass can declare a field with the same name as one in the
+        // platform class it extends (EnhanceActivity has its own mWindowManager).
+        // Setting that shadow leaves Activity.mWindowManager null, and code that
+        // calls getWindowManager() then sees null. The container's fields belong
+        // to the platform class, so take a platform declaration over a guest's.
         var type: Class<*>? = target.javaClass
+        var fallback: java.lang.reflect.Field? = null
+        var chosen: java.lang.reflect.Field? = null
         while (type != null) {
-            try {
-                val field = type.getDeclaredField(name)
-                field.isAccessible = true
-                field.set(target, value)
-                return
+            val declared = try {
+                type.getDeclaredField(name)
             } catch (missing: NoSuchFieldException) {
-                type = type.superclass
+                null
             }
+            if (declared != null) {
+                val platform = type.name.startsWith("android.") || type.name.startsWith("com.android.")
+                if (platform) {
+                    chosen = declared
+                    break
+                }
+                if (fallback == null) fallback = declared
+            }
+            type = type.superclass
         }
-        throw NoSuchFieldException("${target.javaClass.simpleName}.$name")
+        val field = chosen ?: fallback
+            ?: throw NoSuchFieldException("${target.javaClass.simpleName}.$name")
+        field.isAccessible = true
+        field.set(target, value)
     }
 
     private fun optional(target: Any, name: String, value: Any?) {
@@ -4383,11 +4408,6 @@ class GuestLauncher(private val host: Activity) {
         // The manifest key android.app.NativeActivity reads to find the library
         // an activity is allowed to start.
         const val META_LIB_NAME = "android.app.lib_name"
-        // Where the guest's own linker found the archive's libraries. An
-        // application that dlopens from ApplicationInfo.nativeLibraryDir has to
-        // land on the copies the container already loaded, not on the 64-bit
-        // stand-ins the host class loader needs.
-        const val GUEST_LIBRARY_DIR = "/armbat/app-libs"
         // The frame rate the guest's era assumes. Every archive the container
         // can run is 32-bit, so none of them was written for a faster panel: the
         // engine advances its simulation once per presented frame and counts on

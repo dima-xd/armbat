@@ -31,19 +31,19 @@ final class GuestPackageManager extends PackageManager {
      * {@code getPackageManager().getResourcesForApplication(getPackageName())}.
      */
     private final android.content.res.Resources archiveResources;
+    /**
+     * The directory the archive's own libraries were unpacked into, as a host
+     * path the guest can open.
+     *
+     * It has to be a path that exists on the container's filesystem: a guest
+     * checks for a library with File.exists before it loads it, and that check
+     * runs on the host, not through the guest's path mapping. Native opens of
+     * the same path pass the kernel's mapper unchanged because the directory
+     * lives under the container's data directory.
+     */
     private final String nativeLibraryDir;
     private final String hostPackage;
     private final String[] requestedPermissions;
-    /**
-     * The library directory the guest reports for itself: the layout a device
-     * installs an application into, {@code /data/app/<package>-<version>/lib/<abi>}.
-     * The container's own directory is not a path any device produces, and a
-     * checker that compares this field with the installed layout -- or opens a
-     * library through it -- reads a repackaged application instead. Native opens
-     * of the path are answered by the runtime, which maps it onto the directory
-     * the archive's libraries were unpacked into.
-     */
-    private final String presentedNativeLibraryDir;
     private volatile android.content.pm.Signature[] archiveSignatureCache;
     /**
      * The permissions the archive's manifest defines. They exist wherever the
@@ -72,30 +72,23 @@ final class GuestPackageManager extends PackageManager {
         // takes a path for a permission the application never asked for.
         String[] permissions = null;
         android.content.pm.PermissionInfo[] declared = null;
-        String presentedLibraryDir = nativeLibraryDir;
         try {
             PackageInfo archived = base.getPackageArchiveInfo(archivePath,
                     PackageManager.GET_PERMISSIONS | PackageManager.GET_META_DATA);
             if (archived != null) {
                 permissions = archived.requestedPermissions;
                 declared = archived.permissions;
-                if (archived.packageName != null) {
-                    String installed = "/data/app/" + archived.packageName + "-"
-                            + archived.versionCode;
-                    presentedLibraryDir = installed + "/lib/arm";
-                }
             }
         } catch (RuntimeException ignored) {
             // An archive the platform cannot parse keeps the container's answer.
         }
         this.requestedPermissions = permissions;
         this.declaredPermissions = declared;
-        this.presentedNativeLibraryDir = presentedLibraryDir;
     }
 
     /** The library directory to report for the archive; see the field. */
     String presentedLibraryDir() {
-        return presentedNativeLibraryDir;
+        return nativeLibraryDir;
     }
 
     /**
@@ -136,8 +129,8 @@ final class GuestPackageManager extends PackageManager {
             copy.theme = archive.theme;
             copy.sourceDir = archivePath;
             copy.publicSourceDir = archivePath;
-            if (presentedNativeLibraryDir != null) {
-                copy.nativeLibraryDir = presentedNativeLibraryDir;
+            if (nativeLibraryDir != null) {
+                copy.nativeLibraryDir = nativeLibraryDir;
             }
         }
         return copy;
@@ -273,7 +266,7 @@ final class GuestPackageManager extends PackageManager {
             throws NameNotFoundException {
         ApplicationInfo installed = base.getApplicationInfo(hostPackage, flags);
         return GuestApplicationInfo.present(archive, installed, archivePath,
-                presentedNativeLibraryDir, (flags & PackageManager.GET_META_DATA) != 0);
+                nativeLibraryDir, (flags & PackageManager.GET_META_DATA) != 0);
     }
 
     /**
