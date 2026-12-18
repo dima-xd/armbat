@@ -17,6 +17,7 @@
 
 #include "armbat/a32_machine.h"
 #include "armbat/guest_arena.h"
+#include "armbat/guest_container.h"
 #include "armbat/guest_modules.h"
 #include "armbat/guest_pthread.h"
 #include "armbat/trace.h"
@@ -259,17 +260,17 @@ bool SendGuestSignal(std::uint32_t tid, int signal) {
     // A guest thread running on a borrowed context carries the lender's
     // identity: bionic answers pthread_self() with the lender's pthread, and the
     // tid cached in it is what raise(), pthread_kill() and a collector's
-    // stop-the-world address. The signal belongs to whoever runs on that
-    // context, not to the lender parked in the container's stub.
-    tid = BorrowingThreadForLender(tid);
-    if (FindLiveGuestThread(tid) == nullptr) {
+    // stop-the-world address. RouteGuestSignal sends it to the borrower while
+    // that platform thread is inside guest code and to the parked lender while
+    // it is back in host/Java code.
+    const std::uint32_t target = RouteGuestSignal(tid, signal);
+    if (target == 0) {
         return false;
     }
-    RequestSignalForThread(tid, static_cast<int>(signal));
     // A thread blocked in a syscall has no instruction stream to interrupt: the
     // host signal makes that syscall fail with EINTR, and the guest's retry runs
     // through an SVC, which is the safe point where its handler is delivered.
-    return ::syscall(__NR_tgkill, ::getpid(), static_cast<int>(tid), kWakeupSignal) == 0;
+    return ::syscall(__NR_tgkill, ::getpid(), static_cast<int>(target), kWakeupSignal) == 0;
 }
 
 void DeliverGuestSignals(A32Machine& machine) {
@@ -277,7 +278,7 @@ void DeliverGuestSignals(A32Machine& machine) {
         return;
     }
     for (;;) {
-        const std::uint32_t signal = machine.TakePendingSignal();
+        const std::uint32_t signal = TakeGuestSignalForDelivery(machine);
         if (signal == 0) {
             return;
         }
@@ -290,6 +291,7 @@ void DeliverGuestSignals(A32Machine& machine) {
             // SIG_DFL termination is not emulated: the container never had
             // signal semantics, and killing the whole guest for a signal it
             // ignored would be a regression, not a feature.
+            FinishGuestSignalDelivery(machine);
             continue;
         }
 
@@ -298,6 +300,7 @@ void DeliverGuestSignals(A32Machine& machine) {
             // Every frame is with a handler that is still running. Leaving the
             // signal pending offers it again at the next safe point.
             machine.RequestSignal(signal);
+            FinishGuestSignalDelivery(machine);
             return;
         }
         // siginfo_t on ARM32: int si_signo, si_errno, si_code, then the union.
@@ -336,6 +339,7 @@ void DeliverGuestSignals(A32Machine& machine) {
         machine.CallNestedPreservingRegisters(action.handler, arguments);
         machine.SetBlockedSignals(previous);
         ReleaseFrame(frame);
+        FinishGuestSignalDelivery(machine);
     }
 }
 
