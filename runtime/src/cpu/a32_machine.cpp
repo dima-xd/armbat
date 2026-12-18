@@ -1075,10 +1075,10 @@ struct A32Machine::Impl {
     // attributed instead of guessed at.
     std::atomic<std::uint32_t> running_tid{0};
     std::atomic<const char*> hle_call{nullptr};
-    // CLOCK_MONOTONIC nanoseconds when the host call named by hle_call started.
-    // A thread stuck in a platform call and a thread stuck in guest code look
-    // the same from the watchdog unless the dump says which call and for how
-    // long, and that is the one question every startup hang asks first.
+    // Coarse monotonic nanoseconds when the call named by hle_call started. A
+    // thread stuck in a platform call and a thread stuck in guest code look the
+    // same from the watchdog unless the dump says which call and for how long,
+    // and that is the one question every startup hang asks first.
     std::atomic<std::uint64_t> hle_call_start{0};
     // Platform calls nest (HLE -> Java -> native -> HLE), and the call that
     // never returns is the outer one. The inner exit used to clear the name and
@@ -1245,12 +1245,17 @@ std::uint32_t A32Machine::ProcessorId() const {
     return impl_->config.processor_id;
 }
 
-// Monotonic nanoseconds for the host-call timer. CLOCK_MONOTONIC is served by
-// the vDSO, so arming the timer on a platform call costs tens of nanoseconds on
-// a path that already trapped into the container.
+// Coarse monotonic nanoseconds for the host-call timer. It only feeds hang
+// diagnostics (watchdog reports calls older than a second, "slow" marks three
+// seconds), so millisecond accuracy is plenty and a coarse vDSO read is much
+// cheaper than CLOCK_MONOTONIC on every platform import.
 static std::uint64_t HostCallStart() {
     timespec now{};
+#ifdef CLOCK_MONOTONIC_COARSE
+    clock_gettime(CLOCK_MONOTONIC_COARSE, &now);
+#else
     clock_gettime(CLOCK_MONOTONIC, &now);
+#endif
     return static_cast<std::uint64_t>(now.tv_sec) * 1000000000ull +
            static_cast<std::uint64_t>(now.tv_nsec);
 }
