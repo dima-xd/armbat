@@ -59,6 +59,7 @@
 #include "armbat/guest_properties.h"
 #include "armbat/guest_pthread.h"
 #include "armbat/guest_signal.h"
+#include "armbat/fuse_names.h"
 #include "armbat/guest_stdio.h"
 #include "armbat/trace.h"
 
@@ -1259,10 +1260,8 @@ bool GuestKernel::WriteGuest(std::uint32_t address, const void* data, std::size_
 
 std::string GuestKernel::MapPath(const std::string& guest_path) const {
     const std::string translated = TranslateProcThreadPath(guest_path);
-    if (path_mapper_) {
-        return path_mapper_(translated);
-    }
-    return translated;
+    const std::string mapped = path_mapper_ ? path_mapper_(translated) : translated;
+    return fuse_names::EncodePath(mapped);
 }
 
 int GuestKernel::ServeMaps() {
@@ -4915,6 +4914,34 @@ std::int32_t GuestKernel::Dispatch(std::uint32_t number, const std::uint32_t* ar
             // directory position has moved past them, so an error here would skip
             // them on the next call. Answer with what it packed.
             NoteClampedRead("getdents64", fd, requested, length);
+        }
+        // Host storage (emulated FUSE) rejects some characters that guest code
+        // legitimately uses in private data filenames. MapPath encodes those
+        // names; present the original names back when the guest lists the
+        // directory.
+        char* const entries = reinterpret_cast<char*>(arena_.Ptr(buffer));
+        const std::size_t total = static_cast<std::size_t>(result);
+        std::size_t offset = 0;
+        while (offset + 19 <= total) {
+            std::uint16_t reclen = 0;
+            std::memcpy(&reclen, entries + offset + 16, sizeof(reclen));
+            if (reclen < 20 || offset + reclen > total) {
+                break;
+            }
+            const std::size_t max_name = static_cast<std::size_t>(reclen) - 19;
+            const char* const raw_name = entries + offset + 19;
+            const void* const nul = std::memchr(raw_name, '\0', max_name);
+            const std::size_t raw_len =
+                nul != nullptr
+                    ? static_cast<std::size_t>(static_cast<const char*>(nul) - raw_name)
+                    : max_name;
+            const std::string decoded =
+                fuse_names::DecodeName(std::string_view(raw_name, raw_len));
+            if (decoded.size() + 1 <= max_name) {
+                std::memcpy(entries + offset + 19, decoded.data(), decoded.size());
+                entries[offset + 19 + decoded.size()] = '\0';
+            }
+            offset += reclen;
         }
         return ClampSize(result);
     }
