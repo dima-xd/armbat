@@ -784,13 +784,42 @@ class GuestLauncher(private val host: Activity) {
 
         override fun deleteFile(name: String): Boolean = getFileStreamPath(name).delete()
 
-        override fun fileList(): Array<String> = getFilesDir().list() ?: emptyArray()
+        /**
+         * Names the shared FUSE tree rejects (colons, wildcards, control
+         * bytes, leading tildes, trailing dots and spaces) live in the
+         * container's private directory. The guest kernel passes this directory
+         * through unchanged, so Java and guest native code still resolve the
+         * same path.
+         */
+        private val fallbackFilesDir: File by lazy {
+            File(baseContext.filesDir, "guest/$guestPackage/files").apply { mkdirs() }
+        }
+
+        private fun needsPrivateFileFallback(name: String): Boolean {
+            if (name.isEmpty() || name == "." || name == "..") return false
+            if (name[0] == '~' || name[name.length - 1] == '.' || name[name.length - 1] == ' ') {
+                return true
+            }
+            return name.any { ch ->
+                ch.code < 0x20 || ch.code == 0x7f || ch == '\\' || ch == '/' ||
+                    ch == ':' || ch == '*' || ch == '?' || ch == '"' ||
+                    ch == '<' || ch == '>' || ch == '|'
+            }
+        }
+
+        override fun fileList(): Array<String> =
+            ((getFilesDir().list() ?: emptyArray()) + (fallbackFilesDir.list() ?: emptyArray()))
+                .distinct()
+                .toTypedArray()
 
         override fun getFileStreamPath(name: String): File {
             // What the framework validates, for the same reason: the name is a
             // file in the application's directory, not a path of its own.
             require(!name.contains(File.separatorChar)) {
                 "File $name contains a path separator"
+            }
+            if (needsPrivateFileFallback(name)) {
+                return File(fallbackFilesDir, name)
             }
             return File(getFilesDir(), name)
         }
