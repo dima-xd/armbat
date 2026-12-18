@@ -381,6 +381,13 @@ class GuestLauncher(private val host: Activity) {
          */
         private var guestServicesHosted: GuestServices? = null
 
+        /**
+         * Host bindings registered through [HostServiceConnection], keyed by
+         * the guest connection they forward to.
+         */
+        private val hostServiceConnections =
+            ConcurrentHashMap<ServiceConnection, HostServiceConnection>()
+
         private val guestServices: GuestServices
             get() = guestServicesHosted ?: GuestServices(
                 this,
@@ -887,12 +894,69 @@ class GuestLauncher(private val host: Activity) {
             }.getOrDefault(false)
         }
 
+        /**
+         * A guest ServiceConnection seen by the host framework through a
+         * concrete class of the container.
+         *
+         * Android 16 QPR added a hidden three-argument onServiceConnected
+         * default method whose body delegates to the two-argument one, and
+         * the framework now calls that overload for every connection. A
+         * concrete class inherits the default body. A connection built with
+         * java.lang.reflect.Proxy (Unity's jnibridge) intercepts the
+         * three-argument call before the default can run, and its handler has
+         * no entry for a signature it was not compiled against, so the main
+         * thread dies with NoSuchMethodError. The proxy therefore never
+         * reaches the framework; this adapter forwards only the calls the
+         * guest interface has always had.
+         */
+        private class HostServiceConnection(
+            private val guest: ServiceConnection,
+        ) : ServiceConnection {
+            override fun onServiceConnected(name: ComponentName?, service: IBinder?) {
+                guest.onServiceConnected(name, service)
+            }
+
+            override fun onServiceDisconnected(name: ComponentName?) {
+                guest.onServiceDisconnected(name)
+            }
+
+            override fun onBindingDied(name: ComponentName?) {
+                // Older archives know neither callback, and a proxy whose
+                // handler predates them throws; the interface default is a
+                // no-op, so a missing method must not be worse than that.
+                runCatching { guest.onBindingDied(name) }
+                    .onFailure { ArmbatLog.d(TAG, "host binding died callback failed: $it") }
+            }
+
+            override fun onNullBinding(name: ComponentName?) {
+                runCatching { guest.onNullBinding(name) }
+                    .onFailure { ArmbatLog.d(TAG, "host null binding callback failed: $it") }
+            }
+        }
+
         override fun bindService(service: Intent, conn: ServiceConnection, flags: Int): Boolean {
             if (guestServices.handles(service)) {
                 return guestServices.bind(service, conn, flags)
             }
             if (presentOnHost(service)) {
-                return runCatching { super.bindService(service, conn, flags) }.getOrDefault(false)
+                var created = false
+                val adapter = synchronized(hostServiceConnections) {
+                    hostServiceConnections[conn] ?: HostServiceConnection(conn).also {
+                        hostServiceConnections[conn] = it
+                        created = true
+                    }
+                }
+                val bound = runCatching {
+                    super.bindService(service, adapter, flags)
+                }.getOrDefault(false)
+                if (!bound && created) {
+                    synchronized(hostServiceConnections) {
+                        if (hostServiceConnections[conn] === adapter) {
+                            hostServiceConnections.remove(conn)
+                        }
+                    }
+                }
+                return bound
             }
             refuseService("bindService", service)
             return false
@@ -900,6 +964,13 @@ class GuestLauncher(private val host: Activity) {
 
         override fun unbindService(conn: ServiceConnection) {
             if (guestServicesHosted?.unbind(conn) == true) {
+                return
+            }
+            val adapter = synchronized(hostServiceConnections) {
+                hostServiceConnections.remove(conn)
+            }
+            if (adapter != null) {
+                super.unbindService(adapter)
                 return
             }
             super.unbindService(conn)
