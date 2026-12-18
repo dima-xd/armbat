@@ -377,7 +377,46 @@ bool BionicBoot::Boot(std::string* error) {
     ARMBAT_LOG_INFO("Armbat",
                         "bionic: libc initialized, dlopen=0x%08x dlsym=0x%08x malloc=0x%08x",
                         api_.dlopen, api_.dlsym, api_.malloc);
+    PrimeHeap();
     return true;
+}
+
+// A device process forks from a warm zygote, so a reused heap block can still
+// carry stale bytes; the guest heap starts as fresh zero pages instead. Code
+// that divides by the word behind a 4-byte allocation (the second word of
+// jemalloc's 8-byte size class) then hits zero and raises SIGFPE. Poisoning
+// every byte with 0xa5 avoids that, but breaks callers that scan a stale block
+// as a string: there is no NUL for a long way, so a field copy overflows its
+// buffer. Seed small size classes with sparse stale data instead: zero words
+// keep stale strings empty and pointer fields null, while 0x100 in the word at
+// +4 is non-zero for integer reads behind a 4-byte request. Freed blocks keep
+// the pattern; blocks that overflow the boot thread's cache land in the arena
+// bins, so another thread's allocation gets them instead of fresh zeros.
+void BionicBoot::PrimeHeap() {
+    constexpr std::uint32_t kSizes[] = {8, 16, 32, 64, 128, 256, 512, 1024};
+    constexpr std::size_t kBlocks = 160;
+    std::uint32_t primed = 0;
+    for (const std::uint32_t size : kSizes) {
+        std::vector<std::uint32_t> blocks;
+        blocks.reserve(kBlocks);
+        for (std::size_t i = 0; i < kBlocks; ++i) {
+            const std::uint32_t block = Malloc(size);
+            if (block == 0 || !arena_.IsMapped(block, size)) {
+                break;
+            }
+            auto* bytes = reinterpret_cast<std::uint8_t*>(arena_.Ptr(block));
+            std::memset(bytes, 0, size);
+            for (std::uint32_t offset = 4; offset + 4 <= size; offset += 8) {
+                bytes[offset + 1] = 1;
+            }
+            blocks.push_back(block);
+        }
+        for (auto it = blocks.rbegin(); it != blocks.rend(); ++it) {
+            Free(*it);
+        }
+        ++primed;
+    }
+    ARMBAT_LOG_INFO("Armbat", "heap primed for %u size classes", primed);
 }
 
 std::uint32_t BionicBoot::Call(std::uint32_t function, std::initializer_list<std::uint32_t> args) {
