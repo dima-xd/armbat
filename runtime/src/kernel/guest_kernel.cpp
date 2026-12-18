@@ -1215,6 +1215,7 @@ bool GuestKernel::Handle(std::uint32_t svc, A32Machine& machine) {
             : (number - kArmNrBase < kTracePrivate ? kTraceNumbers + (number - kArmNrBase)
                                                    : kTraceNumbers + kTracePrivate);
     if (trace_slot < kTraceNumbers + kTracePrivate &&
+        !traced_syscalls_[trace_slot].load(std::memory_order_relaxed) &&
         !traced_syscalls_[trace_slot].exchange(true, std::memory_order_relaxed)) {
         ARMBAT_LOG_INFO("Armbat",
                             "syscall %u first: r0=0x%08x r1=0x%08x r2=0x%08x r3=0x%08x -> %d",
