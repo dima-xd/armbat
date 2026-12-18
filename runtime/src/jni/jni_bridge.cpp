@@ -4950,7 +4950,8 @@ struct JniBridge::Impl {
             TrimLocalRefs();
         }
         HleCall call(machine_ref, arena);
-        if (index < jni_calls.size() && !seen[index].exchange(true, std::memory_order_relaxed)) {
+        if (index < jni_calls.size() && !seen[index].load(std::memory_order_relaxed) &&
+            !seen[index].exchange(true, std::memory_order_relaxed)) {
             ARMBAT_LOG_INFO("Armbat",
                                 "env call #%zu tid=%d r0=0x%08x r1=0x%08x r2=0x%08x r3=0x%08x", index,
                                 ::gettid(), machine_ref.Reg(0), machine_ref.Reg(1),
