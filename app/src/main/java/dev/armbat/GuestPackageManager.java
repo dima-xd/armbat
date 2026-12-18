@@ -271,24 +271,9 @@ final class GuestPackageManager extends PackageManager {
      */
     private ApplicationInfo archiveApplicationInfo(int flags)
             throws NameNotFoundException {
-        ApplicationInfo copy = new ApplicationInfo(archive);
         ApplicationInfo installed = base.getApplicationInfo(hostPackage, flags);
-        // A package is never debuggable on the device it was installed on. An
-        // archive that a repacker signed with android:debuggable="true" carries
-        // the bit in its own manifest, and the guest must not be told that the
-        // application it runs is a debug build.
-        copy.flags &= ~ApplicationInfo.FLAG_DEBUGGABLE;
-        copy.uid = installed.uid;
-        copy.dataDir = installed.dataDir;
-        copy.sourceDir = archivePath;
-        copy.publicSourceDir = archivePath;
-        if (presentedNativeLibraryDir != null) {
-            copy.nativeLibraryDir = presentedNativeLibraryDir;
-        }
-        if ((flags & PackageManager.GET_META_DATA) == 0) {
-            copy.metaData = null;
-        }
-        return copy;
+        return GuestApplicationInfo.present(archive, installed, archivePath,
+                presentedNativeLibraryDir, (flags & PackageManager.GET_META_DATA) != 0);
     }
 
     /**
