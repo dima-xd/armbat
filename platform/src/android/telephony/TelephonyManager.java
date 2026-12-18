@@ -275,6 +275,18 @@ public class TelephonyManager {
         return Collections.emptyList();
     }
 
+    /**
+     * The platform dropped this getter while keeping its NeighboringCellInfo
+     * type, so a current android.jar cannot even be asked about it. An
+     * application of the era still calls it, and a NoSuchMethodError is an
+     * Error that its catch (Exception) does not see: the process dies. An empty
+     * list says "no neighbours", which is exactly what an offline phone has.
+     */
+    @SuppressWarnings("deprecation")
+    public List<NeighboringCellInfo> getNeighboringCellInfo() {
+        return Collections.emptyList();
+    }
+
     public SignalStrength getSignalStrength() {
         return null;
     }
