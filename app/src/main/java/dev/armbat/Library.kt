@@ -134,16 +134,23 @@ class Library(private val context: Context) {
         // The first launch would otherwise spend seconds rewriting the dex.
         // Build the same cache now, while the user is still looking at the
         // library, and let a launch that happens sooner wait on its lock.
-        prewarm(target, parsed.packageName)
+        prewarm(target, parsed.packageName, parsed.targetSdk)
         return inspect(target.absolutePath)?.let { Import.Added(it) } ?: Import.Unreadable
     }
 
-    private fun prewarm(apk: File, packageName: String) {
+    private fun prewarm(apk: File, packageName: String, targetSdk: Int) {
         val data = GuestStorage.dataDir(packageName)
         val obb = GuestStorage.obbDir(packageName)
         Thread({
             runCatching {
-                GuestDex.prepare(context, apk.absolutePath, packageName, data, obb)
+                GuestDex.prepare(
+                    context,
+                    apk.absolutePath,
+                    packageName,
+                    data,
+                    obb,
+                    legacyWebView = targetSdk < 18,
+                )
             }.onFailure {
                 ArmbatLog.w("Armbat", "dex prewarm: $it")
             }
@@ -174,6 +181,7 @@ class Library(private val context: Context) {
                             app.packageName,
                             GuestStorage.dataDir(app.packageName),
                             GuestStorage.obbDir(app.packageName),
+                            legacyWebView = app.targetSdk < 18,
                         )
                     }.onFailure {
                         ArmbatLog.w("Armbat", "dex warm ${app.packageName}: $it")
