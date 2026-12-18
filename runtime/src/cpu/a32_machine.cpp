@@ -1461,8 +1461,12 @@ void A32Machine::RequestSignal(std::uint32_t signal) {
 }
 
 bool A32Machine::HasPendingSignal() const {
+    const std::uint64_t pending = impl_->pending_signals.load(std::memory_order_acquire);
+    if (pending == 0) {
+        return false;
+    }
     const std::uint64_t blocked = impl_->blocked_signals.load(std::memory_order_acquire);
-    return (impl_->pending_signals.load(std::memory_order_acquire) & ~blocked) != 0;
+    return (pending & ~blocked) != 0;
 }
 
 std::uint64_t A32Machine::BlockedSignals() const {
