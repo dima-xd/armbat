@@ -39,7 +39,7 @@
     <string name="link_monthly">Ежемесячная подписка</string>
     <string name="link_donation">Разовый донат</string>
     <string name="link_crypto">Crypto</string>
-    <string name="about_license">Открытый код · Apache-2.0</string>
+    <string name="about_license">Открытый код · GPL-3.0</string>
     <string name="cancel">ОТМЕНА</string>
 
     <string name="launch">ЗАПУСТИТЬ</string>
