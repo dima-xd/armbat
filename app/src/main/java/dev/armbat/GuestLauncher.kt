@@ -3337,6 +3337,7 @@ class GuestLauncher(private val host: Activity) {
         // A hosted guest service belongs to the guest world: its threads and its
         // callbacks must not outlive the session that started it.
         runCatching { session?.context?.destroyGuestServices() }
+        GuestActivityThread.unbind()
         this.session = null
         // The library is a list, and a list belongs to whatever way the user
         // holds the phone; the archive's orientation only applies while it runs.
@@ -4056,6 +4057,7 @@ class GuestLauncher(private val host: Activity) {
             // The platform answers getApplicationContext() with the Application
             // from inside its own onCreate as well, so publish it before that call.
             context.guestApplication = application
+            GuestActivityThread.bind(application)
             // The dex a protector unpacks in attachBaseContext is what the
             // activity is then resolved from; onCreate may fail after that
             // (see above) without undoing it, so the failure is logged and the

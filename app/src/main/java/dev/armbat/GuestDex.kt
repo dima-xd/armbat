@@ -116,6 +116,10 @@ object GuestDex {
         "getExternalStoragePublicDirectory",
     )
 
+    private const val ACTIVITY_THREAD_CLASS = "Landroid/app/ActivityThread;"
+    private const val GUEST_ACTIVITY_THREAD = "Ldev/armbat/GuestActivityThread;"
+    private const val APPLICATION_CLASS = "Landroid/app/Application;"
+
     private const val SYSTEM_CLASS = "Ljava/lang/System;"
     private const val GUEST_NATIVES = "Ldev/armbat/GuestNatives;"
     private const val GUEST_LOAD = "Ldev/armbat/GuestLoad;"
@@ -359,6 +363,7 @@ object GuestDex {
                 rules.map { it.first } + listOf(
                     PENDING_INTENT_CLASS,
                     ENVIRONMENT_CLASS,
+                    ACTIVITY_THREAD_CLASS,
                     DEX_CLASS_LOADER_CLASS,
                     CONNECTIVITY_MANAGER_CLASS,
                     DISPLAY_CLASS,
@@ -1041,6 +1046,12 @@ object GuestDex {
                 GUEST_PENDING_INTENTS.takeIf { reference.name in PENDING_INTENT_FACTORIES }
             ENVIRONMENT_CLASS ->
                 GUEST_ENVIRONMENT.takeIf { reference.name in ENVIRONMENT_METHODS }
+            ACTIVITY_THREAD_CLASS ->
+                GUEST_ACTIVITY_THREAD.takeIf {
+                    reference.name == "currentApplication" &&
+                        reference.parameterTypes.isEmpty() &&
+                        reference.returnType == APPLICATION_CLASS
+                }
             SYSTEM_CLASS ->
                 GUEST_LOAD.takeIf { reference.name == "load" && isSingleString(reference) }
             SIGNATURE_CLASS ->
