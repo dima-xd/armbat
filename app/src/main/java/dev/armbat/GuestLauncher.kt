@@ -832,8 +832,16 @@ class GuestLauncher(private val host: Activity) {
             return dir
         }
 
+        /**
+         * Preferences belong to the archive, as they do on a device.
+         *
+         * [guestPreferenceName] carries the reason the name is prefixed.
+         */
         override fun getSharedPreferences(name: String, mode: Int): SharedPreferences =
-            super.getSharedPreferences(name, legacyMode(mode))
+            super.getSharedPreferences(
+                guestPreferenceName(guestPackage, name),
+                legacyMode(mode),
+            )
 
         /**
          * A service of another package that this phone does not have.
@@ -4481,3 +4489,17 @@ private fun compatibleDisplay(resources: Resources): Display? = runCatching {
     method.isAccessible = true
     method.invoke(instance, Display.DEFAULT_DISPLAY, resources) as? Display
 }.onFailure { ArmbatLog.w("Armbat", "guest display: $it") }.getOrNull()
+
+/**
+ * The preference file an archive named [guestPackage] gets for [name].
+ *
+ * Several archives run in the container's process and the framework keys a
+ * preference file by its name alone, so an unprefixed name let one archive
+ * read another's values. Asphalt 8 kept its data folder in
+ * `GamePrefs.SDFolder`, and an earlier Gameloft archive in the same container
+ * had stored the path of its own files there; Asphalt 8 opened that path,
+ * found no resources and crashed in native code. The package in the file name
+ * gives every archive the private store the platform would have given it.
+ */
+internal fun guestPreferenceName(guestPackage: String, name: String): String =
+    "guest.$guestPackage.$name"
