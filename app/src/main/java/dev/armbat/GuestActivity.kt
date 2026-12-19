@@ -355,6 +355,10 @@ class GuestActivity : ComponentActivity() {
     internal fun moveGuestTaskToBack(activity: Activity, nonRoot: Boolean): Boolean =
         guest.moveGuestTaskToBack(activity, nonRoot)
 
+    /** A guest activity's finishAffinity; see [GuestLauncher.finishGuestAffinity]. */
+    internal fun finishGuestAffinity(activity: Activity): Boolean =
+        guest.finishGuestAffinity(activity)
+
     @Suppress("DEPRECATION")
     override fun finishFromChild(child: Activity) {
         if (guest.finishGuestActivity(child)) {

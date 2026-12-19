@@ -1089,31 +1089,46 @@ object GuestDex {
     }
 
     /**
-     * Sends the guest's moveTaskToBack calls through [GuestTasks].
+     * Sends the guest's moveTaskToBack and finishAffinity calls through
+     * [GuestTasks].
      *
-     * An archive calls it on its own activity subclass, not on Activity, so
+     * An archive calls them on its own activity subclass, not on Activity, so
      * the owner is matched by name and descriptor rather than by class. The
-     * helper takes the activity as Object and checks it at runtime, which keeps
+     * helpers take the activity as Object and check it at runtime, which keeps
      * the call valid for any class that declares the same signature.
      */
     private fun taskControl(instruction: Instruction): Instruction? {
         val reference = (instruction as? ReferenceInstruction)?.reference
             as? MethodReference ?: return null
-        if (reference.name != "moveTaskToBack" ||
-            reference.parameterTypes != listOf("Z") ||
-            reference.returnType.toString() != "Z"
+        if (reference.name == "moveTaskToBack" &&
+            reference.parameterTypes == listOf("Z") &&
+            reference.returnType.toString() == "Z"
         ) {
-            return null
+            return asStatic(
+                instruction,
+                ImmutableMethodReference(
+                    GUEST_TASKS,
+                    "moveTaskToBack",
+                    listOf("Ljava/lang/Object;", "Z"),
+                    "Z",
+                ),
+            )
         }
-        return asStatic(
-            instruction,
-            ImmutableMethodReference(
-                GUEST_TASKS,
-                "moveTaskToBack",
-                listOf("Ljava/lang/Object;", "Z"),
-                "Z",
-            ),
-        )
+        if (reference.name == "finishAffinity" &&
+            reference.parameterTypes.isEmpty() &&
+            reference.returnType.toString() == "V"
+        ) {
+            return asStatic(
+                instruction,
+                ImmutableMethodReference(
+                    GUEST_TASKS,
+                    "finishAffinity",
+                    listOf("Ljava/lang/Object;"),
+                    "V",
+                ),
+            )
+        }
+        return null
     }
 
     /** Whether the call takes exactly one String, as System.load(String) does. */
