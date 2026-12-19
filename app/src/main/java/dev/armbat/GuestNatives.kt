@@ -3,6 +3,7 @@ package dev.armbat
 import android.app.Activity
 import android.content.Intent
 import android.content.res.AssetManager
+import android.os.IBinder
 import android.system.Os
 import android.view.KeyEvent
 import android.view.MotionEvent
@@ -339,6 +340,42 @@ internal object GuestNatives {
      * how the container keeps both inside the guest.
      */
     external fun setActivityParent(activity: Activity, parent: Activity): Boolean
+
+    /**
+     * Reads the result code an archive set before finishing its activity.
+     *
+     * Activity.mResultCode is hidden from this application's classes by the
+     * non-SDK policy, so native code reads it on a thread without Java frames,
+     * the same way as [setActivityUiThread]. Returns Activity.RESULT_CANCELED
+     * when the field cannot be read.
+     */
+    external fun activityResultCode(activity: Activity): Int
+
+    /**
+     * Reads the result data an archive set before finishing its activity, for
+     * the same reason as [activityResultCode]. Returns null when the field is
+     * unset or cannot be read.
+     */
+    external fun activityResultData(activity: Activity): Intent?
+
+    /**
+     * Sets Activity.mFinished, which Activity.isFinishing() reads.
+     *
+     * The framework would set it when finish() is called; the container calls
+     * finish() itself, so the field is written from native code instead of
+     * reflection denied by the non-SDK policy.
+     */
+    external fun setActivityFinished(activity: Activity): Boolean
+
+    /**
+     * Returns the platform token of the guest's parent activity.
+     *
+     * Activity.getActivityToken() is hidden from this application by the
+     * non-SDK policy, so native code resolves it on a thread without Java
+     * frames and invokes it on the caller's thread, as [dispatchActivityResult]
+     * does with its dispatcher.
+     */
+    external fun activityToken(activity: Activity): IBinder?
 
     /**
      * Reads the platform's IPackageManager handle, the static field an archive

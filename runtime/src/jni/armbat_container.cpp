@@ -1119,17 +1119,18 @@ Java_dev_armbat_GuestNatives_lifecycle(JNIEnv* env, jobject /*self*/, jint event
 
 namespace {
 
-// Writes a reference field the platform would normally have set on an Activity.
+// Applies a field operation the platform would normally perform on an Activity.
 //
 // The platform denies reflection on these fields to a caller that targets a
-// current SDK (max-target-o). The write is therefore made from a thread
-// attached to the VM: ART builds a JNI access context from the first Java frame
-// on the stack and treats a thread without one as trusted, which the non-SDK
-// policy lets through. Called from a class of this application the same lookup
-// and write are denied.
-bool WriteTrustedField(JNIEnv* env, jobject target, const char* name, const char* signature,
-                       jobject value) {
-    if (target == nullptr || value == nullptr) {
+// current SDK (max-target-o). The lookup and access are therefore made from a
+// thread attached to the VM: ART builds a JNI access context from the first
+// Java frame on the stack and treats a thread without one as trusted, which
+// the non-SDK policy lets through. Called from a class of this application the
+// same lookup and access are denied.
+template <typename Access>
+bool WithTrustedField(JNIEnv* env, jobject target, const char* name,
+                      const char* signature, Access access) {
+    if (target == nullptr) {
         return false;
     }
     JavaVM* vm = nullptr;
@@ -1142,9 +1143,17 @@ bool WriteTrustedField(JNIEnv* env, jobject target, const char* name, const char
     }
     auto target_class_ref = static_cast<jclass>(env->NewGlobalRef(target_class));
     jobject target_ref = env->NewGlobalRef(target);
-    jobject value_ref = env->NewGlobalRef(value);
     env->DeleteLocalRef(target_class);
-    std::atomic<bool> written{false};
+    if (target_class_ref == nullptr || target_ref == nullptr) {
+        if (target_class_ref != nullptr) {
+            env->DeleteGlobalRef(target_class_ref);
+        }
+        if (target_ref != nullptr) {
+            env->DeleteGlobalRef(target_ref);
+        }
+        return false;
+    }
+    std::atomic<bool> ok{false};
     std::thread worker([&] {
         JNIEnv* worker_env = nullptr;
         if (vm->AttachCurrentThreadAsDaemon(&worker_env, nullptr) != JNI_OK) {
@@ -1152,8 +1161,8 @@ bool WriteTrustedField(JNIEnv* env, jobject target, const char* name, const char
         }
         jfieldID field = worker_env->GetFieldID(target_class_ref, name, signature);
         if (field != nullptr) {
-            worker_env->SetObjectField(target_ref, field, value_ref);
-            written = worker_env->ExceptionCheck() == JNI_FALSE;
+            access(worker_env, target_ref, field);
+            ok = worker_env->ExceptionCheck() == JNI_FALSE;
         }
         if (worker_env->ExceptionCheck()) {
             worker_env->ExceptionDescribe();
@@ -1162,10 +1171,77 @@ bool WriteTrustedField(JNIEnv* env, jobject target, const char* name, const char
         vm->DetachCurrentThread();
     });
     worker.join();
-    env->DeleteGlobalRef(value_ref);
     env->DeleteGlobalRef(target_ref);
     env->DeleteGlobalRef(target_class_ref);
+    return ok;
+}
+
+bool WriteTrustedField(JNIEnv* env, jobject target, const char* name, const char* signature,
+                       jobject value) {
+    if (target == nullptr || value == nullptr) {
+        return false;
+    }
+    jobject value_ref = env->NewGlobalRef(value);
+    if (value_ref == nullptr) {
+        return false;
+    }
+    bool written = WithTrustedField(env, target, name, signature,
+                                    [value_ref](JNIEnv* worker_env, jobject target_ref,
+                                                jfieldID field) {
+                                        worker_env->SetObjectField(target_ref, field, value_ref);
+                                    });
+    env->DeleteGlobalRef(value_ref);
     return written;
+}
+
+bool ReadTrustedIntField(JNIEnv* env, jobject target, const char* name, jint* value) {
+    jint found = 0;
+    bool read = WithTrustedField(env, target, name, "I",
+                                 [&found](JNIEnv* worker_env, jobject target_ref,
+                                          jfieldID field) {
+                                     found = worker_env->GetIntField(target_ref, field);
+                                 });
+    if (!read) {
+        return false;
+    }
+    if (value != nullptr) {
+        *value = found;
+    }
+    return true;
+}
+
+bool ReadTrustedObjectField(JNIEnv* env, jobject target, const char* name, const char* signature,
+                            jobject* value) {
+    jobject found = nullptr;
+    bool read = WithTrustedField(env, target, name, signature,
+                                 [&found](JNIEnv* worker_env, jobject target_ref,
+                                          jfieldID field) {
+                                     jobject local = worker_env->GetObjectField(target_ref, field);
+                                     if (local != nullptr) {
+                                         found = worker_env->NewGlobalRef(local);
+                                         worker_env->DeleteLocalRef(local);
+                                     }
+                                 });
+    if (!read) {
+        if (found != nullptr) {
+            env->DeleteGlobalRef(found);
+        }
+        return false;
+    }
+    if (value != nullptr) {
+        *value = found != nullptr ? env->NewLocalRef(found) : nullptr;
+    }
+    if (found != nullptr) {
+        env->DeleteGlobalRef(found);
+    }
+    return true;
+}
+
+bool WriteTrustedBooleanField(JNIEnv* env, jobject target, const char* name, jboolean value) {
+    return WithTrustedField(env, target, name, "Z",
+                            [value](JNIEnv* worker_env, jobject target_ref, jfieldID field) {
+                                worker_env->SetBooleanField(target_ref, field, value);
+                            });
 }
 
 // Resolves a method the non-SDK policy denies to this application.
@@ -1201,6 +1277,46 @@ jmethodID FindTrustedMethod(JNIEnv* env, jclass target, const char* name,
     worker.join();
     env->DeleteGlobalRef(target_ref);
     return found;
+}
+
+// Invokes a hidden method that returns an object. The lookup runs on a thread
+// without Java frames (see FindTrustedMethod); once the id is resolved the
+// caller's thread invokes it, where the non-SDK policy is no longer consulted.
+bool CallTrustedObjectMethod(JNIEnv* env, jobject target, const char* name,
+                             const char* signature, jobject* value) {
+    if (target == nullptr) {
+        return false;
+    }
+    jclass target_class = env->GetObjectClass(target);
+    if (target_class == nullptr) {
+        return false;
+    }
+    jmethodID method = FindTrustedMethod(env, target_class, name, signature);
+    env->DeleteLocalRef(target_class);
+    if (method == nullptr) {
+        return false;
+    }
+    jobject result = env->CallObjectMethod(target, method);
+    if (env->ExceptionCheck()) {
+        env->ExceptionDescribe();
+        env->ExceptionClear();
+        if (result != nullptr) {
+            env->DeleteLocalRef(result);
+        }
+        return false;
+    }
+    if (result == nullptr) {
+        if (value != nullptr) {
+            *value = nullptr;
+        }
+        return true;
+    }
+    if (value != nullptr) {
+        *value = result;
+    } else {
+        env->DeleteLocalRef(result);
+    }
+    return true;
 }
 
 // Reads the range the kernel reports as this process's argv strings. Fields 48
@@ -1301,6 +1417,47 @@ Java_dev_armbat_GuestNatives_setActivityParent(JNIEnv* env, jclass /*self*/, job
     return WriteTrustedField(env, activity, "mParent", "Landroid/app/Activity;", parent)
                ? JNI_TRUE
                : JNI_FALSE;
+}
+
+// Copies the result an archive set on its finishing activity. Activity's
+// mResultCode, mResultData and mFinished are hidden from this application by
+// the non-SDK policy, so the container reads and writes them through the
+// trusted native accessors instead of reflection.
+extern "C" JNIEXPORT jint JNICALL
+Java_dev_armbat_GuestNatives_activityResultCode(JNIEnv* env, jclass /*self*/,
+                                                 jobject activity) {
+    jint code = 0;
+    if (!ReadTrustedIntField(env, activity, "mResultCode", &code)) {
+        return 0;
+    }
+    return code;
+}
+
+extern "C" JNIEXPORT jobject JNICALL
+Java_dev_armbat_GuestNatives_activityResultData(JNIEnv* env, jclass /*self*/,
+                                                 jobject activity) {
+    jobject data = nullptr;
+    if (!ReadTrustedObjectField(env, activity, "mResultData", "Landroid/content/Intent;",
+                                &data)) {
+        return nullptr;
+    }
+    return data;
+}
+
+extern "C" JNIEXPORT jboolean JNICALL
+Java_dev_armbat_GuestNatives_setActivityFinished(JNIEnv* env, jclass /*self*/,
+                                                  jobject activity) {
+    return WriteTrustedBooleanField(env, activity, "mFinished", JNI_TRUE) ? JNI_TRUE : JNI_FALSE;
+}
+
+extern "C" JNIEXPORT jobject JNICALL
+Java_dev_armbat_GuestNatives_activityToken(JNIEnv* env, jclass /*self*/, jobject activity) {
+    jobject token = nullptr;
+    if (!CallTrustedObjectMethod(env, activity, "getActivityToken", "()Landroid/os/IBinder;",
+                                 &token)) {
+        return nullptr;
+    }
+    return token;
 }
 
 // The platform's package manager handle: a static field of ActivityThread that

@@ -1380,6 +1380,14 @@ class GuestLauncher(private val host: Activity) {
         var resumed = false
 
         /**
+         * The activity's one launch onPostCreate has been delivered.
+         *
+         * Only a launch runs it, between the first onStart and the first
+         * onResume; an activity coming back from the background does not.
+         */
+        var postCreated = false
+
+        /**
          * The archive was handed this activity's input queue (see settle).
          *
          * On a device the queue belongs to the window and lives as long as it
@@ -1418,6 +1426,7 @@ class GuestLauncher(private val host: Activity) {
         ) : Action
 
         class Finish(val hosted: Hosted) : Action
+        class FinishAffinity(val targets: List<Hosted>) : Action
     }
 
     /**
@@ -2197,6 +2206,7 @@ class GuestLauncher(private val host: Activity) {
                     when (action) {
                         is Action.Start -> open(session, action)
                         is Action.Finish -> close(session, action.hosted)
+                        is Action.FinishAffinity -> closeAffinity(session, action.targets)
                     }
                 } finally {
                     if (isStart) {
@@ -2288,14 +2298,29 @@ class GuestLauncher(private val host: Activity) {
             suspendHosted(caller)
         }
         val created = createHosted(session, start)
+        // An activity that starts another one from onCreate() still completes
+        // its own launch on the platform: onStart (and its field
+        // initialization) runs before the queued activity is brought up. The
+        // pending check belongs after onStart, not before it. An activity that
+        // already finished in onCreate() is not started, matching the platform.
+        if (!created.finished && !created.destroyed) {
+            startHosted(created)
+        }
         if (pending.isNotEmpty()) {
             return
         }
-        startHosted(created)
-        if (pending.isNotEmpty()) {
+        if (created.finished || created.destroyed) {
             return
         }
-        resumeHosted(created)
+        if (!created.started) {
+            startHosted(created)
+            if (pending.isNotEmpty()) {
+                return
+            }
+        }
+        if (!created.resumed) {
+            resumeHosted(created)
+        }
         if (pending.isNotEmpty()) {
             return
         }
@@ -2407,7 +2432,20 @@ class GuestLauncher(private val host: Activity) {
             guestFinished()
             return
         }
+        // The caller is coming back from a stopped state, so its onStart runs
+        // before it receives the result. An archive may initialize state there
+        // that onActivityResult() and onDestroy() rely on; delivering the result
+        // to a created-only activity left those fields uninitialized.
+        if (!caller.started && !caller.finished && !caller.destroyed) {
+            startHosted(caller)
+        }
         deliverResult(caller, hosted)
+        // The result callback may have finished the caller itself. The platform
+        // does not bring an activity back to the foreground after onActivityResult
+        // when it asked to finish there; the queued finish below ends it instead.
+        if (caller.finished || caller.destroyed) {
+            return
+        }
         // The caller's view tree comes back on screen before its lifecycle
         // resumes. A view is detached while another activity covers it, and
         // GLSurfaceView stops its render thread on detach and builds a new one
@@ -2427,6 +2465,46 @@ class GuestLauncher(private val host: Activity) {
         }
         if (!caller.resumed) {
             resumeHosted(caller)
+        }
+    }
+
+    /**
+     * Ends the activities a guest finishAffinity() request named.
+     *
+     * The caller and every guest activity below it end; activities started
+     * above the caller stay in the stack and are driven back to the screen.
+     * Targets are ended from the top down, matching the lifecycle order of a
+     * task being cleared.
+     */
+    private fun closeAffinity(session: Session, targets: List<Hosted>) {
+        val ending = targets.toSet()
+        val removing = session.stack.filter { it in ending }
+        session.stack.removeAll(ending)
+        for (entry in removing.asReversed()) {
+            destroyHosted(entry)
+        }
+        val top = session.stack.lastOrNull()
+        if (top == null) {
+            guestFinished()
+            return
+        }
+        if (top.finished || top.destroyed) {
+            return
+        }
+        if (!top.started) {
+            startHosted(top)
+            if (pending.isNotEmpty()) {
+                return
+            }
+        }
+        if (!top.resumed) {
+            resumeHosted(top)
+            if (pending.isNotEmpty()) {
+                return
+            }
+        }
+        if (this.hosted !== top) {
+            settle(top)
         }
     }
 
@@ -2639,9 +2717,18 @@ class GuestLauncher(private val host: Activity) {
         return hosted
     }
 
-    private fun startHosted(hosted: Hosted) {        lifecycle(hosted.activity, "onStart")
+    private fun startHosted(hosted: Hosted) {
+        lifecycle(hosted.activity, "onStart")
         hosted.started = true
         ArmbatLog.i(TAG, "lifecycle: onStart returned")
+        // ActivityThread calls onPostCreate right after the launch's first
+        // onStart and before onResume; an archive may build its views there
+        // (Asphalt 8 creates its VideoView in onPostCreate and seeks it in
+        // onResume). A restart after onStop does not call it again.
+        if (!hosted.postCreated) {
+            hosted.postCreated = true
+            lifecycle(hosted.activity, "onPostCreate", null)
+        }
     }
 
     private fun resumeHosted(hosted: Hosted) {
@@ -2844,10 +2931,61 @@ class GuestLauncher(private val host: Activity) {
         hosted.finished = true
         // Activity.isFinishing reads this field, and the platform would have set
         // it: an archive that checks it after finish() has to see the truth.
-        optional(hosted.activity, "mFinished", true)
+        // Written from native, since the non-SDK policy denies this
+        // application's classes the reflection for it.
+        if (!GuestNatives.setActivityFinished(hosted.activity)) {
+            ArmbatLog.w(TAG, "guest finished not set")
+        }
         hosted.resultCode = resultCode(hosted.activity)
         hosted.resultData = resultData(hosted.activity)
         request(Action.Finish(hosted))
+        return true
+    }
+
+    /**
+     * An archive activity called finishAffinity().
+     *
+     * The guest activity is a child of the host activity, where the framework
+     * refuses finishAffinity(). All guest activities share the host's task, so
+     * the call ends the caller and every guest activity below it while keeping
+     * any activity already started above it. The targets are marked finished
+     * at call time, as finish() does, and the lifecycle steps are queued for
+     * after the calling callback returns.
+     *
+     * Returns false when the activity is not one of the archive's, so the
+     * helper can let the framework handle it.
+     */
+    fun finishGuestAffinity(activity: Activity): Boolean {
+        val session = session ?: return true
+        val stack = session.stack
+        val index = stack.indexOfFirst { it.activity === activity }
+        if (index < 0) {
+            val prepared = session.prepared
+            val own = (prepared.loader as? GuestClassLoader)?.owns(activity.javaClass)
+                ?: (activity.javaClass.classLoader === prepared.loader)
+            if (own) {
+                ArmbatLog.i(
+                    TAG,
+                    "guest finishAffinity: ${activity.javaClass.name} already gone",
+                )
+                return true
+            }
+            return false
+        }
+        val targets = ArrayList<Hosted>(index + 1)
+        for (position in 0..index) {
+            val target = stack[position]
+            if (!target.finished) {
+                target.finished = true
+                if (!GuestNatives.setActivityFinished(target.activity)) {
+                    ArmbatLog.w(TAG, "guest finished not set")
+                }
+                target.resultCode = resultCode(target.activity)
+                target.resultData = resultData(target.activity)
+            }
+            targets.add(target)
+        }
+        request(Action.FinishAffinity(targets))
         return true
     }
 
@@ -3018,20 +3156,15 @@ class GuestLauncher(private val host: Activity) {
         deliverActivityResult(caller.activity, requestCode, finished.resultCode, finished.resultData)
     }
 
-    /** The result an archive set before finishing, as the platform reads it. */
-    private fun resultCode(activity: Activity): Int = runCatching {
-        Activity::class.java.getDeclaredField("mResultCode").let {
-            it.isAccessible = true
-            it.getInt(activity)
-        }
-    }.getOrDefault(Activity.RESULT_CANCELED)
+    /**
+     * The result an archive set before finishing, as the platform reads it.
+     *
+     * Read from native: the non-SDK policy denies this application's classes
+     * the reflection (see GuestNatives.activityResultCode).
+     */
+    private fun resultCode(activity: Activity): Int = GuestNatives.activityResultCode(activity)
 
-    private fun resultData(activity: Activity): Intent? = runCatching {
-        Activity::class.java.getDeclaredField("mResultData").let {
-            it.isAccessible = true
-            it.get(activity) as Intent?
-        }
-    }.getOrNull()
+    private fun resultData(activity: Activity): Intent? = GuestNatives.activityResultData(activity)
 
     /**
      * The token of the platform activity the guest is drawn in.
@@ -3039,14 +3172,10 @@ class GuestLauncher(private val host: Activity) {
      * The guest activity is a child of that activity, so this is the token the
      * platform knows: it is what makes isTaskRoot() answer about the task the
      * container lives in instead of about a record that does not exist.
+     *
+     * Resolved from native for the same reason as [resultCode].
      */
-    private val hostToken: IBinder? by lazy {
-        runCatching {
-            val method = Activity::class.java.getDeclaredMethod("getActivityToken")
-            method.isAccessible = true
-            method.invoke(host) as IBinder?
-        }.getOrNull()
-    }
+    private val hostToken: IBinder? by lazy { GuestNatives.activityToken(host) }
 
     /**
      * Starts an archive. Reading the archive's dex happens on a worker thread
@@ -3458,12 +3587,13 @@ class GuestLauncher(private val host: Activity) {
             "onDestroy" -> fragments(activity) { it.dispatchDestroy() }
         }
         val method = when (name) {
-            "onCreate" -> Activity::class.java.getDeclaredMethod(name, android.os.Bundle::class.java)
+            "onCreate", "onPostCreate" ->
+                Activity::class.java.getDeclaredMethod(name, android.os.Bundle::class.java)
             "onNewIntent" -> Activity::class.java.getDeclaredMethod(name, Intent::class.java)
             else -> Activity::class.java.getDeclaredMethod(name)
         }
         method.isAccessible = true
-        if (argument != null || name == "onCreate") {
+        if (method.parameterCount > 0) {
             method.invoke(activity, argument)
         } else {
             method.invoke(activity)

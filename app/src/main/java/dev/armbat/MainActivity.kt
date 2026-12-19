@@ -297,6 +297,10 @@ class MainActivity : ComponentActivity() {
     internal fun moveGuestTaskToBack(activity: Activity, nonRoot: Boolean): Boolean =
         guest.moveGuestTaskToBack(activity, nonRoot)
 
+    /** A guest activity's finishAffinity; see [GuestLauncher.finishGuestAffinity]. */
+    internal fun finishGuestAffinity(activity: Activity): Boolean =
+        guest.finishGuestAffinity(activity)
+
     /**
      * An archive activity is a child of this activity (see GuestLauncher), so
      * the platform hands its finish() and its startActivityForResult() here.
