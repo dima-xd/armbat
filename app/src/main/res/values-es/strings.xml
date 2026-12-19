@@ -39,7 +39,7 @@
     <string name="link_monthly">Suscripción mensual</string>
     <string name="link_donation">Donación única</string>
     <string name="link_crypto">Crypto</string>
-    <string name="about_license">Código abierto · Apache-2.0</string>
+    <string name="about_license">Código abierto · GPL-3.0</string>
     <string name="cancel">CANCELAR</string>
 
     <string name="launch">INICIAR</string>

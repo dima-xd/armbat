@@ -2,7 +2,7 @@ English · [中文](README.zh.md) · [Website](https://armbat.arcueid.space) · 
 
 [![Latest release](https://img.shields.io/github/v/release/dima-xd/armbat?sort=semver&label=release)](https://github.com/dima-xd/armbat/releases/latest)
 [![Downloads](https://img.shields.io/github/downloads/dima-xd/armbat/total?label=downloads)](https://github.com/dima-xd/armbat/releases)
-[![License](https://img.shields.io/badge/license-Apache--2.0-blue)](LICENSE)
+[![License](https://img.shields.io/badge/license-GPL--3.0-blue)](LICENSE)
 [![Android](https://img.shields.io/badge/Android-12%2B%20%C2%B7%20arm64--v8a-3DDC84?logo=android&logoColor=white)](#requirements)
 [![Stars](https://img.shields.io/github/stars/dima-xd/armbat?label=stars)](https://github.com/dima-xd/armbat/stargazers)
 
@@ -304,7 +304,8 @@ module-relative offsets, so it can be read without the exact APK.
 
 ## License
 
-Armbat is licensed under the Apache License, Version 2.0; see `LICENSE`.
+Armbat is licensed under the GNU General Public License, version 3 or later
+(GPL-3.0-or-later); see `LICENSE`.
 
 Bundled components keep their own terms: Dynarmic is 0BSD, Boost comes from
 `Vita3K/ext-boost` (BSL-1.0), and the generated `runtime/sysroot` is AOSP bionic

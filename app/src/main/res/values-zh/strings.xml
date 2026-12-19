@@ -41,7 +41,7 @@
     <string name="link_monthly">月度订阅</string>
     <string name="link_donation">一次性捐赠</string>
     <string name="link_crypto">Crypto</string>
-    <string name="about_license">开源 · Apache-2.0</string>
+    <string name="about_license">开源 · GPL-3.0</string>
     <string name="cancel">取消</string>
 
     <string name="launch">启动</string>

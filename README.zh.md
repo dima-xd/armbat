@@ -2,7 +2,7 @@
 
 [![最新版本](https://img.shields.io/github/v/release/dima-xd/armbat?sort=semver&label=release)](https://github.com/dima-xd/armbat/releases/latest)
 [![下载量](https://img.shields.io/github/downloads/dima-xd/armbat/total?label=downloads)](https://github.com/dima-xd/armbat/releases)
-[![许可证](https://img.shields.io/badge/license-Apache--2.0-blue)](LICENSE)
+[![许可证](https://img.shields.io/badge/license-GPL--3.0-blue)](LICENSE)
 [![Android](https://img.shields.io/badge/Android-12%2B%20%C2%B7%20arm64--v8a-3DDC84?logo=android&logoColor=white)](#设备要求)
 [![Stars](https://img.shields.io/github/stars/dima-xd/armbat?label=stars)](https://github.com/dima-xd/armbat/stargazers)
 
@@ -259,7 +259,7 @@ Armbat 是在业余时间开发的。如果它对你有用：
 
 ## 许可证
 
-Armbat 按 Apache License 2.0 授权；见 `LICENSE`。
+Armbat 按 GNU General Public License 3.0 或更高版本（GPL-3.0-or-later）授权；见 `LICENSE`。
 
 捆绑组件保留各自条款：Dynarmic 为 0BSD，Boost 来自 `Vita3K/ext-boost`
 （BSL-1.0），生成的 `runtime/sysroot` 为 AOSP bionic（Apache-2.0），逐字节复制自
