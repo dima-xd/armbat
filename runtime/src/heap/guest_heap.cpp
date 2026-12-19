@@ -13,7 +13,6 @@
 
 #include "armbat/guest_arena.h"
 #include "armbat/a32_machine.h"
-#include "armbat/hle.h"
 
 namespace armbat {
 namespace {
@@ -572,126 +571,6 @@ std::uint32_t GuestHeap::UsableSize(std::uint32_t address) const {
         return 0;
     }
     return size - kHeaderSize;
-}
-
-void GuestHeap::RegisterFunctions(HleRegistry& registry) {
-    registry.Add("malloc", [this](HleCall& call) { call.Return(Allocate(call.Arg(0))); });
-
-    registry.Add("free", [this](HleCall& call) {
-        const std::uint32_t address = call.Arg(0);
-        if (address != 0 && !Release(address)) {
-            const std::uint32_t caller = call.Machine().Reg(14);
-            static std::atomic<int> reported{0};
-            if (reported.fetch_add(1) < 24) {
-                ARMBAT_LOG_ERROR("Armbat",
-                                    "heap: free(0x%08x) rejected, caller lr=0x%08x", address,
-                                    caller);
-            }
-        }
-        call.Return(0);
-    });
-
-    registry.Add("calloc", [this](HleCall& call) {
-        const std::uint64_t total = static_cast<std::uint64_t>(call.Arg(0)) * call.Arg(1);
-        if (total > 0xFFFFFFFFull) {
-            call.Return(0);
-            return;
-        }
-        const std::uint32_t address = Allocate(static_cast<std::uint32_t>(total));
-        if (address != 0) {
-            call.Zero(address, static_cast<std::uint32_t>(total));
-        }
-        call.Return(address);
-    });
-
-    registry.Add("realloc", [this](HleCall& call) {
-        call.Return(Reallocate(call.Arg(0), call.Arg(1)));
-    });
-
-    registry.Add("reallocarray", [this](HleCall& call) {
-        const std::uint64_t total = static_cast<std::uint64_t>(call.Arg(1)) * call.Arg(2);
-        if (total > 0xFFFFFFFFull) {
-            call.Return(0);
-            return;
-        }
-        call.Return(Reallocate(call.Arg(0), static_cast<std::uint32_t>(total)));
-    });
-
-    registry.Add("memalign", [this](HleCall& call) {
-        call.Return(AllocateAligned(call.Arg(0), call.Arg(1)));
-    });
-    registry.Add("aligned_alloc", [this](HleCall& call) {
-        call.Return(AllocateAligned(call.Arg(0), call.Arg(1)));
-    });
-    registry.Add("posix_memalign", [this](HleCall& call) {
-        const std::uint32_t alignment = call.Arg(0);
-        const std::uint32_t size = call.Arg(1);
-        const std::uint32_t output = call.Arg(2);
-        if (alignment < sizeof(std::uint32_t) || (alignment & (alignment - 1)) != 0) {
-            call.Return(22);  // EINVAL
-            return;
-        }
-        const std::uint32_t address = AllocateAligned(alignment, size);
-        if (address == 0) {
-            call.Return(12);  // ENOMEM
-            return;
-        }
-        if (output == 0 || !call.CopyOut(output, &address, sizeof(address))) {
-            Release(address);
-            call.Return(14);  // EFAULT
-            return;
-        }
-        call.Return(0);
-    });
-    registry.Add("malloc_usable_size", [this](HleCall& call) {
-        call.Return(UsableSize(call.Arg(0)));
-    });
-
-    // C++ allocation operators. We do not run libc++ itself; these are the only
-    // symbols a game's own C++ code needs before it pulls in the standard
-    // library (std::string, containers, iostreams are not covered yet).
-    registry.Add("_Znwj", [this](HleCall& call) {
-        const std::uint32_t address = Allocate(call.Arg(0));
-        if (address == 0) {
-            static std::atomic<int> reported{0};
-            if (reported.fetch_add(1) < 8) {
-                ARMBAT_LOG_ERROR("Armbat",
-                                    "heap: operator new(%u) failed, caller lr=0x%08x",
-                                    call.Arg(0), call.Machine().Reg(14));
-            }
-        }
-        call.Return(address);
-    });
-    registry.Add("_Znaj", [this](HleCall& call) { call.Return(Allocate(call.Arg(0))); });
-    registry.Add("_ZdlPv", [this](HleCall& call) {
-        Release(call.Arg(0));
-        call.Return(0);
-    });
-    registry.Add("_ZdaPv", [this](HleCall& call) {
-        Release(call.Arg(0));
-        call.Return(0);
-    });
-    // Not-throwing forms: a null result is the contract, not a fault.
-    registry.Add("_ZnwjRKSt9nothrow_t", [this](HleCall& call) { call.Return(Allocate(call.Arg(0))); });
-    registry.Add("_ZnajRKSt9nothrow_t", [this](HleCall& call) { call.Return(Allocate(call.Arg(0))); });
-    registry.Add("_ZdlPvRKSt9nothrow_t", [this](HleCall& call) {
-        Release(call.Arg(0));
-        call.Return(0);
-    });
-    registry.Add("_ZdaPvRKSt9nothrow_t", [this](HleCall& call) {
-        Release(call.Arg(0));
-        call.Return(0);
-    });
-    // Sized delete: clang emits these by default from C++14 on. The size is
-    // ignored, but the symbol has to resolve.
-    registry.Add("_ZdlPvj", [this](HleCall& call) {
-        Release(call.Arg(0));
-        call.Return(0);
-    });
-    registry.Add("_ZdaPvj", [this](HleCall& call) {
-        Release(call.Arg(0));
-        call.Return(0);
-    });
 }
 
 }  // namespace armbat

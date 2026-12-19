@@ -12,7 +12,6 @@ add_library(armbat_core STATIC
     src/hle/hle.cpp
     src/hle/guest_stdio.cpp
     src/hle/guest_pthread.cpp
-    src/hle/guest_libc.cpp
     src/hle/guest_extra.cpp
     src/hle/guest_android.cpp
     src/hle/guest_opensles.cpp
@@ -81,12 +80,6 @@ if(ARMBAT_TRACY)
         ARMBAT_TRACY=1 TRACY_ENABLE TRACY_ON_DEMAND)
 endif()
 
-# The bionic guest runtime is opt-in until it reaches parity with the HLE one.
-option(ARMBAT_GUEST_RUNTIME_BIONIC "Run the guest on the real bionic userland" OFF)
-if(ARMBAT_GUEST_RUNTIME_BIONIC)
-    target_compile_definitions(armbat_core PUBLIC ARMBAT_GUEST_RUNTIME_BIONIC=1)
-endif()
-
 # --- Guest toolchain ---------------------------------------------------------
 # The container and the ARMv7 images it loads come from one NDK: the guest code
 # is built by the same clang, driven with an explicit --target.
@@ -114,7 +107,7 @@ set(ARMBAT_GUEST_ARCH_FLAGS
     "-mfpu=neon"
     "-mfloat-abi=softfp"
 )
-# Linked against our own libc stub: every import stays unresolved on purpose.
+# Linked against no libc: every import stays unresolved on purpose.
 set(ARMBAT_GUEST_BARE_FLAGS ${ARMBAT_GUEST_ARCH_FLAGS}
     "-O2"
     "-fPIC"
@@ -133,8 +126,6 @@ set(ARMBAT_GUEST_LINKED_FLAGS ${ARMBAT_GUEST_ARCH_FLAGS}
     "-shared"
     "-Wl,--build-id=none"
 )
-set(ARMBAT_GUEST_LINKED_CXX_FLAGS ${ARMBAT_GUEST_LINKED_FLAGS} "-fno-exceptions" "-fno-rtti")
-set(ARMBAT_GUEST_LINKED_STD_FLAGS ${ARMBAT_GUEST_LINKED_FLAGS} "-fexceptions")
 
 set(_guest_lib_dir "${CMAKE_BINARY_DIR}/guest")
 
@@ -489,43 +480,16 @@ add_dependencies(armbat_core guest_attach)
 # Consumed by the loader selftest only; the APK build never reaches them.
 set(_guest_lib_so "${_guest_lib_dir}/libguesttest.so")
 set(_guest_lib_missing_so "${_guest_lib_dir}/libguesttest_missing.so")
-set(_guest_lib_imports_so "${_guest_lib_dir}/libguesttest_imports.so")
-set(_guest_lib_syscalls_so "${_guest_lib_dir}/libguesttest_syscalls.so")
-set(_guest_stub_so "${_guest_lib_dir}/libc.so")
-set(_guest_lib_needed_so "${_guest_lib_dir}/libguesttest_needed.so")
-set(_guest_lib_real_so "${_guest_lib_dir}/libguesttest_real.so")
-set(_guest_lib_cpp_so "${_guest_lib_dir}/libguesttest_cpp.so")
-set(_guest_lib_stdio_so "${_guest_lib_dir}/libguesttest_stdio.so")
-set(_guest_lib_pthread_so "${_guest_lib_dir}/libguesttest_pthread.so")
-set(_guest_lib_signal_so "${_guest_lib_dir}/libguesttest_signal.so")
-set(_guest_lib_cppstdlib_so "${_guest_lib_dir}/libguesttest_cppstdlib.so")
 set(_guest_lib_dep_so "${_guest_lib_dir}/libguesttest_dep.so")
-set(_guest_libcxx_so "${_guest_lib_dir}/libc++_shared.so")
 set(_guest_test_apk "${_guest_lib_dir}/armbat-test.apk")
 set(_guest_test_apk_armeabi "${_guest_lib_dir}/armbat-test-armeabi.apk")
 set(_guest_lib_header "${CMAKE_BINARY_DIR}/generated/guest_lib.h")
 set(_guest_lib_missing_header "${CMAKE_BINARY_DIR}/generated/guest_lib_missing.h")
-set(_guest_lib_imports_header "${CMAKE_BINARY_DIR}/generated/guest_lib_imports.h")
-set(_guest_lib_syscalls_header "${CMAKE_BINARY_DIR}/generated/guest_lib_syscalls.h")
-set(_guest_lib_needed_header "${CMAKE_BINARY_DIR}/generated/guest_lib_needed.h")
-set(_guest_lib_real_header "${CMAKE_BINARY_DIR}/generated/guest_lib_real.h")
-set(_guest_lib_cpp_header "${CMAKE_BINARY_DIR}/generated/guest_lib_cpp.h")
-set(_guest_lib_stdio_header "${CMAKE_BINARY_DIR}/generated/guest_lib_stdio.h")
-set(_guest_lib_pthread_header "${CMAKE_BINARY_DIR}/generated/guest_lib_pthread.h")
-set(_guest_lib_signal_header "${CMAKE_BINARY_DIR}/generated/guest_lib_signal.h")
-set(_guest_lib_cppstdlib_header "${CMAKE_BINARY_DIR}/generated/guest_lib_cppstdlib.h")
-set(_guest_libcxx_header "${CMAKE_BINARY_DIR}/generated/guest_libcxx.h")
 set(_guest_test_apk_header "${CMAKE_BINARY_DIR}/generated/guest_apk.h")
 set(_guest_test_apk_armeabi_header "${CMAKE_BINARY_DIR}/generated/guest_apk_armeabi.h")
 
-# The arm32 libc++ that ships with the NDK. It is the same file the app's asset
-# folder carries, so the CLI and the APK run against identical input.
-set(_ndk_libcxx
-    "${_tool_dir}/../sysroot/usr/lib/arm-linux-androideabi/libc++_shared.so")
-
-# One library per loader/ELF case: unresolved import, libc imports, raw
-# syscalls, DT_NEEDED, C++ with and without the standard library, stdio,
-# pthreads, and a library that depends on another one from the same APK.
+# Loader/ELF cases: a callable library, an unresolved import, and a library
+# that depends on another one from the same APK.
 armbat_guest_module("${_guest_lib_so}" libguesttest.so
     "${PROJECT_SOURCE_DIR}/tests/guest/native_lib.c"
     "${CMAKE_C_COMPILER}" "${ARMBAT_GUEST_BARE_FLAGS}")
@@ -536,81 +500,6 @@ armbat_guest_module("${_guest_lib_missing_so}" libguesttest_missing.so
     "${CMAKE_C_COMPILER}" "${ARMBAT_GUEST_BARE_FLAGS}")
 armbat_embed_binary("${_guest_lib_missing_so}" "${_guest_lib_missing_header}"
     guest_lib_missing kMissingLib)
-
-armbat_guest_module("${_guest_lib_imports_so}" libguesttest_imports.so
-    "${PROJECT_SOURCE_DIR}/tests/guest/native_lib_imports.c"
-    "${CMAKE_C_COMPILER}" "${ARMBAT_GUEST_BARE_FLAGS}")
-armbat_embed_binary("${_guest_lib_imports_so}" "${_guest_lib_imports_header}"
-    guest_lib_imports kImportsLib)
-
-armbat_guest_module("${_guest_lib_syscalls_so}" libguesttest_syscalls.so
-    "${PROJECT_SOURCE_DIR}/tests/guest/native_lib_syscalls.c"
-    "${CMAKE_C_COMPILER}" "${ARMBAT_GUEST_BARE_FLAGS}")
-armbat_embed_binary("${_guest_lib_syscalls_so}" "${_guest_lib_syscalls_header}"
-    guest_lib_syscalls kSyscallsLib)
-
-armbat_guest_module("${_guest_stub_so}" libc.so
-    "${PROJECT_SOURCE_DIR}/tests/guest/libc_stub.c"
-    "${CMAKE_C_COMPILER}" "${ARMBAT_GUEST_BARE_FLAGS}")
-
-armbat_guest_module("${_guest_lib_needed_so}" libguesttest_needed.so
-    "${PROJECT_SOURCE_DIR}/tests/guest/native_lib_needed.c"
-    "${CMAKE_C_COMPILER}" "${ARMBAT_GUEST_BARE_FLAGS}" "${_guest_stub_so}")
-armbat_embed_binary("${_guest_lib_needed_so}" "${_guest_lib_needed_header}"
-    guest_lib_needed kNeededLib)
-
-armbat_guest_module("${_guest_lib_real_so}" libguesttest_real.so
-    "${PROJECT_SOURCE_DIR}/tests/guest/native_lib_real.c"
-    "${CMAKE_C_COMPILER}" "${ARMBAT_GUEST_LINKED_FLAGS}")
-armbat_embed_binary("${_guest_lib_real_so}" "${_guest_lib_real_header}"
-    guest_lib_real kRealLib)
-
-armbat_guest_module("${_guest_lib_cpp_so}" libguesttest_cpp.so
-    "${PROJECT_SOURCE_DIR}/tests/guest/native_lib_cpp.cpp"
-    "${CMAKE_CXX_COMPILER}" "${ARMBAT_GUEST_LINKED_CXX_FLAGS}")
-armbat_embed_binary("${_guest_lib_cpp_so}" "${_guest_lib_cpp_header}"
-    guest_lib_cpp kCppLib)
-
-armbat_guest_module("${_guest_lib_stdio_so}" libguesttest_stdio.so
-    "${PROJECT_SOURCE_DIR}/tests/guest/native_lib_stdio.c"
-    "${CMAKE_C_COMPILER}" "${ARMBAT_GUEST_LINKED_FLAGS}")
-armbat_embed_binary("${_guest_lib_stdio_so}" "${_guest_lib_stdio_header}"
-    guest_lib_stdio kStdioLib)
-
-armbat_guest_module("${_guest_lib_pthread_so}" libguesttest_pthread.so
-    "${PROJECT_SOURCE_DIR}/tests/guest/native_lib_pthread.c"
-    "${CMAKE_C_COMPILER}" "${ARMBAT_GUEST_LINKED_FLAGS}")
-armbat_embed_binary("${_guest_lib_pthread_so}" "${_guest_lib_pthread_header}"
-    guest_lib_pthread kPthreadLib)
-
-# Signals live in their own module: the HLE pthread path has no pthread_kill and
-# sigaction there is a stub, so keeping the test in the pthread library stopped
-# that library from loading and took the atomics suite down with it.
-armbat_guest_module("${_guest_lib_signal_so}" libguesttest_signal.so
-    "${PROJECT_SOURCE_DIR}/tests/guest/native_lib_signal.c"
-    "${CMAKE_C_COMPILER}" "${ARMBAT_GUEST_LINKED_FLAGS}")
-armbat_embed_binary("${_guest_lib_signal_so}" "${_guest_lib_signal_header}"
-    guest_lib_signal kSignalLib)
-
-armbat_guest_module("${_guest_lib_cppstdlib_so}" libguesttest_cppstdlib.so
-    "${PROJECT_SOURCE_DIR}/tests/guest/native_lib_cppstdlib.cpp"
-    "${CMAKE_CXX_COMPILER}" "${ARMBAT_GUEST_LINKED_STD_FLAGS}")
-armbat_embed_binary("${_guest_lib_cppstdlib_so}" "${_guest_lib_cppstdlib_header}"
-    guest_lib_cppstdlib kCppStdLib)
-
-# The real arm32 libc++ from the NDK. Debug info is stripped so the embedded copy
-# stays around 1.2 MiB; the app will ship the same file as an asset.
-add_custom_command(
-    OUTPUT "${_guest_libcxx_so}"
-    COMMAND "${CMAKE_COMMAND}" -E make_directory "${_guest_lib_dir}"
-    COMMAND "${CMAKE_COMMAND}" -E copy "${_ndk_libcxx}" "${_guest_libcxx_so}"
-    COMMAND "${_strip}" --strip-debug "${_guest_libcxx_so}"
-    DEPENDS "${_ndk_libcxx}"
-    COMMENT "Staging the ARMv7 libc++"
-    VERBATIM
-)
-armbat_embed_binary("${_guest_libcxx_so}" "${_guest_libcxx_header}"
-    guest_libcxx kLibcxx)
 
 # An application library that depends on another library from the same APK.
 armbat_guest_module("${_guest_lib_dep_so}" libguesttest_dep.so
@@ -648,16 +537,6 @@ armbat_embed_binary("${_guest_test_apk_armeabi}" "${_guest_test_apk_armeabi_head
 add_custom_target(guest_libs DEPENDS
     "${_guest_lib_header}"
     "${_guest_lib_missing_header}"
-    "${_guest_lib_imports_header}"
-    "${_guest_lib_syscalls_header}"
-    "${_guest_lib_needed_header}"
-    "${_guest_lib_real_header}"
-    "${_guest_lib_cpp_header}"
-    "${_guest_lib_stdio_header}"
-    "${_guest_lib_pthread_header}"
-    "${_guest_lib_signal_header}"
-    "${_guest_lib_cppstdlib_header}"
-    "${_guest_libcxx_header}"
     "${_guest_test_apk_header}"
     "${_guest_test_apk_armeabi_header}")
 add_dependencies(armbat_selftest guest_libs)

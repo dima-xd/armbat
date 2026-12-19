@@ -226,11 +226,6 @@ private:
     mutable std::mutex name_cache_mutex_;
 };
 
-// Registers the functions Armbat currently implements: the C memory and string
-// routines and the ARM EABI integer division helpers that compiled ARMv7 code
-// cannot do without.
-void RegisterStandardFunctions(HleRegistry& registry);
-
 // The address a guest passed to abort(), recorded so the container can name
 // the function it came from. An ARMv7 image has no unwinder here.
 void NoteGuestAbort(std::uint32_t return_address);
@@ -308,9 +303,8 @@ void SetGuestCallRunner(GuestCallRunner runner);
 // tears down the arena that thread runs on.
 void StopGuestCallThread();
 
-// libm, the rest of libc that platform libraries call, and liblog. The bionic
-// path needs this for liblog alone: its shim traps __android_log_print by name,
-// and without the registration the guest's own diagnostics go nowhere.
+// Platform logging shims and the minimal compatibility helpers used by the
+// embedded helper libraries that load before the guest's own bionic.
 void RegisterExtraFunctions(HleRegistry& registry);
 
 // logd drops a process's own lines once it logs faster than its share allows,
