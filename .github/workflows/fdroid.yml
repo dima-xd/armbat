@@ -1,16 +1,20 @@
 name: fdroid
 
 on:
+  # A version tag is what F-Droid's update check sees, so the reproducibility
+  # APK has to exist for the same commit without a manual dispatch.
+  push:
+    tags: ["v*"]
   workflow_dispatch:
     inputs:
       ref:
-        description: Commit to build for the F-Droid reproducibility check
-        required: true
-        default: eea03d1fe67c63dc1e408e90b1d49249c91d4a15
+        description: Commit or tag to build; empty uses the selected ref
+        required: false
+        default: ""
         type: string
 
 concurrency:
-  group: fdroid-${{ inputs.ref }}
+  group: fdroid-${{ inputs.ref || github.ref }}
   cancel-in-progress: false
 
 permissions:
@@ -26,7 +30,7 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
         with:
-          ref: ${{ inputs.ref }}
+          ref: ${{ inputs.ref || github.ref }}
           fetch-depth: 0
           submodules: recursive
 
@@ -36,6 +40,10 @@ jobs:
           version_code=$(sed -n 's/.*versionCode = \([0-9]*\).*/\1/p' app/build.gradle.kts | head -n1)
           echo "ANDROID_VERSION_NAME=$version_name" >> "$GITHUB_ENV"
           echo "ANDROID_VERSION_CODE=$version_code" >> "$GITHUB_ENV"
+          if [ "$GITHUB_REF_TYPE" = "tag" ] && [ "$GITHUB_REF_NAME" != "v$version_name" ]; then
+            echo "::error::tag $GITHUB_REF_NAME does not match versionName $version_name"
+            exit 1
+          fi
 
       - name: JDK 21
         uses: actions/setup-java@v4
