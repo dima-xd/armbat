@@ -1245,6 +1245,10 @@ struct GuestContainer::Impl {
             "/data/data/" + std::filesystem::path(app_dir).filename().string() + "/";
         const std::string guest_package = package_name;
         const std::string guest_obb_root = obb_root;
+        // The guest's /sdcard/Android/data/<package> is the external tree, not
+        // its private /data/data/<package>: the platform keeps them apart and
+        // applications rely on it.
+        const std::string guest_external_root = external_root.empty() ? data_root : external_root;
         // The folder the guest's own /sdcard names, and the same path with the
         // separator the prefix tests need.
         const std::string guest_shared_root = shared_root;
@@ -1255,7 +1259,7 @@ struct GuestContainer::Impl {
         const std::array<std::string, 2> lib_links{host_data_dir + "lib", data_alias + "lib"};
         kernel->SetPathMapper([this, host_data_dir, data_alias, lib_links, cache_dir,
                                cpu_info_path, proc_stat_path, cpu_topology_path, guest_package,
-                               guest_obb_root, guest_shared_root,
+                               guest_obb_root, guest_external_root, guest_shared_root,
                                host_shared_dir](const std::string& path) -> std::string {
             // A library name resolved through the guest's class loader lands in
             // the container's stand-in directory, whose files are 64-bit: a
@@ -1386,7 +1390,7 @@ struct GuestContainer::Impl {
                     const std::string rest = path.substr(shared.size());
                     if (!guest_package.empty()) {
                         for (const auto& [prefix, root] :
-                             {std::pair{"Android/data/" + guest_package, data_root},
+                             {std::pair{"Android/data/" + guest_package, guest_external_root},
                               std::pair{"Android/obb/" + guest_package, guest_obb_root}}) {
                             if (root.empty() || rest.compare(0, prefix.size(), prefix) != 0) {
                                 continue;
@@ -1615,6 +1619,9 @@ struct GuestContainer::Impl {
     // guest can write anything. Set from the shell when the guest's tree lives
     // on the shared storage, otherwise derived from the cache directory.
     std::string data_root;
+    // Where /sdcard/Android/data/<package> lands. Kept separate from data_root
+    // because the platform keeps external files apart from private files.
+    std::string external_root;
     // Where /sdcard/Android/obb/<package> lands, and the package the archive
     // was built as: the two halves of the path mapping for expansion files.
     std::string obb_root;
@@ -1659,10 +1666,12 @@ bool GuestContainer::Started() const {
     return impl_->ready;
 }
 
-void GuestContainer::SetGuestStorage(const std::string& data_root, const std::string& obb_root,
+void GuestContainer::SetGuestStorage(const std::string& data_root,
+                                     const std::string& external_root, const std::string& obb_root,
                                      const std::string& package_name,
                                      const std::string& shared_root) {
     impl_->data_root = data_root;
+    impl_->external_root = external_root;
     impl_->obb_root = obb_root;
     impl_->package_name = package_name;
     impl_->shared_root = shared_root;
@@ -2009,8 +2018,10 @@ std::string GuestContainer::StartNativeActivity(const std::string& data_path) {
             ? impl_->data_root
             : std::string("/data/data/") +
                   (impl_->package_name.empty() ? "dev.armbat" : impl_->package_name);
+    const std::string external_root =
+        !impl_->external_root.empty() ? impl_->external_root : root;
     const std::uint32_t internal_path = write_string(root + "/files");
-    const std::uint32_t external_path = write_string(root + "/files");
+    const std::uint32_t external_path = write_string(external_root + "/files");
     // The platform never leaves obbPath null: it points at the app's expansion
     // directory, empty or not. A guest that wraps every one of these fields in a
     // std::string throws on a null.
