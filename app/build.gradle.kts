@@ -54,7 +54,6 @@ android {
                 arguments += listOf(
                     "-DANDROID_STL=c++_static",
                     "-DANDROID_ARM_NEON=ON",
-                    "-DARMBAT_GUEST_RUNTIME_BIONIC=ON",
                     // The runtime reports the APK version in its log; Gradle owns
                     // the number so there is no second copy to drift.
                     "-DARMBAT_VERSION_NAME=$versionName",

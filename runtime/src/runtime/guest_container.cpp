@@ -44,11 +44,9 @@
 #include "armbat/guest_sysroot.h"
 #include "armbat/handles.h"
 #include "armbat/guest_kernel.h"
-#include "armbat/guest_libc.h"
 #include "armbat/guest_modules.h"
 #include "armbat/guest_pthread.h"
 #include "armbat/guest_signal.h"
-#include "armbat/guest_stdio.h"
 #include "armbat/crash_handler.h"
 #include "armbat/debug_server.h"
 #include "armbat/hle.h"
@@ -84,15 +82,9 @@ constexpr std::uint32_t kMmapBase = 0x20000000;
 constexpr std::uint32_t kMmapEnd = 0xC0000000;
 constexpr std::uint32_t kBrkBase = 0xC0000000;       // 256 MiB of brk
 constexpr std::uint32_t kBrkEnd = 0xD0000000;
-constexpr std::uint32_t kThreadStackBase = 0xD0000000;
-constexpr std::uint32_t kThreadStackSize = 1u << 20;  // bionic's default
-constexpr std::uint32_t kThreadStackCount = 64;
 
 constexpr std::uint32_t kHaltInstruction = 0xEFFFFFFFu;
 constexpr std::uint64_t kUnlimitedTicks = 1ull << 60;
-// Initializers run with a budget: a library that spins in its constructor must
-// return control instead of freezing the caller.
-constexpr std::uint64_t kInitializerTicks = 4'000'000'000ull;
 
 // The contexts the guest lends to platform threads. They live in guest memory
 // because the lenders write them, and the container reads them through the same
@@ -286,29 +278,6 @@ struct GuestContainer::Impl {
         }
 
         hle = std::make_unique<HleRegistry>(*machine, arena, kStubAddr);
-        RegisterStandardFunctions(*hle);
-        heap->RegisterFunctions(*hle);
-
-        stdio = std::make_unique<GuestStdio>(*hle);
-        std::string stdio_error;
-        if (!stdio->Install(&stdio_error)) {
-            *error = "stdio: " + stdio_error;
-            return false;
-        }
-
-        threads = std::make_unique<GuestPthread>(*hle);
-        std::uint32_t thread_pointer = 0;
-        std::string pthread_error;
-        GuestThreadConfig thread_config;
-        thread_config.stack_base = kThreadStackBase;
-        thread_config.stack_size = kThreadStackSize;
-        thread_config.stack_count = kThreadStackCount;
-        thread_config.main_machine = machine.get();
-        if (!threads->Install(thread_config, &thread_pointer, &pthread_error)) {
-            *error = "pthread: " + pthread_error;
-            return false;
-        }
-        machine->SetTlsBase(thread_pointer);
 
         // Signal delivery has to exist before the first guest thread does: the
         // guest's collectors and runtimes stop threads with pthread_kill from
@@ -318,17 +287,14 @@ struct GuestContainer::Impl {
         machine->SetSafePointHandler(&DeliverGuestSignals);
         RegisterLiveGuestThread(*machine);
 
-        libc = std::make_unique<GuestLibc>(*hle, *heap);
-        std::string libc_error;
-        if (!libc->Install(&libc_error)) {
-            *error = "libc: " + libc_error;
-            return false;
-        }
-
         loader = std::make_unique<Elf32Loader>(arena);
         AddSystemLibraries(*loader);
         dynamic = std::make_unique<DynamicLoader>(*machine, arena, *loader, kDlopenBase);
         dynamic->RegisterFunctions(*hle);
+        // The embedded unwind helper imports the bionic stdio/compat symbols
+        // (__sF among them) while it is mapped below, so they have to resolve
+        // before it is opened. The guest's own libc is not loaded yet.
+        RegisterExtraFunctions(*hle);
 
         loader->SetImportResolver([this](std::string_view name) {
             if (const std::uint32_t address = dynamic->Resolve(name); address != 0) {
@@ -1470,8 +1436,6 @@ struct GuestContainer::Impl {
         // The platform libraries are not the device's: they are trampolines into
         // this table. Register the API implementations before the linker starts
         // resolving the application's imports through them.
-        RegisterExtraFunctions(*hle);
-        stamp("extra");
         SetGuestHeap(heap.get());
         SetGuestMemory(&kernel->Memory());
 		SetGuestKernel(kernel.get());
@@ -1499,9 +1463,6 @@ struct GuestContainer::Impl {
     std::unique_ptr<A32Machine> machine;
     std::unique_ptr<GuestHeap> heap;
     std::unique_ptr<HleRegistry> hle;
-    std::unique_ptr<GuestStdio> stdio;
-    std::unique_ptr<GuestPthread> threads;
-    std::unique_ptr<GuestLibc> libc;
     std::unique_ptr<Elf32Loader> loader;
     std::unique_ptr<DynamicLoader> dynamic;
     std::unique_ptr<GuestApk> apk;
@@ -2232,7 +2193,6 @@ bool GuestContainer::CallOnLoad(const std::string& library, std::uint32_t* versi
 
 GuestContainer::LoadResult GuestContainer::LoadGuestLibrary(const std::string& path,
                                                             std::string* error) {
-#if ARMBAT_GUEST_RUNTIME_BIONIC
     // The archive hands over a host path: its Java half runs in this process
     // and built the name from the context's own directory. Only an ELF32 ARM
     // image belongs to the guest; a 64-bit image, or a file the unpacker wrote
@@ -2298,17 +2258,9 @@ GuestContainer::LoadResult GuestContainer::LoadGuestLibrary(const std::string& p
         }
     }
     return LoadResult::Loaded;
-#else
-    // The HLE loader maps libraries by name from the archive; a file written at
-    // run time is left to the platform's System.load.
-    (void)path;
-    (void)error;
-    return LoadResult::NotGuestImage;
-#endif
 }
 
 void GuestContainer::RearmOnLoad() {
-#if ARMBAT_GUEST_RUNTIME_BIONIC
     impl_->on_load.clear();
     const std::lock_guard lock(impl_->exports_mutex);
     for (const Impl::LoadedLibrary& library : impl_->loaded_libraries) {
@@ -2317,7 +2269,6 @@ void GuestContainer::RearmOnLoad() {
                 PendingOnLoad{library.path, library.file, library.soname, library.on_load});
         }
     }
-#endif
 }
 
 std::string GuestContainer::LoadApk(const std::string& apk_path, const std::string& cache_dir,
@@ -2347,7 +2298,6 @@ std::string GuestContainer::LoadApk(const std::string& apk_path, const std::stri
 
     impl_->apk = std::move(apk_holder);
 
-#if ARMBAT_GUEST_RUNTIME_BIONIC
     if (!impl_->StartBionic(cache_dir, target_sdk, error)) {
         char line[192];
         std::snprintf(line, sizeof(line), "bionic: syscalls=%llu last=0x%x unimplemented=0x%x\n",
@@ -2574,62 +2524,6 @@ std::string GuestContainer::LoadApk(const std::string& apk_path, const std::stri
         }
     }
     launch_stamp("libraries linked");
-    return report;
-#endif
-
-    impl_->machine->SetTickBudget(kInitializerTicks);
-    std::vector<GuestApk::LoadedNative> loaded;
-    std::string load_error;
-    const bool complete =
-        apk.LoadNativeLibraries(*impl_->dynamic, *impl_->loader, cache_dir, &loaded, &load_error);
-    impl_->machine->SetTickBudget(kUnlimitedTicks);
-
-    report += "mapped: " + std::to_string(loaded.size()) + " of " +
-              std::to_string(libraries.size()) + "\n";
-    impl_->on_load.clear();
-    for (const GuestApk::LoadedNative& item : loaded) {
-        const std::uint32_t on_load = impl_->dynamic->Symbol(item.base, "JNI_OnLoad");
-        // The platform runs JNI_OnLoad as part of System.loadLibrary, not at
-        // map time, and libraries use it to read the Java state their caller
-        // has set up by then. FindClass goes through the archive's class
-        // loader, which only exists once the Java side has handed it over, so
-        // the call waits for the guest to load the library (CallOnLoad).
-        if (on_load != 0) {
-            // No path: this loader takes no System.load (LoadGuestLibrary).
-            impl_->on_load.push_back(PendingOnLoad{{}, item.soname, item.soname, on_load});
-        }
-        char line[192];
-        std::snprintf(line, sizeof(line), "  %-28s 0x%08x  %s\n", item.soname.c_str(), item.base,
-                      on_load != 0 ? "JNI_OnLoad" : "-");
-        report += line;
-    }
-    if (!complete) {
-        report += "error: " + load_error + "\n";
-        char import_line[160];
-        const std::array<std::uint32_t, 4>& args = impl_->hle->LastFunctionArgs();
-        std::snprintf(import_line, sizeof(import_line),
-                      "import: %s(0x%08x, 0x%08x, 0x%08x, 0x%08x)\n",
-                      impl_->hle->LastFunctionName().c_str(), args[0], args[1], args[2], args[3]);
-        report += import_line;
-        char init_line[192];
-        std::snprintf(init_line, sizeof(init_line), "initializer: 0x%08x %s (%u of %u)\n",
-                      impl_->loader->LastInitializer(),
-                      DescribeAddress(impl_->loader->LastInitializer()).c_str(),
-                      impl_->loader->LastInitializerIndex(),
-                      impl_->loader->LastInitializerCount());
-        report += init_line;
-        std::string trail;
-        for (const std::string& name : impl_->hle->RecentFunctions()) {
-            trail += name;
-            trail += ' ';
-        }
-        report += "trail: " + trail + "\n";
-        if (const std::uint32_t abort_at = LastGuestAbort(); abort_at != 0) {
-            report += "abort: " + DescribeAddress(abort_at) + "\n";
-        }
-        report += "halt: " + impl_->machine->LastHaltReasonName() + "\n";
-        *error = load_error;
-    }
     return report;
 }
 

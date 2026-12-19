@@ -68,25 +68,6 @@ public:
     // The entry with this name, or nullptr.
     const Entry* Find(const std::string& name) const;
 
-    // Loads the application's own arm32 libraries the way Android would.
-    //
-    // Every library is extracted to `directory` first, then opened in dependency
-    // order: a library that names another library of the same application in
-    // DT_NEEDED must find it already loaded, because imports are resolved when
-    // the image is mapped, not lazily. Sonames of the whole set are declared
-    // virtual up front so the dependency check accepts them, and cycles still
-    // fail with the name of the library that could not be satisfied.
-    struct LoadedNative {
-        // The name of the extracted file, which is what the archive's Java side
-        // passes to System.loadLibrary, and the name the image calls itself.
-        std::string file;
-        std::string soname;
-        std::uint32_t base = 0;
-    };
-    bool LoadNativeLibraries(DynamicLoader& dynamic, Elf32Loader& loader,
-                             const std::string& directory, std::vector<LoadedNative>* loaded,
-                             std::string* error) const;
-
     // One extracted library. `file` is the name the archive stores it under and
     // the name it has on disk; `soname` is what the image calls itself in
     // DT_SONAME. The two are not the same field: Halfbrick's libmortargame.so

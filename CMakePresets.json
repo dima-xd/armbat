@@ -15,7 +15,6 @@
         "ANDROID_PLATFORM": "android-31",
         "ANDROID_STL": "c++_static",
         "ANDROID_ARM_NEON": "ON",
-        "ARMBAT_GUEST_RUNTIME_BIONIC": "ON",
         "ARMBAT_VERSION_NAME": "0.0.0-dev",
         "ARMBAT_VERSION_CODE": "0"
       }

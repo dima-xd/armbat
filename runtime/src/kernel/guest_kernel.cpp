@@ -507,11 +507,6 @@ std::uint64_t Split64(std::uint32_t low, std::uint32_t high) {
     return static_cast<std::uint64_t>(low) | (static_cast<std::uint64_t>(high) << 32);
 }
 
-bool IsRegularFile(int fd) {
-    struct stat host {};
-    return ::fstat(fd, &host) == 0 && S_ISREG(host.st_mode);
-}
-
 // signal(7): which signals end the process when nothing has been installed for
 // them. The ones left out stop it, continue it or are ignored, and a guest that
 // raises one of those is not asking for the process to go away -- libc and the

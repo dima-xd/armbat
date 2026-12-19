@@ -8,7 +8,6 @@
 namespace armbat {
 
 class GuestArena;
-class HleRegistry;
 
 // A 32-bit allocator living inside the guest arena.
 //
@@ -29,9 +28,6 @@ public:
     bool Release(std::uint32_t address);
     // Payload capacity of an allocation, or 0 when the address is not ours.
     std::uint32_t UsableSize(std::uint32_t address) const;
-
-    // malloc, free, calloc, realloc.
-    void RegisterFunctions(HleRegistry& registry);
 
     std::uint32_t Base() const { return base_; }
     std::uint32_t InUse() const {
