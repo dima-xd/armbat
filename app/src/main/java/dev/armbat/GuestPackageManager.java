@@ -384,12 +384,41 @@ final class GuestPackageManager extends PackageManager {
     private int[] grantedFlags(String[] permissions, String packageName) {
         int[] granted = new int[permissions.length];
         for (int index = 0; index < permissions.length; ++index) {
-            if (base.checkPermission(permissions[index], packageName)
-                    == PackageManager.PERMISSION_GRANTED) {
+            boolean held = archivedPermission(permissions[index])
+                    == PackageManager.PERMISSION_GRANTED;
+            if (held) {
                 granted[index] = PackageInfo.REQUESTED_PERMISSION_GRANTED;
             }
         }
         return granted;
+    }
+
+    /**
+     * Answers a permission query for the archive's own package.
+     *
+     * The archive is not installed, so the platform knows nothing about its
+     * manifest and would deny every query against its package name. On a real
+     * device the answer is the intersection of what the archive requested in
+     * its manifest and what the process actually holds. The container carries
+     * the archive's requested permissions in its own manifest and asks for the
+     * runtime ones before the guest starts, so the platform's answer for
+     * {@code hostPackage} is the held half.
+     */
+    private int archivedPermission(String permission) {
+        if (requestedPermissions == null) {
+            return base.checkPermission(permission, hostPackage);
+        }
+        boolean requested = false;
+        for (String candidate : requestedPermissions) {
+            if (permission.equals(candidate)) {
+                requested = true;
+                break;
+            }
+        }
+        if (!requested) {
+            return PackageManager.PERMISSION_DENIED;
+        }
+        return base.checkPermission(permission, hostPackage);
     }
 
     @Override
@@ -424,10 +453,12 @@ final class GuestPackageManager extends PackageManager {
 
     @Override
     public int checkPermission(java.lang.String arg0, java.lang.String arg1) {
-        if (holdsLegacyStorage(arg1)) {
+        if (holdsLegacyStorage(arg0, arg1)) {
             return PackageManager.PERMISSION_GRANTED;
         }
-        return base.checkPermission(arg0, arg1);
+        return isArchivePackage(arg1)
+                ? archivedPermission(arg0)
+                : base.checkPermission(arg0, arg1);
     }
 
     /**
@@ -443,7 +474,12 @@ final class GuestPackageManager extends PackageManager {
      * superset of what those permissions ever gave, so it is that grant the
      * guest is answered from.
      */
-    private boolean holdsLegacyStorage(String packageName) {
+    private boolean holdsLegacyStorage(String permission, String packageName) {
+        if (!"android.permission.READ_EXTERNAL_STORAGE".equals(permission)
+                && !"android.permission.WRITE_EXTERNAL_STORAGE".equals(permission)
+                && !"android.permission.ACCESS_MEDIA_LOCATION".equals(permission)) {
+            return false;
+        }
         // The guest asks for its own package, which is the archive's name; the
         // container's name is accepted as well because some libraries query the
         // process they run in.
