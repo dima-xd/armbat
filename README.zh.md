@@ -2,6 +2,7 @@
 
 [![最新版本](https://img.shields.io/github/v/release/dima-xd/armbat?sort=semver&label=release)](https://github.com/dima-xd/armbat/releases/latest)
 [![下载量](https://img.shields.io/github/downloads/dima-xd/armbat/total?label=downloads)](https://github.com/dima-xd/armbat/releases)
+[![F-Droid](https://img.shields.io/f-droid/v/dev.armbat?label=F-Droid)](https://f-droid.org/packages/dev.armbat/)
 [![许可证](https://img.shields.io/badge/license-GPL--3.0-blue)](LICENSE)
 [![Android](https://img.shields.io/badge/Android-12%2B%20%C2%B7%20arm64--v8a-3DDC84?logo=android&logoColor=white)](#设备要求)
 [![Stars](https://img.shields.io/github/stars/dima-xd/armbat?label=stars)](https://github.com/dima-xd/armbat/stargazers)
@@ -19,6 +20,7 @@ Armbat 让 32 位 ARM 的 Android 游戏运行在已经不支持它们的手机�
 
 | 构建 | 位置 |
 |---|---|
+| F-Droid | [f-droid.org/packages/dev.armbat](https://f-droid.org/packages/dev.armbat/) |
 | 稳定版 | [releases/latest](https://github.com/dima-xd/armbat/releases/latest) |
 | 每日构建 | [releases/tag/nightly](https://github.com/dima-xd/armbat/releases/tag/nightly) |
 | 所有构建与更新日志 | [armbat.arcueid.space](https://armbat.arcueid.space/zh) |
@@ -64,7 +66,8 @@ Armbat 让 32 位 ARM 的 Android 游戏运行在已经不支持它们的手机�
 
 ## 安装
 
-1. 从 [releases](https://github.com/dima-xd/armbat/releases/latest) 下载 APK 并安装，
+1. 从 [F-Droid](https://f-droid.org/packages/dev.armbat/) 安装，或者从
+   [releases](https://github.com/dima-xd/armbat/releases/latest) 下载 APK 并安装，
    允许来自该来源的安装。
 2. 应用请求时授予“所有文件访问权限”。没有这个授权，应用库会一直是空的。
 3. 把游戏 APK 放进 `/sdcard/armbat/`，或者在应用里用导入功能。
