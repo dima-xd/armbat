@@ -35,8 +35,9 @@ internal object GuestNatives {
      * (text relocations, DT_NEEDED repair) for applications targeting API 22 or
      * older, and nothing else tells it which application it is loading for.
      *
-     * dataRoot and obbRoot are the guest's folders on the shared storage, the
-     * stand-ins for /data/data/<package> and /sdcard/Android/obb/<package>;
+     * dataRoot, externalRoot and obbRoot are the guest's folders on the shared
+     * storage, the stand-ins for /data/data/<package>,
+     * /sdcard/Android/data/<package> and /sdcard/Android/obb/<package>;
      * packageName is the name the archive was built with, and sharedRoot is the
      * folder the guest's own /sdcard names.
      */
@@ -45,6 +46,7 @@ internal object GuestNatives {
         cacheDir: String,
         targetSdk: Int,
         dataRoot: String,
+        externalRoot: String,
         obbRoot: String,
         packageName: String,
         sharedRoot: String,

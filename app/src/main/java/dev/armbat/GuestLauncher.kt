@@ -691,12 +691,12 @@ class GuestLauncher(private val host: Activity) {
 
         /**
          * The external files directory is the `files` folder of the guest's own
-         * tree, the same one its /sdcard/Android/data/<package> resolves to: the
-         * container keeps one tree for a package, so a resource pack dropped
-         * into the mirrored folder is visible here. A separate external tree hid
-         * exactly that (Monster Hunter reported a failed download with 258 MiB
-         * sitting one folder off). A guest that wipes this directory wipes its
-         * private files with it, which is the price of one tree.
+         * tree, the same one its /sdcard/Android/data/<package> resolves to.
+         *
+         * It is kept apart from [getFilesDir]: the platform has both named
+         * `files`, and applications rely on that difference. Asphalt 8 stores
+         * its settings in the internal one and looks through this one for the
+         * folder holding its expansion file.
          */
         override fun getExternalFilesDir(type: String?): File {
             val root = guestDirectory(
@@ -2059,7 +2059,7 @@ class GuestLauncher(private val host: Activity) {
         // is gone by the time the guest asks about "its" thread, and the guest
         // sees a stale id where a device would answer.
         //
-        // The two data roots are the guest's folders on the shared storage; the
+        // The data roots are the guest's folders on the shared storage; the
         // runtime answers /data/data/<package> and /sdcard/Android/{data,obb}/
         // <package> from them, and /sdcard in general from the container's own
         // folder, which is the root its Java half sees.
@@ -2068,6 +2068,7 @@ class GuestLauncher(private val host: Activity) {
             host.codeCacheDir.absolutePath,
             targetSdk,
             GuestStorage.dataDir(prepared.packageName).absolutePath,
+            GuestStorage.externalDir(prepared.packageName).absolutePath,
             GuestStorage.obbDir(prepared.packageName).absolutePath,
             prepared.packageName,
             GuestStorage.root().absolutePath,

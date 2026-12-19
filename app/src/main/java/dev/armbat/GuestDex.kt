@@ -89,7 +89,7 @@ import java.util.zip.ZipFile
 object GuestDex {
 
     /** Bump when the rewrite rules or the cache layout change. */
-    private const val CACHE_VERSION = 34
+    private const val CACHE_VERSION = 37
 
     private const val CACHE_MARKER = ".ok"
     private const val DEX_CLASS_LOADER_CLASS = "Ldalvik/system/DexClassLoader;"
@@ -1601,6 +1601,7 @@ object GuestDex {
         // inside the folder is matched first and left alone, or it would end up
         // nested inside itself.
         val external = GuestStorage.root().absolutePath
+        val externalData = GuestStorage.externalDir(packageName).absolutePath
         return listOf(
             // A guest that asks the kernel what its CPU can do from Java reads
             // this process's /proc/cpuinfo, which describes the phone's AArch64
@@ -1611,9 +1612,9 @@ object GuestDex {
             // both halves of a guest describe one CPU.
             "/proc/cpuinfo" to cpuInfo,
             external to external,
-            "/storage/emulated/0/Android/data/$packageName" to data,
-            "/mnt/sdcard/Android/data/$packageName" to data,
-            "/sdcard/Android/data/$packageName" to data,
+            "/storage/emulated/0/Android/data/$packageName" to externalData,
+            "/mnt/sdcard/Android/data/$packageName" to externalData,
+            "/sdcard/Android/data/$packageName" to externalData,
             "/data/user/0/$packageName" to data,
             "/data/data/$packageName" to data,
             "/storage/emulated/0/Android/obb/$packageName" to obb,
