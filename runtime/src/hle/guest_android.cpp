@@ -2301,6 +2301,13 @@ void RegisterAndroidFunctions(HleRegistry& registry) {
                                           LookupHostHandle(call.Arg(1)),
                                           static_cast<int>(call.Arg(2)), &value)
                                : 0;
+        // Agree with GL_VERSION and GL_MAJOR_VERSION, which report ES 3.0 for
+        // every context the driver did not make a GLES 1.x one (guest_gles.cpp).
+        // Skylanders Trap Team only activates its renderer when this answers 3.
+        constexpr int kEglContextClientVersion = 0x3098;
+        if (result != 0 && static_cast<int>(call.Arg(2)) == kEglContextClientVersion) {
+            value = value == 1 ? 1 : 3;
+        }
         if (call.Arg(3) != 0) {
             call.CopyOut(call.Arg(3), &value, sizeof(value));
         }
