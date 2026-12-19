@@ -2,6 +2,7 @@ English · [中文](README.zh.md) · [Website](https://armbat.arcueid.space) · 
 
 [![Latest release](https://img.shields.io/github/v/release/dima-xd/armbat?sort=semver&label=release)](https://github.com/dima-xd/armbat/releases/latest)
 [![Downloads](https://img.shields.io/github/downloads/dima-xd/armbat/total?label=downloads)](https://github.com/dima-xd/armbat/releases)
+[![F-Droid](https://img.shields.io/f-droid/v/dev.armbat?label=F-Droid)](https://f-droid.org/packages/dev.armbat/)
 [![License](https://img.shields.io/badge/license-GPL--3.0-blue)](LICENSE)
 [![Android](https://img.shields.io/badge/Android-12%2B%20%C2%B7%20arm64--v8a-3DDC84?logo=android&logoColor=white)](#requirements)
 [![Stars](https://img.shields.io/github/stars/dima-xd/armbat?label=stars)](https://github.com/dima-xd/armbat/stargazers)
@@ -21,6 +22,7 @@ nothing is patched and nothing is installed.
 
 | Build | Where |
 |---|---|
+| F-Droid | [f-droid.org/packages/dev.armbat](https://f-droid.org/packages/dev.armbat/) |
 | Stable | [releases/latest](https://github.com/dima-xd/armbat/releases/latest) |
 | Nightly | [releases/tag/nightly](https://github.com/dima-xd/armbat/releases/tag/nightly) |
 | Every build and changelog | [armbat.arcueid.space/builds](https://armbat.arcueid.space/builds) |
@@ -74,8 +76,9 @@ A log from a game that fails is just as useful as one from a game that works.
 
 ## Install
 
-1. Download the APK from [releases](https://github.com/dima-xd/armbat/releases/latest)
-   and install it, allowing installs from this source.
+1. Install from [F-Droid](https://f-droid.org/packages/dev.armbat/), or download
+   the APK from [releases](https://github.com/dima-xd/armbat/releases/latest) and
+   install it, allowing installs from this source.
 2. Grant "All files access" when the app asks. Without the grant the library stays
    empty.
 3. Put a game APK into `/sdcard/armbat/`, or use Import in the app.
