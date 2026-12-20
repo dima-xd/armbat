@@ -296,8 +296,14 @@ void RegisterOpenslesFunctions(HleRegistry& registry);
 // the only place that can hand a host thread a guest context, so it injects the
 // runner.
 using GuestCallRunner =
-    std::function<bool(std::uint32_t entry, const std::vector<std::uint32_t>& args)>;
+    std::function<bool(std::uint32_t entry, const std::vector<std::uint32_t>& args,
+                       std::uint32_t* result)>;
 void SetGuestCallRunner(GuestCallRunner runner);
+
+// Drives a guest callback from a host thread that may already be inside a
+// platform callback (an adopted Android looper) rather than the audio queue.
+bool CallGuestFunction(std::uint32_t entry, const std::vector<std::uint32_t>& args,
+                       std::uint32_t* result);
 
 // Stops the thread that delivers those callbacks. Called before the container
 // tears down the arena that thread runs on.

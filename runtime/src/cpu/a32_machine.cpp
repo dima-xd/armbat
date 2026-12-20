@@ -397,6 +397,23 @@ public:
             break;
         }
         if (signal != 0 && machine != nullptr && HasGuestSignalHandler(signal)) {
+            if (jit_ != nullptr) {
+                const auto& regs = jit_->Regs();
+                const std::uint32_t cpsr = jit_->Cpsr();
+                std::uint32_t word = 0;
+                (void)machine->ReadGuestWord(pc, &word);
+                const std::string where = armbat::DescribeGuestAddress(pc);
+                ARMBAT_LOG_ERROR(
+                    "Armbat",
+                    "guest exception %d: pc=%s (0x%08x) word=%08x cpsr=%08x thumb=%d "
+                    "r12=%08x lr=%08x sp=%08x",
+                    static_cast<int>(exception), where.c_str(),
+                    static_cast<unsigned>(pc), word, static_cast<unsigned>(cpsr),
+                    (cpsr & 0x20) != 0, static_cast<unsigned>(regs[12]),
+                    static_cast<unsigned>(regs[14]), static_cast<unsigned>(regs[13]));
+                DumpImportCell(regs[12]);
+                DumpGuestTrace(pc, regs[14], regs[13], regs[11]);
+            }
             pending_sync = true;
             pending_signal = signal;
             pending_code = code;
@@ -418,8 +435,9 @@ public:
                 around += " " + Hex(previous);
             }
         }
-        Fail("guest exception " + std::to_string(static_cast<int>(exception)) + " at " + Hex(pc) +
-             " word=" + Hex(word) + " before:" + around +
+        const std::string where = armbat::DescribeGuestAddress(pc);
+        Fail("guest exception " + std::to_string(static_cast<int>(exception)) + " at " + where +
+             " (" + Hex(pc) + ") word=" + Hex(word) + " before:" + around +
              " cpsr=" + Hex(jit_ != nullptr ? jit_->Cpsr() : 0));
         if (jit_ != nullptr) {
             jit_->HaltExecution(Dynarmic::HaltReason::UserDefined1);

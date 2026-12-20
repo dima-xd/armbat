@@ -186,7 +186,8 @@ private:
     // text to the runtime log instead of the guest's silence.
     bool IsLogSocket(int fd) const { return log_sockets_.count(fd) != 0; }
     void ForwardLogRecord(const void* data, std::size_t size);
-    void TracePath(const std::string& guest_path, const std::string& host_path, int result);
+    void TracePath(const std::string& guest_path, const std::string& host_path, int result,
+                   const char* operation = nullptr);
 
     // Module naming for the fault report. A file the guest maps is only a
     // candidate: it becomes a module when the guest is allowed to execute out of
@@ -359,6 +360,9 @@ private:
     // that cannot be trusted.
     mutable std::mutex paths_mutex_;
     std::vector<std::string> path_traces_;
+    // Failed lookups are logged once per operation/path/error so a startup stuck
+    // in a retry loop cannot flood the log.
+    std::unordered_set<std::string> logged_path_failures_;
     // The guest's working directory, in guest paths. A real kernel keeps one per
     // process, and a guest that chdir()s into its own data folder then reads
     // names relative to it expects the same. The host's own working directory is

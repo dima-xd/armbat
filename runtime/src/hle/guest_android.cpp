@@ -2,6 +2,7 @@
 #include <android/asset_manager_jni.h>
 #include <android/configuration.h>
 #include <android/log.h>
+#include <android/looper.h>
 
 #include "armbat/log.h"
 #include <dlfcn.h>
@@ -16,6 +17,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
+#include <deque>
 #include <memory>
 #include <mutex>
 #include <set>
@@ -295,13 +297,11 @@ std::vector<AssetDir> g_asset_dirs;
 // ---- looper ---------------------------------------------------------------
 //
 // A looper belongs to the thread that prepared it, and only that thread polls
-// the sources registered on it. The single global list this replaces let every
-// thread see every source: with the input queue among them, several threads
-// woke on one touch and raced for the event, so the engine's input thread lost
-// touches to whichever thread reached AInputQueue_getEvent first. A wake was
-// worse still -- it answered the caller's own ident (1, which is Unity's
-// LOOPER_ID_INPUT) instead of ALOOPER_POLL_WAKE (-1), so every wait another
-// thread cut short looked like a touch that had already been consumed.
+// the sources registered on it. Every guest looper is the real Android looper
+// of its host thread: ALooper_prepare/forThread wrap the platform object in a
+// 32-bit guest handle, and addFd/removeFd/wake/pollOnce go straight to the
+// platform. The platform also owns callback dispatch; the only adaptation is
+// the 64-bit ALooper pointer and the ARM64-to-ARM32 callback bridge.
 
 struct LooperSource {
     std::uint32_t fd = 0;
@@ -311,14 +311,31 @@ struct LooperSource {
     std::uint32_t data = 0;
 };
 
+struct Looper;
+
+// A source the guest registered on a platform looper. The platform calls
+// HostLooperCallback with the key we hand it; the record stays alive until
+// the source is removed or the guest callback asks to drop it.
+struct HostLooperSource {
+    Looper* looper = nullptr;
+    LooperSource source;
+    std::uintptr_t key = 0;
+    std::uint32_t pending_events = 0;
+    bool queued = false;
+    bool active = true;
+};
+
 struct Looper {
     std::uint32_t handle = 0;
-    int wake_read = -1;
-    int wake_write = -1;
-    // One thread waits on the sources and another may attach or detach while it
-    // does, so the list is guarded; the wait itself copies it and unlocks.
-    std::mutex mutex;
-    std::vector<LooperSource> sources;
+    // Every guest looper wraps the real platform looper the calling thread
+    // owns. The guest sees a 32-bit handle because a host pointer is 64-bit;
+    // registration and polling go straight to the platform.
+    ALooper* host_looper = nullptr;
+    // Attached and ready sources; g_host_looper_mutex guards both along with
+    // the global callback table.
+    std::unordered_map<std::uint32_t, std::shared_ptr<HostLooperSource>> host_sources;
+    std::deque<std::shared_ptr<HostLooperSource>> pending_sources;
+    std::uint32_t guest_refs = 0;
 };
 
 struct LooperTable {
@@ -337,12 +354,18 @@ LooperTable& Loopers() {
 // The looper of the calling thread, or null before ALooper_prepare.
 thread_local Looper* g_thread_looper = nullptr;
 
+// Callback data the platform hands back is an opaque pointer; guest pointers
+// are 32-bit, so a source's key and its data both fit. The mutex guards the
+// global lookup and every looper's host_sources map.
+std::mutex g_host_looper_mutex;
+std::unordered_map<std::uintptr_t, std::shared_ptr<HostLooperSource>> g_host_looper_sources;
+std::uintptr_t g_next_host_looper_source = 1;
+
 // android/looper.h: the answers ALooper_pollOnce and ALooper_pollAll return.
 // A loop that switches on these must not mistake a wake for an event: Unity
 // reads 1 as LOOPER_ID_INPUT.
 constexpr std::int32_t kLooperWake = -1;
 constexpr std::int32_t kLooperCallback = -2;
-constexpr std::int32_t kLooperTimeout = -3;
 constexpr std::int32_t kLooperError = -4;
 
 Looper* LooperForHandle(std::uint32_t handle) {
@@ -355,58 +378,176 @@ Looper* LooperForHandle(std::uint32_t handle) {
     return it == table.by_handle.end() ? nullptr : it->second.get();
 }
 
-Looper* CreateThreadLooper() {
+Looper* WrapHostLooper(ALooper* host) {
+    if (host == nullptr) {
+        return nullptr;
+    }
     LooperTable& table = Loopers();
-    std::uint32_t handle = 0;
+    Looper* raw = nullptr;
     {
         const std::lock_guard lock(table.mutex);
-        handle = table.next_handle++;
+        const std::uint32_t handle = table.next_handle++;
         auto looper = std::make_unique<Looper>();
         looper->handle = handle;
-        // The wake pipe is a source of the looper the way it is on a device: a
-        // thread asleep in poll() has to leave the wait the moment another
-        // thread wakes it, not when its timeout runs out.
-        int fds[2] = {-1, -1};
-        if (::pipe(fds) == 0) {
-            looper->wake_read = fds[0];
-            looper->wake_write = fds[1];
-            for (const int fd : fds) {
-                const int flags = ::fcntl(fd, F_GETFL, 0);
-                if (flags >= 0) {
-                    ::fcntl(fd, F_SETFL, flags | O_NONBLOCK);
-                }
-            }
-        }
+        looper->host_looper = host;
+        // Hold a platform reference for the lifetime of the wrapper.
+        ::ALooper_acquire(host);
+        raw = looper.get();
         table.by_handle.emplace(handle, std::move(looper));
     }
-    g_thread_looper = LooperForHandle(handle);
-    return g_thread_looper;
+    g_thread_looper = raw;
+    return raw;
+}
+
+// Wraps the platform looper the calling thread already has, without creating
+// one. The Java main thread owns one from process start, so native code there
+// must see the same loop the framework dispatches on.
+Looper* AdoptHostLooper() {
+    if (g_thread_looper != nullptr) {
+        return g_thread_looper;
+    }
+    return WrapHostLooper(::ALooper_forThread());
+}
+
+Looper* PrepareThreadLooper(std::int32_t flags) {
+    if (g_thread_looper != nullptr) {
+        return g_thread_looper;
+    }
+    return WrapHostLooper(::ALooper_prepare(static_cast<int>(flags)));
+}
+
+// A zero handle names the calling thread's looper, as on the platform. The
+// fallback adopts an already prepared platform looper; it never creates one,
+// so a thread with no looper still fails the call like it does on a device.
+Looper* ResolveThreadLooper(std::uint32_t handle) {
+    Looper* looper = LooperForHandle(handle);
+    if (looper != nullptr) {
+        return looper;
+    }
+    return handle == 0 ? AdoptHostLooper() : nullptr;
+}
+
+// Runs on the owning thread: queue non-callback sources for the next guest
+// poll, or invoke the guest callback and drop the source when it returns zero.
+int HostLooperCallback(int, int events, void* data) {
+    const std::uintptr_t key = reinterpret_cast<std::uintptr_t>(data);
+    std::shared_ptr<HostLooperSource> source;
+    {
+        const std::lock_guard lock(g_host_looper_mutex);
+        const auto it = g_host_looper_sources.find(key);
+        if (it == g_host_looper_sources.end() || !it->second->active) {
+            return 0;
+        }
+        source = it->second;
+        if (source->source.callback == 0) {
+            source->pending_events |= static_cast<std::uint32_t>(events);
+            if (!source->queued && source->looper != nullptr) {
+                source->queued = true;
+                source->looper->pending_sources.push_back(source);
+            }
+            return 1;
+        }
+    }
+    std::uint32_t keep = 0;
+    const bool ran =
+        CallGuestFunction(source->source.callback,
+                          {source->source.fd, static_cast<std::uint32_t>(events), source->source.data},
+                          &keep);
+    if (ran && keep != 0) {
+        return 1;
+    }
+    {
+        const std::lock_guard lock(g_host_looper_mutex);
+        source->active = false;
+        const auto it = g_host_looper_sources.find(key);
+        if (it != g_host_looper_sources.end() && it->second == source) {
+            g_host_looper_sources.erase(it);
+        }
+        if (source->looper != nullptr) {
+            const auto entry = source->looper->host_sources.find(source->source.fd);
+            if (entry != source->looper->host_sources.end() && entry->second == source) {
+                source->looper->host_sources.erase(entry);
+            }
+        }
+    }
+    return 0;
 }
 
 // One descriptor is one source: re-attaching the same queue replaces the entry
 // instead of handing one descriptor to two wakes.
-void LooperAddSource(Looper& looper, const LooperSource& source) {
-    const std::lock_guard lock(looper.mutex);
-    for (LooperSource& existing : looper.sources) {
-        if (existing.fd == source.fd) {
-            existing = source;
-            return;
-        }
+bool LooperAddSource(Looper& looper, const LooperSource& source) {
+    if (looper.host_looper == nullptr ||
+        (source.callback == 0 && static_cast<std::int32_t>(source.ident) < 0)) {
+        return false;
     }
-    looper.sources.push_back(source);
+    const std::lock_guard lock(g_host_looper_mutex);
+    const auto existing = looper.host_sources.find(source.fd);
+    if (existing != looper.host_sources.end()) {
+        existing->second->active = false;
+        g_host_looper_sources.erase(existing->second->key);
+        looper.host_sources.erase(existing);
+    }
+    auto record = std::make_shared<HostLooperSource>();
+    record->looper = &looper;
+    record->source = source;
+    record->key = g_next_host_looper_source++;
+    g_host_looper_sources.emplace(record->key, record);
+    looper.host_sources.emplace(source.fd, record);
+    const int added = ::ALooper_addFd(
+        looper.host_looper, static_cast<int>(source.fd), static_cast<int>(source.ident),
+        static_cast<int>(source.events), HostLooperCallback,
+        reinterpret_cast<void*>(record->key));
+    if (added != 1) {
+        record->active = false;
+        g_host_looper_sources.erase(record->key);
+        const auto it = looper.host_sources.find(source.fd);
+        if (it != looper.host_sources.end() && it->second == record) {
+            looper.host_sources.erase(it);
+        }
+        return false;
+    }
+    return true;
 }
 
 bool LooperRemoveSource(Looper& looper, std::uint32_t fd) {
-    const std::lock_guard lock(looper.mutex);
-    const auto end = std::remove_if(looper.sources.begin(), looper.sources.end(),
-                                    [fd](const LooperSource& source) {
-                                        return source.fd == fd;
-                                    });
-    if (end == looper.sources.end()) {
+    if (looper.host_looper == nullptr) {
         return false;
     }
-    looper.sources.erase(end, looper.sources.end());
-    return true;
+    const std::lock_guard lock(g_host_looper_mutex);
+    const auto it = looper.host_sources.find(fd);
+    if (it == looper.host_sources.end()) {
+        return false;
+    }
+    const std::shared_ptr<HostLooperSource> record = it->second;
+    record->active = false;
+    g_host_looper_sources.erase(record->key);
+    looper.host_sources.erase(it);
+    std::erase_if(looper.pending_sources,
+                  [&record](const std::shared_ptr<HostLooperSource>& item) {
+                      return item == record;
+                  });
+    return ::ALooper_removeFd(looper.host_looper, static_cast<int>(fd)) == 1;
+}
+
+std::shared_ptr<HostLooperSource> TakePendingSource(Looper& looper,
+                                                    std::uint32_t* events) {
+    const std::lock_guard lock(g_host_looper_mutex);
+    while (!looper.pending_sources.empty()) {
+        std::shared_ptr<HostLooperSource> source = looper.pending_sources.front();
+        looper.pending_sources.pop_front();
+        if (!source->queued) {
+            continue;
+        }
+        source->queued = false;
+        const auto it = g_host_looper_sources.find(source->key);
+        if (!source->active || it == g_host_looper_sources.end() || it->second != source) {
+            continue;
+        }
+        *events = source->pending_events;
+        source->pending_events = 0;
+        return source;
+    }
+    return nullptr;
 }
 
 // The three out parameters a wait fills in. They describe the source that
@@ -484,87 +625,40 @@ ARMBAT_LOCKABLE(std::mutex, g_input_mutex);
 // One wait on this thread's looper. ALOOPER_POLL_CALLBACK means "a source ran,
 // the wait is not over": ALooper_pollAll drains those and only then answers.
 std::int32_t PollLooperOnce(HleCall& call, std::int32_t timeout) {
-    Looper* looper = g_thread_looper;
-    if (looper == nullptr) {
-        looper = CreateThreadLooper();
-    }
+    Looper* looper = ResolveThreadLooper(0);
     if (looper == nullptr) {
         call.Return(static_cast<std::uint32_t>(kLooperError));
         return kLooperError;
     }
-    // The wait and the dispatch read one copy of the source list, so a source
-    // attached or detached while this thread is asleep cannot shift the index
-    // that names the descriptor which fired.
-    std::vector<LooperSource> sources;
-    {
-        const std::lock_guard lock(looper->mutex);
-        sources = looper->sources;
+    std::uint32_t pending_events = 0;
+    if (std::shared_ptr<HostLooperSource> source = TakePendingSource(*looper, &pending_events)) {
+        WritePollResult(call, static_cast<std::int32_t>(source->source.fd),
+                        static_cast<std::int32_t>(pending_events), source->source.data);
+        call.Return(source->source.ident);
+        return static_cast<std::int32_t>(source->source.ident);
     }
-    std::vector<struct pollfd> fds;
-    fds.reserve(sources.size() + 1);
-    fds.push_back(pollfd{looper->wake_read, POLLIN, 0});
-    for (const LooperSource& source : sources) {
-        fds.push_back(pollfd{static_cast<int>(source.fd), static_cast<short>(source.events), 0});
-    }
-    const int ready = ::poll(fds.data(), fds.size(), timeout);
-    if (ready < 0) {
-        if (errno == EINTR) {
-            // The container's wakeup signal interrupted the wait because a
-            // guest signal is queued on this thread; the handler runs at the
-            // next safe point. That is how a parked thread is reached at all,
-            // so it cannot be reported as a looper failure: the platform
-            // answers ALOOPER_POLL_WAKE for an interrupted wait, and a loop
-            // that treats an error as fatal would stop reading the queue for
-            // the rest of the session.
-            WritePollResult(call, -1, 0, 0);
-            call.Return(static_cast<std::uint32_t>(kLooperWake));
-            return kLooperWake;
-        }
-        call.Return(static_cast<std::uint32_t>(kLooperError));
-        return kLooperError;
-    }
-    if (ready == 0) {
-        call.Return(static_cast<std::uint32_t>(kLooperTimeout));
-        return kLooperTimeout;
-    }
-    if (fds[0].revents != 0) {
-        char buffer[64];
-        while (::read(looper->wake_read, buffer, sizeof(buffer)) > 0) {
-        }
+    // The platform owns the wait and callback dispatch; the bridge maps its
+    // proxied non-callback sources back to identifiers for the guest.
+    int fd = -1;
+    int events = 0;
+    void* data = nullptr;
+    const int result = ::ALooper_pollOnce(timeout, &fd, &events, &data);
+    if (result >= 0) {
+        WritePollResult(call, static_cast<std::int32_t>(fd),
+                        static_cast<std::int32_t>(events),
+                        static_cast<std::uint32_t>(
+                            reinterpret_cast<std::uintptr_t>(data)));
+    } else if (std::shared_ptr<HostLooperSource> source =
+                   TakePendingSource(*looper, &pending_events)) {
+        WritePollResult(call, static_cast<std::int32_t>(source->source.fd),
+                        static_cast<std::int32_t>(pending_events), source->source.data);
+        call.Return(source->source.ident);
+        return static_cast<std::int32_t>(source->source.ident);
+    } else if (result == kLooperWake) {
         WritePollResult(call, -1, 0, 0);
-        call.Return(static_cast<std::uint32_t>(kLooperWake));
-        return kLooperWake;
     }
-    for (std::size_t i = 1; i < fds.size(); ++i) {
-        if (fds[i].revents == 0) {
-            continue;
-        }
-        // The callback may add or remove sources, so the entry comes from the
-        // copy this wait polled and the set is rebuilt by the next wait.
-        const LooperSource source = sources[i - 1];
-        if (source.callback != 0) {
-            const std::uint32_t fd = source.fd;
-            const std::uint32_t revents = static_cast<std::uint32_t>(fds[i].revents);
-            const std::uint32_t data = source.data;
-            const std::uint32_t keep =
-                call.Machine().CallNested(source.callback, {fd, revents, data});
-            // android/looper.h: a callback that answers 0 asks for its source to
-            // leave the looper, and the platform removes it. Ignoring that answer
-            // leaves a descriptor the archive already gave up being dispatched
-            // forever, which turns its own unsubscribe into a spin.
-            if (keep == 0) {
-                LooperRemoveSource(*looper, source.fd);
-            }
-            call.Return(static_cast<std::uint32_t>(kLooperCallback));
-            return kLooperCallback;
-        }
-        WritePollResult(call, static_cast<std::int32_t>(source.fd),
-                        static_cast<std::int32_t>(fds[i].revents), source.data);
-        call.Return(source.ident);
-        return static_cast<std::int32_t>(source.ident);
-    }
-    call.Return(static_cast<std::uint32_t>(kLooperTimeout));
-    return kLooperTimeout;
+    call.Return(static_cast<std::uint32_t>(result));
+    return result;
 }
 
 std::uint32_t StoreInputEvent(HleRegistry& registry, const InputEvent& event) {
@@ -929,15 +1023,11 @@ void SetGuestKernel(GuestKernel* kernel) { g_kernel = kernel; }
 
 bool AttachGuestLooperSource(std::uint32_t looper_handle, std::uint32_t fd, std::uint32_t ident,
                              std::uint32_t events, std::uint32_t callback, std::uint32_t data) {
-    Looper* looper = LooperForHandle(looper_handle);
-    if (looper == nullptr) {
-        looper = g_thread_looper != nullptr ? g_thread_looper : CreateThreadLooper();
-    }
+    Looper* looper = ResolveThreadLooper(looper_handle);
     if (looper == nullptr) {
         return false;
     }
-    LooperAddSource(*looper, LooperSource{fd, ident, events, callback, data});
-    return true;
+    return LooperAddSource(*looper, LooperSource{fd, ident, events, callback, data});
 }
 
 void DetachGuestLooperSource(std::uint32_t fd) {
@@ -1600,29 +1690,44 @@ void RegisterAndroidFunctions(HleRegistry& registry) {
 
     // ---- looper -----------------------------------------------------------
     registry.Add("ALooper_prepare", [](HleCall& call) {
-        if (g_thread_looper == nullptr) {
-            CreateThreadLooper();
-        }
-        call.Return(g_thread_looper != nullptr ? g_thread_looper->handle : 0u);
+        Looper* looper = PrepareThreadLooper(static_cast<std::int32_t>(call.Arg(0)));
+        call.Return(looper != nullptr ? looper->handle : 0u);
     });
     registry.Add("ALooper_forThread", [](HleCall& call) {
-        call.Return(g_thread_looper != nullptr ? g_thread_looper->handle : 0u);
+        Looper* looper = AdoptHostLooper();
+        call.Return(looper != nullptr ? looper->handle : 0u);
     });
-    registry.Add("ALooper_acquire", [](HleCall&) {});
-    registry.Add("ALooper_release", [](HleCall&) {});
-    // A wake belongs to one looper: the byte goes into that looper's pipe and
-    // its own poll answers ALOOPER_POLL_WAKE, which is what the platform
-    // promises. Answering an ident instead turns every cut-short wait into a
-    // phantom event that drains somebody else's queue.
-    registry.Add("ALooper_wake", [](HleCall& call) {
+    registry.Add("ALooper_acquire", [](HleCall& call) {
         Looper* looper = LooperForHandle(call.Arg(0));
-        if (looper == nullptr || looper->wake_write < 0) {
+        if (looper == nullptr || looper->host_looper == nullptr) {
             return;
         }
-        const char byte = 1;
-        // A full pipe already carries a wake the reader has not taken yet.
-        const ssize_t written = ::write(looper->wake_write, &byte, 1);
-        (void)written;
+        {
+            const std::lock_guard lock(g_host_looper_mutex);
+            ++looper->guest_refs;
+        }
+        ::ALooper_acquire(looper->host_looper);
+    });
+    registry.Add("ALooper_release", [](HleCall& call) {
+        Looper* looper = LooperForHandle(call.Arg(0));
+        if (looper == nullptr || looper->host_looper == nullptr) {
+            return;
+        }
+        {
+            const std::lock_guard lock(g_host_looper_mutex);
+            if (looper->guest_refs == 0) {
+                return;
+            }
+            --looper->guest_refs;
+        }
+        ::ALooper_release(looper->host_looper);
+    });
+    registry.Add("ALooper_wake", [](HleCall& call) {
+        Looper* looper = LooperForHandle(call.Arg(0));
+        if (looper == nullptr || looper->host_looper == nullptr) {
+            return;
+        }
+        ::ALooper_wake(looper->host_looper);
     });
     registry.Add("ALooper_addFd", [](HleCall& call) {
         Looper* looper = LooperForHandle(call.Arg(0));
@@ -1632,7 +1737,10 @@ void RegisterAndroidFunctions(HleRegistry& registry) {
         }
         const LooperSource source{call.Arg(1), call.Arg(2), call.Arg(3), call.Arg(4),
                                   call.Arg(5)};
-        LooperAddSource(*looper, source);
+        if (!LooperAddSource(*looper, source)) {
+            call.Return(static_cast<std::uint32_t>(-1));
+            return;
+        }
         ARMBAT_LOG_INFO("Armbat",
                             "looper: addFd fd=%d ident=%d events=0x%x callback=0x%08x data=0x%08x",
                             static_cast<int>(source.fd), static_cast<int>(source.ident),
@@ -1668,10 +1776,7 @@ void RegisterAndroidFunctions(HleRegistry& registry) {
             return;
         }
         // The queue goes on the looper the caller names, exactly as on a device.
-        Looper* looper = LooperForHandle(call.Arg(1));
-        if (looper == nullptr) {
-            looper = g_thread_looper != nullptr ? g_thread_looper : CreateThreadLooper();
-        }
+        Looper* looper = ResolveThreadLooper(call.Arg(1));
         if (looper == nullptr) {
             return;
         }

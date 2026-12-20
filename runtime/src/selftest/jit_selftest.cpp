@@ -597,6 +597,111 @@ SuiteReport RunJitSelftest() {
         }
     }
 
+    // Interworking paths used by real code: BX PC enters ARM, ARM veneers
+    // add PC-relative offsets, and indirect LDR PC uses the Thumb target bit.
+    {
+        const std::uint32_t base = kBufferC + 0x70000;
+        auto put16 = [](std::uint8_t* code, std::size_t offset, std::uint16_t value) {
+            code[offset] = static_cast<std::uint8_t>(value & 0xffu);
+            code[offset + 1] = static_cast<std::uint8_t>(value >> 8);
+        };
+        auto put32 = [](std::uint8_t* code, std::size_t offset, std::uint32_t value) {
+            for (std::size_t i = 0; i < 4; ++i) {
+                code[offset + i] = static_cast<std::uint8_t>(value >> (8 * i));
+            }
+        };
+        auto run_interwork = [&](const char* name, const std::uint8_t* code,
+                                  std::size_t size, std::uint32_t entry,
+                                  std::uint32_t expected, bool block_linking) {
+            A32Machine::Config config;
+            config.block_linking = block_linking;
+            A32Machine test(arena, config);
+            test.SetSp(sp);
+            test.LoadCode(base, code, size);
+            const std::uint32_t result = test.Call(entry, {});
+            const std::string label = std::string("interworking.") + name +
+                                      (block_linking ? ".link" : ".nolink");
+            report.Check(label.c_str(),
+                         result == expected && test.LastError().empty(),
+                         Format("r0=%u expected=%u error=%s", result, expected,
+                                test.LastError().c_str()));
+        };
+
+        std::uint8_t bx_pc_arm[12] = {};
+        put16(bx_pc_arm, 0, 0x4778);  // bx pc
+        put16(bx_pc_arm, 2, 0x46C0);  // nop
+        put32(bx_pc_arm, 4, 0xE3A00007);  // mov r0,#7
+        put32(bx_pc_arm, 8, 0xE12FFF1E);  // bx lr
+
+        std::uint8_t veneer_add_pc[32] = {};
+        put16(veneer_add_pc, 0, 0x4778);  // bx pc
+        put16(veneer_add_pc, 2, 0x46C0);  // nop
+        put32(veneer_add_pc, 4, 0xE59FC000);  // ldr r12,[pc]
+        put32(veneer_add_pc, 8, 0xE08CF00F);  // add pc,r12,pc (PC=base+0x10)
+        put32(veneer_add_pc, 12, 0x00000008);  // target = base+0x18
+        put32(veneer_add_pc, 16, 0xE1A00000);  // nop
+        put32(veneer_add_pc, 20, 0xE1A00000);  // nop
+        put32(veneer_add_pc, 24, 0xE3A00009);  // mov r0,#9
+        put32(veneer_add_pc, 28, 0xE12FFF1E);  // bx lr
+
+        std::uint8_t thumb_to_arm_plt[32] = {};
+        put16(thumb_to_arm_plt, 0, 0xB510);  // push {r4,lr}
+        put16(thumb_to_arm_plt, 2, 0x4902);  // ldr r1,[pc,#8] -> base+0xc
+        put16(thumb_to_arm_plt, 4, 0x4788);  // blx r1
+        put16(thumb_to_arm_plt, 6, 0xBD10);  // pop {r4,pc}
+        put16(thumb_to_arm_plt, 8, 0xBF00);  // nop
+        put16(thumb_to_arm_plt, 10, 0xBF00);  // nop
+        put32(thumb_to_arm_plt, 12, base + 0x10);  // ARM PLT address (even)
+        put32(thumb_to_arm_plt, 16, 0xE51FF004);  // ldr pc,[pc,#-4] -> base+0x14
+        put32(thumb_to_arm_plt, 20, (base + 0x18) | 1u);  // Thumb target
+        put16(thumb_to_arm_plt, 24, 0x2003);  // movs r0,#3
+        put16(thumb_to_arm_plt, 26, 0x4770);  // bx lr
+
+        std::uint8_t arm_to_thumb[32] = {};
+        put32(arm_to_thumb, 0, 0xE52DE004);  // push {lr}
+        put32(arm_to_thumb, 4, 0xE59F0004);  // ldr r0,[pc,#4] -> base+0x10
+        put32(arm_to_thumb, 8, 0xE12FFF30);  // blx r0
+        put32(arm_to_thumb, 12, 0xE49DF004);  // pop {pc}
+        put32(arm_to_thumb, 16, (base + 0x14) | 1u);  // Thumb target
+        put16(arm_to_thumb, 20, 0x2005);  // movs r0,#5
+        put16(arm_to_thumb, 22, 0x4770);  // bx lr
+
+        std::uint8_t thumb_to_thumb[32] = {};
+        put16(thumb_to_thumb, 0, 0xB510);  // push {r4,lr}
+        put16(thumb_to_thumb, 2, 0x4902);  // ldr r1,[pc,#8] -> base+0xc
+        put16(thumb_to_thumb, 4, 0x4788);  // blx r1
+        put16(thumb_to_thumb, 6, 0xBD10);  // pop {r4,pc}
+        put16(thumb_to_thumb, 8, 0xBF00);  // nop
+        put16(thumb_to_thumb, 10, 0xBF00);  // nop
+        put32(thumb_to_thumb, 12, (base + 0x10) | 1u);
+        put16(thumb_to_thumb, 16, 0x200B);  // movs r0,#11
+        put16(thumb_to_thumb, 18, 0x4770);  // bx lr
+
+        std::uint8_t skipped_undefined_arm[24] = {};
+        put32(skipped_undefined_arm, 0, 0xE3B01000);  // movs r1,#0 (N=0)
+        put32(skipped_undefined_arm, 4, 0x46C04778);  // false MI unallocated encoding
+        put32(skipped_undefined_arm, 8, 0xE51FF004);  // ldr pc,[pc,#-4] -> base+0xc
+        put32(skipped_undefined_arm, 12, (base + 0x14) | 1u);  // Thumb replacement
+        put32(skipped_undefined_arm, 16, 0xE1A00000);  // nop
+        put16(skipped_undefined_arm, 20, 0x2007);  // movs r0,#7
+        put16(skipped_undefined_arm, 22, 0x4770);  // bx lr
+
+        for (const bool block_linking : {true, false}) {
+            run_interwork("bx_pc_to_arm", bx_pc_arm, sizeof(bx_pc_arm), base | 1u, 7,
+                          block_linking);
+            run_interwork("veneer_add_pc", veneer_add_pc, sizeof(veneer_add_pc), base | 1u, 9,
+                          block_linking);
+            run_interwork("thumb_to_arm_plt_to_thumb", thumb_to_arm_plt,
+                          sizeof(thumb_to_arm_plt), base | 1u, 3, block_linking);
+            run_interwork("arm_to_thumb", arm_to_thumb, sizeof(arm_to_thumb), base, 5,
+                          block_linking);
+            run_interwork("thumb_to_thumb", thumb_to_thumb, sizeof(thumb_to_thumb), base | 1u,
+                          11, block_linking);
+            run_interwork("skipped_undefined_arm", skipped_undefined_arm,
+                          sizeof(skipped_undefined_arm), base, 7, block_linking);
+        }
+    }
+
     if (!machine.LastError().empty()) {
         report.Fail("jit.error", machine.LastError());
     }

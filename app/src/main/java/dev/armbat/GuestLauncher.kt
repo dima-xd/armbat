@@ -18,9 +18,11 @@ import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.content.res.Resources
+import android.graphics.Rect
 import android.graphics.Region
 import android.hardware.display.DisplayManager
 import android.os.Build
+import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.view.Display
@@ -33,6 +35,7 @@ import android.view.SurfaceControl
 import android.view.SurfaceView
 import android.view.View
 import android.view.ViewGroup
+import android.view.ViewParent
 import android.view.ViewTreeObserver
 import android.view.Window
 import android.view.WindowManager
@@ -1108,6 +1111,7 @@ class GuestLauncher(private val host: Activity) {
         private var shiftX = 0f
         private var shiftY = 0f
         private val layers = SurfaceControl.Transaction()
+        private val mainHandler = Handler(Looper.getMainLooper())
         private var observing: ViewTreeObserver? = null
         private var initialLayoutDone = false
 
@@ -1118,6 +1122,41 @@ class GuestLauncher(private val host: Activity) {
             // every frame keeps the last word on this side without a race.
             alignLayers()
             true
+        }
+
+        // A guest worker may propagate layout or invalidation into the shared
+        // host ViewRootImpl; deliver boundary crossings on the host main thread.
+        override fun requestLayout() {
+            if (Looper.myLooper() == Looper.getMainLooper()) {
+                super.requestLayout()
+                return
+            }
+            mainHandler.post { performRequestLayout() }
+        }
+
+        override fun onDescendantInvalidated(child: View, target: View) {
+            if (Looper.myLooper() == Looper.getMainLooper()) {
+                super.onDescendantInvalidated(child, target)
+                return
+            }
+            mainHandler.post { performDescendantInvalidated(child, target) }
+        }
+
+        @Deprecated("Deprecated in Java")
+        override fun invalidateChildInParent(location: IntArray, dirty: Rect): ViewParent? {
+            if (Looper.myLooper() == Looper.getMainLooper()) {
+                return super.invalidateChildInParent(location, dirty)
+            }
+            mainHandler.post { invalidate() }
+            return null
+        }
+
+        private fun performRequestLayout() {
+            super.requestLayout()
+        }
+
+        private fun performDescendantInvalidated(child: View, target: View) {
+            super.onDescendantInvalidated(child, target)
         }
 
         fun resize(width: Int, height: Int) {

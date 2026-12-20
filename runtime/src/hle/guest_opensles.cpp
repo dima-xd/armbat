@@ -324,9 +324,9 @@ bool RunCallbackHere(const CallbackRequest& request) {
         return false;
     }
     if (request.has_event) {
-        runner(request.callback, {request.itf, request.context, request.event});
+        runner(request.callback, {request.itf, request.context, request.event}, nullptr);
     } else {
-        runner(request.callback, {request.itf, request.context});
+        runner(request.callback, {request.itf, request.context}, nullptr);
     }
     {
         const std::lock_guard lock(g_callback_mutex);
@@ -358,9 +358,9 @@ void CallbackLoop() {
             continue;
         }
         if (request.has_event) {
-            runner(request.callback, {request.itf, request.context, request.event});
+            runner(request.callback, {request.itf, request.context, request.event}, nullptr);
         } else {
-            runner(request.callback, {request.itf, request.context});
+            runner(request.callback, {request.itf, request.context}, nullptr);
         }
     }
 }
@@ -1979,6 +1979,26 @@ void SetGuestCallRunner(GuestCallRunner runner) {
         // now; the arena it runs on is about to go away.
         g_callback_idle.wait(lock, [] { return g_callbacks_running == 0; });
     }
+}
+
+bool CallGuestFunction(std::uint32_t entry, const std::vector<std::uint32_t>& args,
+                       std::uint32_t* result) {
+    GuestCallRunner runner;
+    {
+        const std::lock_guard lock(g_callback_mutex);
+        if (g_callback_stopping || !g_guest_call) {
+            return false;
+        }
+        runner = g_guest_call;
+        ++g_callbacks_running;
+    }
+    const bool ok = runner(entry, args, result);
+    {
+        const std::lock_guard lock(g_callback_mutex);
+        --g_callbacks_running;
+    }
+    g_callback_idle.notify_all();
+    return ok;
 }
 
 void StopGuestCallThread() {

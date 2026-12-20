@@ -52,10 +52,11 @@ public:
     bool Start(std::string* error);
     bool Started() const;
 
-    // Maps every ARMv7 library of the APK, runs its initializers and returns the
-    // report. `target_sdk` is the archive's targetSdkVersion, which the guest's
-    // linker needs to enable the legacy behaviour the application was built
-    // against. `error` explains the first library that could not be completed.
+    // Indexes every ARMv7 library of the APK and returns the report. Nothing is
+    // mapped here: an archive's initializers run when its Java side asks for the
+    // library, exactly as they do on a device. `target_sdk` is the archive's
+    // targetSdkVersion, which the guest's linker needs to enable the legacy
+    // behaviour the application was built against.
     std::string LoadApk(const std::string& apk_path, const std::string& cache_dir,
                         std::uint32_t target_sdk, std::string* error);
 
@@ -96,6 +97,13 @@ public:
     // own stub that way, and the process's linker cannot map a 32-bit image.
     // The library is remembered so a later launch can run its JNI_OnLoad again.
     LoadResult LoadGuestLibrary(const std::string& path, std::string* error);
+
+    // Maps one library the APK shipped, named as System.loadLibrary names it
+    // ("GameMain"), by its file ("libGameMain.so") or by its soname, running
+    // its dependencies first and then its own initializers at the moment the
+    // guest's Java asks for it. Answers false with an empty `error` when the
+    // archive has no such library, and with the reason when mapping failed.
+    bool LoadArchiveLibrary(const std::string& name, std::string* error);
 
     // Re-arms the JNI_OnLoad of every library the guest has mapped. A new
     // launch defines the archive's Java classes again with a fresh class
@@ -185,6 +193,7 @@ public:
 
 private:
     struct Impl;
+    bool LoadArchiveLibraryAt(std::size_t index, std::string* error);
     std::unique_ptr<Impl> impl_;
 };
 

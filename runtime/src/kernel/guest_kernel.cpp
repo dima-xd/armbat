@@ -1833,15 +1833,36 @@ std::string GuestKernel::RecentPaths() const {
 }
 
 void GuestKernel::TracePath(const std::string& guest_path, const std::string& host_path,
-                            int result) {
+                            int result, const char* operation) {
     const std::string trace =
         guest_path + " -> " + host_path + " = " + std::to_string(result);
+    bool log_failure = false;
+    int failure_code = 0;
     {
         const std::lock_guard lock(paths_mutex_);
-        if (path_traces_.size() >= 32) {
+        if (path_traces_.size() >= 64) {
             path_traces_.erase(path_traces_.begin());
         }
         path_traces_.push_back(trace);
+        if (result < 0) {
+            failure_code = -result;
+            std::string key = operation != nullptr ? operation : "fs";
+            key.push_back('\n');
+            key += guest_path;
+            key.push_back('\n');
+            key += host_path;
+            key.push_back('\n');
+            key += std::to_string(failure_code);
+            if (logged_path_failures_.size() < 256 &&
+                logged_path_failures_.insert(std::move(key)).second) {
+                log_failure = true;
+            }
+        }
+    }
+    if (log_failure) {
+        ARMBAT_LOG_WARN("Armbat", "fs %s: %s -> %s = -%d (%s)",
+                        operation != nullptr ? operation : "path", guest_path.c_str(),
+                        host_path.c_str(), failure_code, std::strerror(failure_code));
     }
 }
 
@@ -2372,13 +2393,15 @@ std::int32_t GuestKernel::Dispatch(std::uint32_t number, const std::uint32_t* ar
         const int fd = with_directory
                            ? ::openat(static_cast<int>(args[0]), host_path.c_str(), flags, mode)
                            : ::open(host_path.c_str(), flags, mode);
-        TracePath(path, host_path, fd < 0 ? -errno : 0);
+        const int code = fd < 0 ? errno : 0;
+        TracePath(path, host_path, code == 0 ? 0 : -code,
+                  with_directory ? "openat" : "open");
         if (fd >= 0) {
             // A descriptor the guest may only read is served from a window: the
             // position then lives in the description, not in the host descriptor.
             TrackGuestFd(fd, nullptr, (flags & O_ACCMODE) == O_RDONLY);
         }
-        return fd < 0 ? -errno : fd;
+        return fd < 0 ? -code : fd;
     }
 
     case kSysClose: {
@@ -2508,8 +2531,9 @@ std::int32_t GuestKernel::Dispatch(std::uint32_t number, const std::uint32_t* ar
         const int result = follow ? ::stat(host_path.c_str(), &host)
                                   : ::lstat(host_path.c_str(), &host);
         if (result != 0) {
-            TracePath(guest_path, host_path, -errno);
-            return -errno;
+            const int code = errno;
+            TracePath(guest_path, host_path, -code, follow ? "stat" : "lstat");
+            return -code;
         }
         const GuestStat64 guest = ToGuestStat64(host);
         std::memcpy(arena_.Ptr(buffer), &guest, sizeof(guest));
@@ -2527,12 +2551,18 @@ std::int32_t GuestKernel::Dispatch(std::uint32_t number, const std::uint32_t* ar
         if (!arena_.IsMapped(buffer, sizeof(GuestStat64))) {
             return -EFAULT;
         }
-        const std::string host_path = (path.empty() && (flags & kAtEmptyPath) != 0)
-                                          ? std::string()
-                                          : MapPath(ResolveAtPath(std::move(path), directory));
+        const bool empty_path = path.empty() && (flags & kAtEmptyPath) != 0;
+        std::string guest_path;
+        std::string host_path;
+        if (!empty_path) {
+            guest_path = ResolveAtPath(std::move(path), directory);
+            host_path = MapPath(guest_path);
+        }
         struct stat host {};
         if (::fstatat(directory, host_path.c_str(), &host, flags) != 0) {
-            return -errno;
+            const int code = errno;
+            TracePath(guest_path, host_path, -code, "fstatat");
+            return -code;
         }
         const GuestStat64 guest = ToGuestStat64(host);
         std::memcpy(arena_.Ptr(buffer), &guest, sizeof(guest));
@@ -2549,8 +2579,14 @@ std::int32_t GuestKernel::Dispatch(std::uint32_t number, const std::uint32_t* ar
         }
         const int mode = static_cast<int>(args[at ? 2 : 1]);
         const int flags = at ? static_cast<int>(args[3]) : 0;
-        const std::string host_path = MapPath(ResolveAtPath(std::move(path), directory));
-        return ::faccessat(directory, host_path.c_str(), mode, flags) == 0 ? 0 : -errno;
+        const std::string guest_path = ResolveAtPath(std::move(path), directory);
+        const std::string host_path = MapPath(guest_path);
+        if (::faccessat(directory, host_path.c_str(), mode, flags) == 0) {
+            return 0;
+        }
+        const int code = errno;
+        TracePath(guest_path, host_path, -code, at ? "faccessat" : "access");
+        return -code;
     }
 
     // A game builds its own data tree -- directories, world saves, options --
@@ -2571,8 +2607,10 @@ std::int32_t GuestKernel::Dispatch(std::uint32_t number, const std::uint32_t* ar
         const std::string host_path = MapPath(guest_path);
         const int result = at ? ::mkdirat(directory, host_path.c_str(), mode)
                               : ::mkdir(host_path.c_str(), mode);
-        TracePath(guest_path, host_path, result == 0 ? 0 : -errno);
-        return result == 0 ? 0 : -errno;
+        const int code = result == 0 ? 0 : errno;
+        TracePath(guest_path, host_path, code == 0 ? 0 : -code,
+                  at ? "mkdirat" : "mkdir");
+        return code == 0 ? 0 : -code;
     }
 
     case kSysRmdir: {
@@ -2597,8 +2635,10 @@ std::int32_t GuestKernel::Dispatch(std::uint32_t number, const std::uint32_t* ar
         const std::string host_path = MapPath(guest_path);
         const int result = at ? ::unlinkat(directory, host_path.c_str(), flags)
                               : ::unlink(host_path.c_str());
-        TracePath(guest_path, host_path, result == 0 ? 0 : -errno);
-        return result == 0 ? 0 : -errno;
+        const int code = result == 0 ? 0 : errno;
+        TracePath(guest_path, host_path, code == 0 ? 0 : -code,
+                  at ? "unlinkat" : "unlink");
+        return code == 0 ? 0 : -code;
     }
 
     case kSysRename:
@@ -2629,7 +2669,7 @@ std::int32_t GuestKernel::Dispatch(std::uint32_t number, const std::uint32_t* ar
             ARMBAT_LOG_WARN("Armbat", "rename: %s -> %s: %s", host_from.c_str(),
                             host_to.c_str(), std::strerror(code));
         }
-        TracePath(from, host_from, code == 0 ? 0 : -code);
+        TracePath(from, host_from, code == 0 ? 0 : -code, "rename");
         return code == 0 ? 0 : -code;
     }
 
@@ -2797,8 +2837,10 @@ std::int32_t GuestKernel::Dispatch(std::uint32_t number, const std::uint32_t* ar
                                                  reinterpret_cast<char*>(arena_.Ptr(buffer)), size)
                                   : ::readlink(host_path.c_str(),
                                                reinterpret_cast<char*>(arena_.Ptr(buffer)), size);
-        TracePath(guest_path, host_path, result < 0 ? -errno : static_cast<int>(result));
-        return result < 0 ? -errno : ClampSize(result);
+        const int code = result < 0 ? errno : 0;
+        TracePath(guest_path, host_path, code == 0 ? static_cast<int>(result) : -code,
+                  "readlink");
+        return result < 0 ? -code : ClampSize(result);
     }
 
     case kSysChdir: {
@@ -2818,8 +2860,9 @@ std::int32_t GuestKernel::Dispatch(std::uint32_t number, const std::uint32_t* ar
         const std::string host_path = MapPath(guest_path);
         struct stat host {};
         if (::stat(host_path.c_str(), &host) != 0) {
-            TracePath(guest_path, host_path, -errno);
-            return -errno;
+            const int code = errno;
+            TracePath(guest_path, host_path, -code, "chdir");
+            return -code;
         }
         if (!S_ISDIR(host.st_mode)) {
             return -ENOTDIR;
@@ -5246,6 +5289,10 @@ std::int32_t GuestKernel::Dispatch(std::uint32_t number, const std::uint32_t* ar
         // the container, not by the kernel.
         ARMBAT_LOG_INFO("Armbat", "exit group: tid=%u code=%u frames:%s",
                             static_cast<unsigned>(::gettid()), args[0], frames.c_str());
+        const std::string paths = RecentPaths();
+        if (!paths.empty()) {
+            ARMBAT_LOG_INFO("Armbat", "exit group paths:%s", paths.c_str());
+        }
         EndProcess(static_cast<int>(args[0]), 0);
         t_halt_requested = true;
         return 0;

@@ -140,8 +140,10 @@ Java_dev_armbat_GuestNatives_loadArchive(JNIEnv* env, jobject /*self*/, jstring 
     }
 
     InstallLogSink();
-    // Before the libraries are mapped: an initializer may find the VM through
-    // JNI_GetCreatedJavaVMs and make env calls while its library is loaded.
+    // Before any guest library is mapped: an initializer may find the VM
+    // through JNI_GetCreatedJavaVMs and make env calls while its library is
+    // loaded (loadArchive maps some platform libraries, application ones are
+    // mapped later on System.loadLibrary).
     armbat::UseHostVm(env);
 
     const std::lock_guard lock(g_mutex);
@@ -151,8 +153,8 @@ Java_dev_armbat_GuestNatives_loadArchive(JNIEnv* env, jobject /*self*/, jstring 
         apk, cache, static_cast<std::uint32_t>(target_sdk < 0 ? 0 : target_sdk),
         StringOf(env, data_root), StringOf(env, external_root), StringOf(env, obb_root),
         StringOf(env, package_name), StringOf(env, shared_root));
-    // Mapping the libraries runs their initializers, which are guest code: a
-    // throwable they left pending would abort CheckJNI on the call below.
+    // Guest initializers run as guest code and may leave a throwable pending;
+    // it would abort CheckJNI on the call below.
     if (g_container) {
         g_container->Jni().DropGuestException("before the native entry point returned");
     }
@@ -227,11 +229,11 @@ Java_dev_armbat_GuestNatives_registerNatives(JNIEnv* env, jobject /*self*/, jobj
     return env->NewStringUTF(text.c_str());
 }
 
-// The archive's Java side has just called System.loadLibrary, which is where
-// the platform runs the library's JNI_OnLoad: the entry reads Java state that
-// the caller has set up by then (Unity's proxy asks UnityPlayer.currentActivity
-// for the archive's own path). The images are already mapped by the container,
-// so only the entry is left to run.
+// The archive's Java side has just called System.loadLibrary. On a device that
+// maps the image (running its ELF initializers and those of its dependencies)
+// and then calls JNI_OnLoad: both see the Java state the caller has set up by
+// then. The container therefore maps the library from the APK catalog here,
+// not while preparing the archive, and only then binds and runs its entry.
 //
 // This method is reached from inside a guest Java call that may already hold
 // g_mutex (an Activity constructor runs under the lifecycle entry), so it must
@@ -248,12 +250,27 @@ Java_dev_armbat_GuestNatives_libraryLoaded(JNIEnv* env, jobject /*self*/, jstrin
         return -1;
     }
     const std::string name = StringOf(env, library);
+    std::string load_error;
+    if (!container->LoadArchiveLibrary(name, &load_error) && !load_error.empty()) {
+        ARMBAT_LOG_WARN("Armbat", "dlopen %s failed: %s", name.c_str(), load_error.c_str());
+        jclass error = env->FindClass("java/lang/UnsatisfiedLinkError");
+        if (error != nullptr) {
+            const std::string message = name + ": " + load_error;
+            env->ThrowNew(error, message.c_str());
+            env->DeleteLocalRef(error);
+        }
+        return 0;
+    }
     // The launch bound every library's Java_* entry points, so of two that
     // export one name the later one has it; ART looks it up only from the
     // libraries loaded this way.
     LogLines(container->Jni().BindSharedExports(env, name));
     std::uint32_t version = 0;
     if (!container->CallOnLoad(name, &version)) {
+        if (g_bound_loader != nullptr) {
+            LogLines(container->Jni().RegisterExports(env, g_bound_loader));
+        }
+        container->Jni().DropGuestException("after a library the archive loaded on demand");
         return -1;
     }
     ARMBAT_LOG_INFO("Armbat", "JNI_OnLoad: %s=0x%08x", name.c_str(), version);
@@ -268,6 +285,12 @@ Java_dev_armbat_GuestNatives_libraryLoaded(JNIEnv* env, jobject /*self*/, jstrin
         }
         return 0;
     }
+    // The image's Java_* entry points are in the container's list now; bind
+    // them to the classes of the loader in use, as System.load from a path does.
+    if (g_bound_loader != nullptr) {
+        LogLines(container->Jni().RegisterExports(env, g_bound_loader));
+    }
+    container->Jni().DropGuestException("after a library the archive loaded on demand");
     return static_cast<jint>(version);
 }
 
