@@ -73,9 +73,9 @@ import kotlin.math.min
  * them. The guest's picture is scaled to fit and the leftover space is left
  * black; touches are translated back into the virtual space.
  *
- * The app must be debuggable: fields like Activity.mWindow and the PhoneWindow
- * class are non-SDK interfaces, and Android only lets a debuggable process reach
- * them.
+ * The process is exempt from ART's hidden API enforcement (see
+ * ArmbatApp.installHiddenApiExemptions), so fields like Activity.mWindow and
+ * the PhoneWindow class are reachable without a debuggable process.
  */
 class GuestLauncher(private val host: Activity) {
 

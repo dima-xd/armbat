@@ -20,10 +20,37 @@ class ArmbatApp : Application() {
     override fun onCreate() {
         super.onCreate()
         ArmbatLog.init(this)
-		GuestDexRuntime.initialize(this)
+        installHiddenApiExemptions()
+        GuestDexRuntime.initialize(this)
         installCrashHandler()
         installExitRecorder()
         GuestPendingIntents.host = this
+    }
+
+    /**
+     * Lifts ART's hidden API enforcement for the process.
+     *
+     * The container reaches non-SDK framework members directly and through
+     * reflection (Activity.mWindow, WindowManagerImpl, Configuration's window
+     * field, AssetManager.addAssetPath), and guest apps reflect on them as
+     * well: an app built against an older SDK expects members that were public
+     * then, such as LayoutInflater.mConstructorArgs used by Calligraphy. A
+     * debuggable process would be exempt automatically, but the process must
+     * stay non-debuggable because anti-cheat ends processes that report
+     * themselves debuggable. The exemption changes only the hidden API policy;
+     * it does not make the process debuggable.
+     */
+    private fun installHiddenApiExemptions() {
+        val applied = runCatching {
+            org.lsposed.hiddenapibypass.HiddenApiBypass.setHiddenApiExemptions("")
+        }.onFailure {
+            ArmbatLog.w("Armbat", "hidden api exemptions failed", it)
+        }.getOrDefault(false)
+        if (applied) {
+            ArmbatLog.i("Armbat", "hidden api exemptions active")
+        } else {
+            ArmbatLog.w("Armbat", "hidden api exemptions were refused")
+        }
     }
 
     /**

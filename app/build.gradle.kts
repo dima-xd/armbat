@@ -20,7 +20,7 @@ val fdroidBuild = (project.findProperty("armbatFdroid") as String?) == "true"
 
 android {
     namespace = "dev.armbat"
-    compileSdk = 36
+    compileSdk = 37
     buildToolsVersion = "36.0.0"
     ndkVersion = "29.0.13113456"
 
@@ -180,6 +180,11 @@ dependencies {
     // see GuestDex for why a byte patch is not enough.
     implementation("com.android.tools.smali:smali-dexlib2:3.0.3")
     implementation("com.google.guava:guava:32.0.1-android")
+    // The container reads non-SDK framework members on the guest's behalf and
+    // hosts guest dex that reflects on them too. A release process is not
+    // debuggable (anti-cheat kills debuggable processes), so the hidden API
+    // policy has to be lifted from inside the process instead.
+    implementation("org.lsposed.hiddenapibypass:hiddenapibypass:6.2")
     testImplementation("junit:junit:4.13.2")
 }
 

@@ -21,7 +21,8 @@ import java.util.zip.ZipFile
  * The package manager only knows about installed packages, so an archive's
  * label, theme and layouts have to be read through an AssetManager with the APK
  * added as an asset path. Both the AssetManager constructor and addAssetPath are
- * hidden APIs; they work here because the container is debuggable.
+ * hidden APIs; they work because the process is exempt from hidden API
+ * enforcement (see ArmbatApp.installHiddenApiExemptions).
  */
 object ApkResources {
     private const val ICON_PIXELS = 256
