@@ -89,7 +89,7 @@ import java.util.zip.ZipFile
 object GuestDex {
 
     /** Bump when the rewrite rules or the cache layout change. */
-    private const val CACHE_VERSION = 37
+    private const val CACHE_VERSION = 41
 
     private const val CACHE_MARKER = ".ok"
     private const val DEX_CLASS_LOADER_CLASS = "Ldalvik/system/DexClassLoader;"
@@ -1153,55 +1153,52 @@ object GuestDex {
      * left exactly as it was.
      */
     private fun presentation(instruction: Instruction): Instruction? {
+        // A super call names the implementation to run and must never become a virtual call:
+        // the helper would dispatch back into an override of the same method.
+        if (instruction.opcode == Opcode.INVOKE_SUPER ||
+            instruction.opcode == Opcode.INVOKE_SUPER_RANGE
+        ) {
+            return null
+        }
         val reference = (instruction as? ReferenceInstruction)?.reference
             as? MethodReference ?: return null
-        return when {
-            reference.name == "eglSwapBuffers" && reference.definingClass in EGL_SWAP_CLASSES ->
-                asStatic(
-                    instruction,
-                    ImmutableMethodReference(
-                        GUEST_PRESENT,
-                        reference.name,
-                        listOf(EGL10_CLASS) + reference.parameterTypes,
-                        reference.returnType,
-                    ),
-                )
-            reference.name == "eglSwapBuffers" && reference.definingClass == EGL14_CLASS ->
-                asStatic(
-                    instruction,
-                    ImmutableMethodReference(
-                        GUEST_PRESENT,
-                        reference.name,
-                        reference.parameterTypes,
-                        reference.returnType,
-                    ),
-                )
-            reference.name == "setRenderer" &&
-                reference.definingClass == GL_SURFACE_VIEW_CLASS &&
-                reference.parameterTypes.size == 1 ->
-                asStatic(
-                    instruction,
-                    ImmutableMethodReference(
-                        GUEST_PRESENT,
-                        reference.name,
-                        listOf(GL_SURFACE_VIEW_CLASS) + reference.parameterTypes,
-                        reference.returnType,
-                    ),
-                )
-            reference.name == "allocateDirect" &&
-                reference.definingClass == BYTE_BUFFER_CLASS &&
-                reference.parameterTypes == listOf("I") ->
-                asStatic(
-                    instruction,
-                    ImmutableMethodReference(
-                        GUEST_NATIVES,
-                        reference.name,
-                        reference.parameterTypes,
-                        reference.returnType,
-                    ),
-                )
-            else -> null
-        }
+        return asStatic(instruction, presentationTarget(reference) ?: return null)
+    }
+
+    private fun presentationTarget(reference: MethodReference): MethodReference? = when {
+        reference.name == "eglSwapBuffers" && reference.definingClass in EGL_SWAP_CLASSES ->
+            ImmutableMethodReference(
+                GUEST_PRESENT,
+                reference.name,
+                listOf(EGL10_CLASS) + reference.parameterTypes,
+                reference.returnType,
+            )
+        reference.name == "eglSwapBuffers" && reference.definingClass == EGL14_CLASS ->
+            ImmutableMethodReference(
+                GUEST_PRESENT,
+                reference.name,
+                reference.parameterTypes,
+                reference.returnType,
+            )
+        reference.name == "setRenderer" &&
+            reference.definingClass == GL_SURFACE_VIEW_CLASS &&
+            reference.parameterTypes.size == 1 ->
+            ImmutableMethodReference(
+                GUEST_PRESENT,
+                reference.name,
+                listOf(GL_SURFACE_VIEW_CLASS) + reference.parameterTypes,
+                reference.returnType,
+            )
+        reference.name == "allocateDirect" &&
+            reference.definingClass == BYTE_BUFFER_CLASS &&
+            reference.parameterTypes == listOf("I") ->
+            ImmutableMethodReference(
+                GUEST_NATIVES,
+                reference.name,
+                reference.parameterTypes,
+                reference.returnType,
+            )
+        else -> null
     }
 
     /**
@@ -1209,16 +1206,8 @@ object GuestDex {
      *
      * A virtual or interface call already carries its receiver as the first
      * argument, so the static helper takes it as the leading parameter; a static
-     * call only changes its owner.
-     *
-     * A super call is the same shape: `this` is the receiver and it is an
-     * instance of the superclass. This is how an archive that declares its own
-     * `setRenderer` overload reaches the framework's one -- the subclass method
-     * takes a renderer type of its own, so it is not an override, and the call
-     * inside it is `invoke-super GLSurfaceView.setRenderer`. The helper's
-     * virtual call lands on the framework method for the same reason: the
-     * subclass overload has a different descriptor and cannot intercept it.
-     * Any other shape is left alone.
+     * call only changes its owner. Super calls are never passed here: they must
+     * keep naming the parent implementation. Any other shape is left alone.
      */
     private fun asStatic(instruction: Instruction, target: MethodReference): Instruction? =
         when (instruction) {
@@ -1226,7 +1215,6 @@ object GuestDex {
                 val opcode = when (instruction.opcode) {
                     Opcode.INVOKE_VIRTUAL,
                     Opcode.INVOKE_INTERFACE,
-                    Opcode.INVOKE_SUPER,
                     -> Opcode.INVOKE_STATIC
                     Opcode.INVOKE_STATIC -> Opcode.INVOKE_STATIC
                     else -> return null
@@ -1246,7 +1234,6 @@ object GuestDex {
                 val opcode = when (instruction.opcode) {
                     Opcode.INVOKE_VIRTUAL_RANGE,
                     Opcode.INVOKE_INTERFACE_RANGE,
-                    Opcode.INVOKE_SUPER_RANGE,
                     -> Opcode.INVOKE_STATIC_RANGE
                     Opcode.INVOKE_STATIC_RANGE -> Opcode.INVOKE_STATIC_RANGE
                     else -> return null

@@ -298,14 +298,20 @@ class GuestLauncher(private val host: Activity) {
         /**
          * The manager a guest obtains from this context, built on first use.
          *
-         * It is a real platform WindowManagerImpl whose context is this one.
+         * It is a real platform WindowManagerImpl whose context answers with
+         * the guest display and resources.
          * Window.setWindowManager casts a manager to WindowManagerImpl and
          * derives the parent window from it; a Dialog takes the activity's
          * local manager, and any window added through it lands on the real
          * default display with the guest's metrics (see guestDisplay).
          */
         private val guestWindowManager: WindowManager? by lazy {
-            createGuestWindowManager(this, guestToken) ?: runCatching {
+            val bound = windowContext?.let { createGuestWindowManager(it, guestToken) }
+            if (bound != null) return@lazy bound
+            // Without a display-bound context guest windows would take host metrics; keep the
+            // host manager only as a last resort and make the loss visible.
+            ArmbatLog.w("Armbat", "guest window manager: no display context, using host display")
+            runCatching {
                 baseContext.getSystemService(android.content.Context.WINDOW_SERVICE) as? WindowManager
             }.getOrNull()
         }
@@ -321,6 +327,45 @@ class GuestLauncher(private val host: Activity) {
          */
         private val guestDisplay: Display by lazy {
             compatibleDisplay(guestResources) ?: baseContext.display
+        }
+
+        /**
+         * The context the guest's WindowManagerImpl is bound to.
+         *
+         * ContextWrapper.getDisplayNoVerify() became final on Android 17, so
+         * the manager reads the display through a display context instead.
+         */
+        private val windowContext: Context? by lazy {
+            val context = createGuestDisplayContext()
+            if (context == null) {
+                ArmbatLog.w("Armbat", "guest window context: display context unavailable")
+            }
+            context?.let { GuestWindowContext(it) }
+        }
+
+        private fun createGuestDisplayContext(): Context? {
+            // A token context is the platform's UI-context base; pinning the guest display on it
+            // keeps the guest's adjustments and metrics.
+            val tokenContext = guestToken?.let { token ->
+                runCatching {
+                    val method = Context::class.java.getMethod(
+                        "createTokenContext",
+                        IBinder::class.java,
+                        Display::class.java,
+                    )
+                    method.invoke(baseContext, token, guestDisplay) as Context
+                }.onFailure { ArmbatLog.w("Armbat", "guest token context: $it") }.getOrNull()
+            }
+            for (source in listOfNotNull(tokenContext, baseContext)) {
+                runCatching { source.createDisplayContext(guestDisplay) }
+                    .onSuccess { return it }
+                    .onFailure { ArmbatLog.w("Armbat", "guest display context: $it") }
+            }
+            return null
+        }
+
+        private inner class GuestWindowContext(base: Context) : ContextWrapper(base) {
+            override fun getResources(): Resources = guestResources
         }
 
         /**
@@ -558,15 +603,6 @@ class GuestLauncher(private val host: Activity) {
          * the guest's own.
          */
         override fun getDisplay(): Display = guestDisplay
-
-        /**
-         * Hidden Context method used by WindowManagerImpl. It has to answer
-         * with the same adjusted display: WindowManagerImpl.addView passes this
-         * Display to WindowManagerGlobal, which derives the window's display
-         * from its id.
-         */
-        @Suppress("unused")
-        fun getDisplayNoVerify(): Display = guestDisplay
 
         override fun getResources(): Resources = guestResources
 
