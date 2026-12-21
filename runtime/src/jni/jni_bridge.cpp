@@ -32,6 +32,7 @@
 
 #include "armbat/a32_machine.h"
 #include "armbat/debug_core.h"
+#include "armbat/deferred_releases.h"
 #include "armbat/dynamic_loader.h"
 #include "armbat/elf32_loader.h"
 #include "armbat/guest_arena.h"
@@ -99,6 +100,16 @@ thread_local PendingRef g_deferred_return;
 // detaches; DetachHostThread asks the bridge to do the same, which is the only
 // thing that gives an image loader's memory back.
 thread_local std::vector<std::uint32_t> g_thread_refs;
+
+// How many deleted references stay alive until the call returns. One covers
+// delete-then-return; the rest is slack for code that touches a reference a
+// few calls after deleting it, while keeping a thread's share of ART's 51200
+// global references small.
+constexpr std::size_t kDeferredDeletes = 256;
+
+// Every entry is also on the list of the frame it was deleted in, which
+// releases whatever is left of it when that frame ends.
+thread_local DeferredReleases<PendingRef> g_deleted_refs{kDeferredDeletes};
 
 void Log(const std::string& line) {
     ARMBAT_LOG_TEXT(LogLevel::Info, "Armbat", line);
@@ -1725,6 +1736,13 @@ struct JniBridge::Impl {
     // result and then hands the same reference back to Java; a device without
     // CheckJNI reads the freed slot and gets away with it, so the container has
     // to keep the reference alive until the call is over.
+    //
+    // Only the thread's last kDeferredDeletes deletions are held that way; an
+    // older one is released now, as a device does at the delete. Fieldrunners 2
+    // makes and deletes ~48000 arrays inside one update() call while loading,
+    // and holding them all filled ART's global reference table. The frame keeps
+    // its entry; the generation makes its release at the end of the call a
+    // no-op.
     void MarkDeleted(std::uint32_t handle, bool guest_owned) {
         const std::lock_guard lock(refs_mutex);
         std::uint32_t index = 0;
@@ -1738,7 +1756,15 @@ struct JniBridge::Impl {
         entry.deleted = true;
         ref_ids.erase(entry.object);
         if (!g_local_frames.empty()) {
-            g_local_frames.back().push_back(PendingRef{index, entry.generation, guest_owned});
+            const PendingRef deleted{index, entry.generation, guest_owned};
+            g_local_frames.back().push_back(deleted);
+            g_deleted_refs.Defer(deleted, [this](const PendingRef& oldest) {
+                // An inner call may have ended and released it already.
+                const Ref& held = refs[oldest.handle - 1];
+                if (held.object != nullptr && held.generation == oldest.generation) {
+                    ReleaseRefLocked(oldest.handle, oldest.guest_owned, oldest.generation);
+                }
+            });
             return;
         }
         ReleaseRefLocked(index, guest_owned, entry.generation);
@@ -1877,6 +1903,10 @@ struct JniBridge::Impl {
             for (const PendingRef& ref : pending) {
                 ReleaseRef(ref.handle, ref.guest_owned, ref.generation);
             }
+        }
+        if (g_local_frames.empty()) {
+            // Every deferred deletion sat on one of the frames just released.
+            g_deleted_refs.Clear();
         }
     }
 
