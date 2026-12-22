@@ -105,6 +105,12 @@
         <uses-library android:name="org.apache.http.legacy" android:required="false" />
 
         <!--
+            The platform adds this one to every application that targets API 29
+            or lower. It holds junit.framework, which the Burstly ad SDK uses.
+        -->
+        <uses-library android:name="android.test.base" android:required="false" />
+
+        <!--
             A guest reads its manifest meta-data through the container's
             package, because it has none of its own, and the platform answers a
             package without meta-data with a null Bundle. SDKs that look up a
