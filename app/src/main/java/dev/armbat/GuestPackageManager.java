@@ -220,13 +220,15 @@ final class GuestPackageManager extends PackageManager {
      * platform's alone.
      */
     private boolean targetsArchive(android.content.Intent intent) {
-        android.content.ComponentName component = intent.getComponent();
-        return isArchivePackage(component != null ? component.getPackageName() : intent.getPackage());
+        android.content.Intent matched = ArchiveComponents.matched(intent);
+        android.content.ComponentName component = matched.getComponent();
+        return isArchivePackage(component != null ? component.getPackageName() : matched.getPackage());
     }
 
     /** Whether an intent names no package, so every package's components answer it. */
     private static boolean namesNoPackage(android.content.Intent intent) {
-        return intent.getComponent() == null && intent.getPackage() == null;
+        android.content.Intent matched = ArchiveComponents.matched(intent);
+        return matched.getComponent() == null && matched.getPackage() == null;
     }
 
     /**
@@ -1133,13 +1135,28 @@ final class GuestPackageManager extends PackageManager {
 
     @Override
     public java.util.List<android.content.pm.ResolveInfo> queryIntentActivities(android.content.Intent arg0, int arg1) {
-        // Only an intent that names the archive's package: the container hosts
-        // those (GuestLauncher.startGuestActivity), and one that names no
-        // package goes to the platform, which does not know the archive.
+        // The container hosts the archive's activities (GuestLauncher.startGuestActivity).
         if (targetsArchive(arg0)) {
             return components().query(components().getActivities(), arg0, arg1);
         }
-        return base.queryIntentActivities(arg0, arg1);
+        java.util.List<android.content.pm.ResolveInfo> archived = namesNoPackage(arg0)
+                ? components().query(components().getActivities(), arg0, arg1)
+                : java.util.Collections.emptyList();
+        if (archived.isEmpty()) {
+            return base.queryIntentActivities(arg0, arg1);
+        }
+        // isDefault counts in the order, but the platform leaves it out of the
+        // answer it parcels: the filter that matched still tells.
+        java.util.List<android.content.pm.ResolveInfo> platform =
+                base.queryIntentActivities(arg0, arg1 | GET_RESOLVED_FILTER);
+        for (android.content.pm.ResolveInfo info : platform) {
+            info.isDefault = info.filter != null
+                    && info.filter.hasCategory(android.content.Intent.CATEGORY_DEFAULT);
+            if ((arg1 & GET_RESOLVED_FILTER) == 0) {
+                info.filter = null;
+            }
+        }
+        return withArchive(platform, archived);
     }
 
     @Override
@@ -1220,19 +1237,20 @@ final class GuestPackageManager extends PackageManager {
             info.isDefault = true;
             return info;
         }
-        if (targetsArchive(arg0)) {
-            // The platform picks the first match when it ranks above the next;
-            // a tie gets its chooser, which cannot list the archive's activities,
-            // so a tie answers as no match does.
+        boolean archiveOnly = targetsArchive(arg0);
+        if (archiveOnly || namesNoPackage(arg0)) {
+            // The platform picks the first match when it ranks above the next.
             java.util.List<android.content.pm.ResolveInfo> found = queryIntentActivities(arg0, arg1);
             if (found.size() == 1 || (found.size() > 1
                     && (found.get(0).priority != found.get(1).priority
+                    || found.get(0).preferredOrder != found.get(1).preferredOrder
                     || found.get(0).isDefault != found.get(1).isDefault))) {
                 return found.get(0);
             }
-            return null;
         }
-        return base.resolveActivity(arg0, arg1);
+        // A tie is settled by the user's choice or the platform's chooser, and
+        // neither can name the archive's activities: the platform's answer stands.
+        return archiveOnly ? null : base.resolveActivity(arg0, arg1);
     }
 
     @Override

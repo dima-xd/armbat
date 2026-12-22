@@ -3215,22 +3215,21 @@ class GuestLauncher(private val host: Activity) {
     }
 
     /**
-     * The activity an implicit intent that names the archive's package starts.
+     * The archive's activity that an intent without a component starts, or
+     * null when it starts none of them.
      *
-     * The platform does not know the archive and answers such an intent with
-     * ActivityNotFoundException; the guest's package manager resolves it from
-     * the manifest, as a start does on a device (MATCH_DEFAULT_ONLY), and an
-     * alias starts its target. An intent that names no package stays the
-     * platform's.
+     * The platform does not know the archive. The guest's package manager
+     * resolves the intent against both, as a start does on a device
+     * (MATCH_DEFAULT_ONLY), and an alias starts its target. Punch Hero opens its
+     * game screen with a gamevil:// link that names no package.
      */
     private fun implicitGuestActivity(session: Session, intent: Intent): ComponentName? {
-        if (intent.`package` != session.prepared.packageName) {
-            return null
-        }
+        val archive = session.prepared.packageName
         val info = session.context.packageManager
             .resolveActivity(intent, android.content.pm.PackageManager.MATCH_DEFAULT_ONLY)
-            ?.activityInfo ?: return null
-        return ComponentName(info.packageName, info.targetActivity ?: info.name)
+            ?.activityInfo
+            ?.takeIf { it.packageName == archive } ?: return null
+        return ComponentName(archive, info.targetActivity ?: info.name)
     }
 
     /**
