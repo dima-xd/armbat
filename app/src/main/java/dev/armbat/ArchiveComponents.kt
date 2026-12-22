@@ -58,6 +58,11 @@ internal class ArchiveComponents(
         receivers = declared(archived?.receivers, ApkManifest.Kind.RECEIVER)
         services = declared(archived?.services, ApkManifest.Kind.SERVICE)
         providers = declared(archived?.providers, ApkManifest.Kind.PROVIDER)
+        // An activity of an ordinary application never ranks above 0
+        // (ComponentResolver.adjustPriority); the other kinds keep theirs.
+        for (own in activities.flatMap { it.filters }) {
+            own.filter.priority = minOf(own.filter.priority, 0)
+        }
     }
 
     /** The component [name] names, as getActivityInfo and its siblings answer it. */
@@ -77,10 +82,12 @@ internal class ArchiveComponents(
      * (IntentResolver.buildResolveList), listed in the platform's [ORDER].
      * With MATCH_DEFAULT_ONLY a filter counts only if it has CATEGORY_DEFAULT,
      * for every kind of component, as the platform's resolvers read the flag.
-     * The type is the intent's own: a content: URI is not resolved here.
+     * The type is the intent's own, also next to a selector, as the platform
+     * reads it: a content: URI is not resolved here.
      */
     fun <T : ComponentInfo> query(list: List<Declared<T>>, intent: Intent, flags: Int): List<ResolveInfo> {
-        intent.component?.let { component ->
+        val matched = matched(intent)
+        matched.component?.let { component ->
             return listOfNotNull(find(list, component, flags)?.let { resolved(it) })
         }
         val defaultOnly = flags and PackageManager.MATCH_DEFAULT_ONLY != 0
@@ -93,8 +100,8 @@ internal class ArchiveComponents(
             for (declaredFilter in declared.filters) {
                 val filter = declaredFilter.filter
                 val match = filter.match(
-                    intent.action, intent.type, intent.scheme, intent.data,
-                    intent.categories, TAG,
+                    matched.action, intent.type, matched.scheme, matched.data,
+                    matched.categories, TAG,
                 )
                 if (match < 0 || (defaultOnly && !filter.hasCategory(Intent.CATEGORY_DEFAULT))) {
                     continue
@@ -163,6 +170,11 @@ internal class ArchiveComponents(
 
     companion object {
         private const val TAG = "ArchiveComponents"
+
+        /** What the platform matches: the selector of an intent that names no component. */
+        @JvmStatic
+        fun matched(intent: Intent): Intent =
+            if (intent.component == null) intent.selector ?: intent else intent
 
         /**
          * The order the platform gives a resolution of any component kind
