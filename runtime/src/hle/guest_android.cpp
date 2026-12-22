@@ -2301,12 +2301,18 @@ void RegisterAndroidFunctions(HleRegistry& registry) {
                                           LookupHostHandle(call.Arg(1)),
                                           static_cast<int>(call.Arg(2)), &value)
                                : 0;
-        // Agree with GL_VERSION and GL_MAJOR_VERSION, which report ES 3.0 for
-        // every context the driver did not make a GLES 1.x one (guest_gles.cpp).
-        // Skylanders Trap Team only activates its renderer when this answers 3.
+        // The container asks for a 2.0 context. Where the driver answers with an
+        // ES 3.x one, say so: Skylanders Trap Team only activates its renderer
+        // on 3. A context that really is 2.0 keeps the driver's answer.
         constexpr int kEglContextClientVersion = 0x3098;
-        if (result != 0 && static_cast<int>(call.Arg(2)) == kEglContextClientVersion) {
-            value = value == 1 ? 1 : 3;
+        if (result != 0 && value == 2 &&
+            static_cast<int>(call.Arg(2)) == kEglContextClientVersion) {
+            const auto current =
+                reinterpret_cast<void* (*)(void)>(EglSymbol("eglGetCurrentContext"));
+            if (current != nullptr && current() == LookupHostHandle(call.Arg(1)) &&
+                CurrentContextIsEs3()) {
+                value = 3;
+            }
         }
         if (call.Arg(3) != 0) {
             call.CopyOut(call.Arg(3), &value, sizeof(value));
