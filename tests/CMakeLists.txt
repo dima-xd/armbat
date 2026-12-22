@@ -36,15 +36,15 @@ add_executable(gles_precision_test gles_precision_test.cpp)
 target_link_libraries(gles_precision_test PRIVATE armbat_core armbat_warnings EGL GLESv2)
 target_compile_features(gles_precision_test PRIVATE cxx_std_20)
 
+# How many references a guest deleted inside one native call the JNI bridge
+# keeps alive until the call returns: bounded, oldest released first, each once.
+add_executable(deferred_releases_test deferred_releases_test.cpp)
+target_include_directories(deferred_releases_test PRIVATE ../runtime/include)
+target_compile_features(deferred_releases_test PRIVATE cxx_std_20)
+
 # The C tests of guest/, inside a container: `armbat-guest-tests <apk>` with the
 # guest-tests.apk that the build leaves in guest/.
 add_executable(armbat-guest-tests guest_tests.cpp)
 target_link_libraries(armbat-guest-tests PRIVATE armbat_core armbat_warnings)
 target_compile_features(armbat-guest-tests PRIVATE cxx_std_20)
 add_dependencies(armbat-guest-tests guest_tests_apk)
-
-# How many references a guest deleted inside one native call the JNI bridge
-# keeps alive until the call returns: bounded, oldest released first, each once.
-add_executable(deferred_releases_test deferred_releases_test.cpp)
-target_include_directories(deferred_releases_test PRIVATE ../runtime/include)
-target_compile_features(deferred_releases_test PRIVATE cxx_std_20)
