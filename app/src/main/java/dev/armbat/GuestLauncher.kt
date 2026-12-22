@@ -2147,6 +2147,7 @@ class GuestLauncher(private val host: Activity) {
             "guest screen ${virtualWidth}x$virtualHeight at ${prepared.densityDpi}dpi " +
                 "for targetSdk $targetSdk, ${prepared.resolution} ${prepared.refreshRate}Hz",
         )
+        ApkResources.setDefaultDensity(prepared.densityDpi)
         val context = GuestContext(
             host,
             prepared.resources,
@@ -3475,6 +3476,8 @@ class GuestLauncher(private val host: Activity) {
      */
     fun onConfigurationChanged(config: Configuration) {
         val session = session ?: return
+        // The platform has just put the phone's density back.
+        ApkResources.setDefaultDensity(session.prepared.densityDpi)
         // Before the shape check: a flip through 180 degrees leaves the window's
         // aspect alone while the panel the sensors report in has turned.
         pushRotation()
@@ -3569,6 +3572,7 @@ class GuestLauncher(private val host: Activity) {
         // The library is a list, and a list belongs to whatever way the user
         // holds the phone; the archive's orientation only applies while it runs.
         runCatching { host.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED }
+        ApkResources.setDefaultDensity(host.resources.displayMetrics.densityDpi)
         // No guest, no guest frame rate: the window goes back to the panel's.
         runCatching {
             val panel = host.window.attributes
