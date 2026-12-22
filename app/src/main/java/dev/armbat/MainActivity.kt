@@ -408,6 +408,8 @@ class MainActivity : ComponentActivity() {
         var themeId by remember { mutableStateOf(UiCustomization.themeId(context)) }
         var wallpaperChoice by remember { mutableStateOf(UiCustomization.wallpaper(context)) }
         var apps by remember { mutableStateOf<List<ApkInfo>>(emptyList()) }
+        // False until the folder was read once: only then is an empty list empty.
+        var listed by remember { mutableStateOf(false) }
         var screen by remember { mutableStateOf<Screen>(Screen.Home) }
         var query by remember { mutableStateOf("") }
         var busy by remember { mutableStateOf(false) }
@@ -453,6 +455,7 @@ class MainActivity : ComponentActivity() {
 
         suspend fun refresh() {
             apps = withContext(Dispatchers.IO) { library.read() }
+            listed = true
             ArmbatLog.i("Armbat", "library: ${apps.size} apk")
             library.warm(apps)
         }
@@ -983,6 +986,7 @@ class MainActivity : ComponentActivity() {
                     when (val current = screen) {
                         Screen.Home -> HomeScreen(
                             apps = visible,
+                            loading = storageReady && !listed,
                             filtering = filtering,
                             query = query,
                             onQueryChange = { query = it },

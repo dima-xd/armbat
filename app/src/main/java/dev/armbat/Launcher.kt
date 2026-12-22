@@ -376,6 +376,7 @@ private class ContextMenuPosition(private val anchor: Rect) : PopupPositionProvi
 @Composable
 fun HomeScreen(
     apps: List<ApkInfo>,
+    loading: Boolean,
     filtering: Boolean,
     query: String,
     onQueryChange: (String) -> Unit,
@@ -436,6 +437,8 @@ fun HomeScreen(
 
             Box(Modifier.weight(1f)) {
                 when {
+                    loading -> Unit
+
                     apps.isEmpty() -> BoxWithConstraints(Modifier.fillMaxSize()) {
                         // A short window (a phone in landscape) still has to fit
                         // the two lines under the art, so the art takes a share
