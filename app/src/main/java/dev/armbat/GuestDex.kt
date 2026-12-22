@@ -92,7 +92,7 @@ import java.util.zip.ZipFile
 object GuestDex {
 
     /** Bump when the rewrite rules or the cache layout change. */
-    private const val CACHE_VERSION = 41
+    private const val CACHE_VERSION = 42
 
     private const val CACHE_MARKER = ".ok"
     private const val DEX_CLASS_LOADER_CLASS = "Ldalvik/system/DexClassLoader;"
@@ -380,6 +380,9 @@ object GuestDex {
         webViewOwners: Set<String>? = null,
         legacySparseArrays: Boolean = false,
     ) {
+        if (normalizeVersion(file)) {
+            ArmbatLog.i("Armbat", "dex version: ${file.name} 036 -> 035")
+        }
         if (packageName.isEmpty()) {
             return
         }
@@ -574,6 +577,28 @@ object GuestDex {
         val broken = if (brokenReferences.isEmpty()) "" else
             ", ${brokenReferences.size} broken references stubbed"
         ArmbatLog.i("Armbat", "dex paths: ${file.name} rewritten$broken")
+    }
+
+    // ART rejects the historical 036 magic; its layout matches 035 and the
+    // checksum and signature do not cover the magic bytes.
+    internal fun normalizeVersion(file: File): Boolean {
+        if (!file.isFile || file.length() < 0x70) {
+            return false
+        }
+        RandomAccessFile(file, "rw").use { raf ->
+            val magic = ByteArray(8)
+            raf.readFully(magic)
+            if (magic[0] != 'd'.code.toByte() || magic[1] != 'e'.code.toByte() ||
+                magic[2] != 'x'.code.toByte() || magic[3] != '\n'.code.toByte() ||
+                magic[4] != '0'.code.toByte() || magic[5] != '3'.code.toByte() ||
+                magic[6] != '6'.code.toByte() || magic[7] != 0.toByte()
+            ) {
+                return false
+            }
+            raf.seek(6)
+            raf.write('5'.code)
+            return true
+        }
     }
 
     /**
