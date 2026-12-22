@@ -350,10 +350,7 @@ class MainActivity : ComponentActivity() {
         intent: Intent,
         requestCode: Int,
         options: Bundle?,
-    ) {
-        if (guest.startGuestActivity(intent, requestCode)) {
-            return
-        }
+    ) = guest.startActivity(intent, requestCode) {
         super.startActivityFromChild(child, intent, requestCode, options)
     }
 

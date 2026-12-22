@@ -1133,13 +1133,15 @@ final class GuestPackageManager extends PackageManager {
 
     @Override
     public java.util.List<android.content.pm.ResolveInfo> queryIntentActivities(android.content.Intent arg0, int arg1) {
-        // Only an intent that names the archive's package: the container hosts
-        // those (GuestLauncher.startGuestActivity), and one that names no
-        // package goes to the platform, which does not know the archive.
+        // The container hosts the archive's activities (GuestLauncher.startActivity).
         if (targetsArchive(arg0)) {
             return components().query(components().getActivities(), arg0, arg1);
         }
-        return base.queryIntentActivities(arg0, arg1);
+        java.util.List<android.content.pm.ResolveInfo> platform =
+                base.queryIntentActivities(arg0, arg1);
+        return namesNoPackage(arg0)
+                ? withArchive(platform, components().query(components().getActivities(), arg0, arg1))
+                : platform;
     }
 
     @Override
@@ -1220,19 +1222,23 @@ final class GuestPackageManager extends PackageManager {
             info.isDefault = true;
             return info;
         }
-        if (targetsArchive(arg0)) {
-            // The platform picks the first match when it ranks above the next;
-            // a tie gets its chooser, which cannot list the archive's activities,
-            // so a tie answers as no match does.
-            java.util.List<android.content.pm.ResolveInfo> found = queryIntentActivities(arg0, arg1);
-            if (found.size() == 1 || (found.size() > 1
-                    && (found.get(0).priority != found.get(1).priority
-                    || found.get(0).isDefault != found.get(1).isDefault))) {
-                return found.get(0);
-            }
-            return null;
+        // An intent that names no package is the platform's first, as a start is.
+        android.content.pm.ResolveInfo platform =
+                targetsArchive(arg0) ? null : base.resolveActivity(arg0, arg1);
+        if (platform != null || !(targetsArchive(arg0) || namesNoPackage(arg0))) {
+            return platform;
         }
-        return base.resolveActivity(arg0, arg1);
+        // The platform picks the first match when it ranks above the next;
+        // a tie gets its chooser, which cannot list the archive's activities,
+        // so a tie answers as no match does.
+        java.util.List<android.content.pm.ResolveInfo> found =
+                components().query(components().getActivities(), arg0, arg1);
+        if (found.size() == 1 || (found.size() > 1
+                && (found.get(0).priority != found.get(1).priority
+                || found.get(0).isDefault != found.get(1).isDefault))) {
+            return found.get(0);
+        }
+        return null;
     }
 
     @Override

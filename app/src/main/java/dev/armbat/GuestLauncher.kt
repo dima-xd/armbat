@@ -4,6 +4,7 @@ import android.app.Activity
 import android.app.Application
 import android.app.Instrumentation
 import android.app.Service
+import android.content.ActivityNotFoundException
 import android.content.BroadcastReceiver
 import android.content.ComponentName
 import android.content.ContentResolver
@@ -292,7 +293,7 @@ class GuestLauncher(private val host: Activity) {
         private val guestLibraryDir: String?,
         private val guestToken: IBinder?,
         private val guestPackage: String,
-        private val startGuest: (Intent) -> Boolean,
+        private val startOwn: (Intent, () -> Unit) -> Unit,
     ) : ContextWrapper(base) {
         private var guestTheme: Resources.Theme? = null
 
@@ -1063,15 +1064,11 @@ class GuestLauncher(private val host: Activity) {
          * helper only holds; Activity.startActivity goes through the guest
          * Instrumentation, this is the same rule for the other door.
          */
-        override fun startActivity(intent: Intent) {
-            if (startGuest(intent)) return
-            super.startActivity(intent)
-        }
+        override fun startActivity(intent: Intent) =
+            startOwn(intent) { super.startActivity(intent) }
 
-        override fun startActivity(intent: Intent, options: android.os.Bundle?) {
-            if (startGuest(intent)) return
-            super.startActivity(intent, options)
-        }
+        override fun startActivity(intent: Intent, options: android.os.Bundle?) =
+            startOwn(intent) { super.startActivity(intent, options) }
 
         /**
          * A receiver registered for a non-system broadcast must name EXPORTED or
@@ -1779,14 +1776,24 @@ class GuestLauncher(private val host: Activity) {
             requestCode: Int,
             options: android.os.Bundle?,
         ): Instrumentation.ActivityResult? {
-            if (startGuestActivity(intent, requestCode)) {
-                return null
+            startActivity(intent, requestCode) {
+                startOnHost(who, target, intent, requestCode, options)
             }
+            return null
+        }
+
+        private fun startOnHost(
+            who: Context,
+            target: Any?,
+            intent: Intent,
+            requestCode: Int,
+            options: android.os.Bundle?,
+        ) {
             ArmbatLog.i(TAG, "guest startActivity leaves the container: $intent")
             val activity = who as? Activity
             if (requestCode < 0 || activity == null) {
                 host.startActivity(intent, options)
-                return null
+                return
             }
             val hostCode = allocateExternalRequestCode()
             externalRequests[hostCode] = ExternalRequest(
@@ -1801,7 +1808,6 @@ class GuestLauncher(private val host: Activity) {
                 externalRequests.remove(hostCode)
                 throw error
             }
-            return null
         }
     }
 
@@ -2157,7 +2163,7 @@ class GuestLauncher(private val host: Activity) {
             prepared.libraryDir,
             hostToken,
             prepared.packageName,
-            startGuest = { startGuestActivity(it, -1) },
+            startOwn = { intent, platform -> startActivity(intent, -1, platform) },
         )
         // The archive's own libraries are mapped here and not on the thread that
         // read the dex: mapping runs their initializers, and native code that
@@ -3088,6 +3094,29 @@ class GuestLauncher(private val host: Activity) {
     }
 
     /**
+     * Starts one of the archive's own activities in the container, or anything
+     * else with [platform], the call the archive made.
+     *
+     * A link with a scheme of the archive's own names no package: Punch Hero
+     * opens its game screen with gamevil://. On a device the archive is
+     * installed and answers it, so here it is asked once the platform has found
+     * no activity.
+     */
+    fun startActivity(intent: Intent, requestCode: Int, platform: () -> Unit) {
+        if (startGuestActivity(intent, requestCode)) {
+            return
+        }
+        try {
+            platform()
+        } catch (missing: ActivityNotFoundException) {
+            val own = session?.let { resolvedActivity(it, intent) } ?: throw missing
+            if (!startGuestActivity(Intent(intent).setComponent(own), requestCode)) {
+                throw missing
+            }
+        }
+    }
+
+    /**
      * Hosts an intent that names one of the archive's own activities.
      *
      * The archive is not installed, so the platform has no record of its
@@ -3193,13 +3222,17 @@ class GuestLauncher(private val host: Activity) {
      * The platform does not know the archive and answers such an intent with
      * ActivityNotFoundException; the guest's package manager resolves it from
      * the manifest, as a start does on a device (MATCH_DEFAULT_ONLY), and an
-     * alias starts its target. An intent that names no package stays the
-     * platform's.
+     * alias starts its target. An intent that names no package is the
+     * platform's first (see [startActivity]).
      */
     private fun implicitGuestActivity(session: Session, intent: Intent): ComponentName? {
         if (intent.`package` != session.prepared.packageName) {
             return null
         }
+        return resolvedActivity(session, intent)
+    }
+
+    private fun resolvedActivity(session: Session, intent: Intent): ComponentName? {
         val info = session.context.packageManager
             .resolveActivity(intent, android.content.pm.PackageManager.MATCH_DEFAULT_ONLY)
             ?.activityInfo ?: return null
