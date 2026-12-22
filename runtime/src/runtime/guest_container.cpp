@@ -1254,9 +1254,13 @@ struct GuestContainer::Impl {
         const std::string guest_shared_root = shared_root;
         const std::string host_shared_dir =
             guest_shared_root.empty() ? std::string() : guest_shared_root + "/";
-        // <data dir>/lib in both spellings, built once: the mapper runs for
-        // every path the guest names.
-        const std::array<std::string, 2> lib_links{host_data_dir + "lib", data_alias + "lib"};
+        // <data dir>/lib in every spelling, built once: the mapper runs for
+        // every path the guest names. The first two are the container's, the
+        // next two the archive's own, and the last is what GuestDex turns the
+        // archive's own into in its Java code.
+        const std::array<std::string, 5> lib_links{
+            host_data_dir + "lib", data_alias + "lib", "/data/data/" + guest_package + "/lib",
+            "/data/user/0/" + guest_package + "/lib", data_root + "/lib"};
         kernel->SetPathMapper([this, host_data_dir, data_alias, lib_links, cache_dir,
                                cpu_info_path, proc_stat_path, cpu_topology_path, guest_package,
                                guest_obb_root, guest_external_root, guest_shared_root,
@@ -1277,7 +1281,7 @@ struct GuestContainer::Impl {
             // libunity from ApplicationInfo.dataDir + "/lib". Every guest is a
             // 32-bit application, but the data directory it is handed is the
             // container's, which has no such link because the container is
-            // 64-bit. In either spelling, that lib is the archive's libraries.
+            // 64-bit. In any spelling, that lib is the archive's libraries.
             for (const std::string& link : lib_links) {
                 if (path.compare(0, link.size(), link) == 0 &&
                     (path.size() == link.size() || path[link.size()] == '/')) {
