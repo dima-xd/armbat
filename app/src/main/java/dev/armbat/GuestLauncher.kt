@@ -54,6 +54,7 @@ import java.security.MessageDigest
 import java.util.concurrent.ConcurrentHashMap
 import java.util.zip.ZipFile
 import kotlin.math.min
+import kotlin.math.roundToInt
 
 /**
  * Runs an APK's Java part inside this process.
@@ -1309,8 +1310,20 @@ class GuestLauncher(private val host: Activity) {
                 }
                 val scaleX = ancestorX * surface.width / frame.width()
                 val scaleY = ancestorY * surface.height / frame.height()
-                layers.setPosition(control, location[0].toFloat(), location[1].toFloat())
-                layers.setScale(control, scaleX, scaleY)
+                if (Build.VERSION.SDK_INT >= 33) {
+                    layers.setPosition(control, location[0].toFloat(), location[1].toFloat())
+                    layers.setScale(control, scaleX, scaleY)
+                } else {
+                    // setPosition and setScale are API 33; setGeometry covers releases below.
+                    val right = location[0] + (frame.width() * scaleX).roundToInt()
+                    val bottom = location[1] + (frame.height() * scaleY).roundToInt()
+                    layers.setGeometry(
+                        control,
+                        null,
+                        Rect(location[0], location[1], right, bottom),
+                        Surface.ROTATION_0,
+                    )
+                }
                 placed++
             }
             if (placed == 0) {
