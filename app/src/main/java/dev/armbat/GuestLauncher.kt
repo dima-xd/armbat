@@ -45,6 +45,7 @@ import com.android.tools.smali.dexlib2.AccessFlags
 import com.android.tools.smali.dexlib2.DexFileFactory
 import com.android.tools.smali.dexlib2.Opcodes
 import dalvik.system.DexClassLoader
+import org.lsposed.hiddenapibypass.HiddenApiBypass
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
@@ -1563,6 +1564,13 @@ class GuestLauncher(private val host: Activity) {
     private var worldLoaded = false
 
     /**
+     * Whether start applied the archive's own SparseArray bounds check. The
+     * switch is process-wide, and in the embedded mode the process is the
+     * launcher's, so [destroy] gives the container its own value back.
+     */
+    private var sparseBoundsApplied = false
+
+    /**
      * The service this launcher started, and the binding that ties the service
      * to it.
      *
@@ -1861,9 +1869,9 @@ class GuestLauncher(private val host: Activity) {
             host.requestedOrientation = activity.screenOrientation
         }
 
-        // The archive's own target SDK, read before anything native happens: the
-        // guest's linker needs it to keep the behaviour this build was tested
-        // against.
+        // The archive's own target SDK, read before its dex is prepared and
+        // before anything native happens: both the dex rewrite and the guest's
+        // linker need it to keep the behaviour this build was tested against.
         val targetSdk = activity.applicationInfo?.targetSdkVersion ?: 0
         val dexFiles = GuestDex.prepare(
             host,
@@ -1873,6 +1881,7 @@ class GuestLauncher(private val host: Activity) {
             GuestStorage.obbDir(archivePackage),
             onStage = ::stage,
             legacyWebView = targetSdk < 18,
+            legacySparseArrays = GuestDex.wantsLegacySparseArrays(targetSdk),
         )
         if (dexFiles.isEmpty()) {
             throw IllegalStateException(host.getString(R.string.error_no_dex))
@@ -2067,6 +2076,20 @@ class GuestLauncher(private val host: Activity) {
             GuestImage.mode(host, prepared.packageName),
             GuestImage.record(host, prepared.packageName),
         )
+        // Since Android 10 an index past the end of a SparseArray throws, but
+        // only for an application that targets 10 or later: ActivityThread
+        // sets UtilConfig from the targetSdkVersion when it binds the
+        // application, and this process was bound as the container. Apply the
+        // archive's own target before any of its code runs. Fieldrunners 2
+        // (target 26) reads valueAt(pointerId) on an empty array for its first
+        // touch and expects null.
+        if (prepared.targetSdk > 0) {
+            val checked = prepared.targetSdk >= Build.VERSION_CODES.Q
+            if (setSparseArrayBounds(checked)) {
+                sparseBoundsApplied = true
+                ArmbatLog.i(TAG, "guest sparse array bounds checked=$checked")
+            }
+        }
         // Guest code reads /proc/self/cmdline to learn which of its own
         // processes it runs in. A component the archive declares in another
         // process is hosted here, in the container's single one, so that file
@@ -3563,10 +3586,29 @@ class GuestLauncher(private val host: Activity) {
             }
             GuestService.stop(host, service)
         }
+        // The bounds check is process-wide: a process that outlives the session
+        // goes back to the value ActivityThread set from the container's target.
+        if (sparseBoundsApplied) {
+            sparseBoundsApplied = false
+            val checked = host.applicationInfo.targetSdkVersion >= Build.VERSION_CODES.Q
+            if (setSparseArrayBounds(checked)) {
+                ArmbatLog.i(TAG, "container sparse array bounds restored checked=$checked")
+            }
+        }
         // A session that never built a world leaves the process usable.
         releaseWorld()
         endWorld()
     }
+
+    /** Sets UtilConfig's switch as ActivityThread does at bind; false if it could not. */
+    private fun setSparseArrayBounds(checked: Boolean): Boolean =
+        runCatching {
+            HiddenApiBypass.getDeclaredMethod(
+                Class.forName("android.util.UtilConfig"),
+                "setThrowExceptionForUpperArrayOutOfBounds",
+                java.lang.Boolean.TYPE,
+            ).invoke(null, checked)
+        }.onFailure { ArmbatLog.w(TAG, "guest sparse array bounds: $it") }.isSuccess
 
     /**
      * Gives up the process-wide claim when nothing was built.
@@ -4345,7 +4387,10 @@ class GuestLauncher(private val host: Activity) {
         val obb = GuestStorage.obbDir(packageName)
         val cpuInfo = File(host.codeCacheDir, "cpuinfo").absolutePath
         val legacyWebView = prepared.targetSdk < 18
-        val rewriteKey = GuestDex.rewriteKey(packageName, data, obb, cpuInfo, legacyWebView)
+        val legacySparseArrays = GuestDex.wantsLegacySparseArrays(prepared.targetSdk)
+        val rewriteKey = GuestDex.rewriteKey(
+            packageName, data, obb, cpuInfo, legacyWebView, legacySparseArrays,
+        )
         val directory = File(root, "memory-$key-$rewriteKey")
         val target = File(directory, "classes.dex")
         if (target.isFile) {
@@ -4364,6 +4409,7 @@ class GuestLauncher(private val host: Activity) {
                 obb,
                 cpuInfo,
                 legacyWebView = legacyWebView,
+                legacySparseArrays = legacySparseArrays,
             )
             if (!temporary.renameTo(target)) {
                 target.delete()
