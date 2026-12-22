@@ -25,7 +25,7 @@ nothing is patched and nothing is installed.
 | F-Droid | [f-droid.org/packages/dev.armbat](https://f-droid.org/packages/dev.armbat/) |
 | Stable | [releases/latest](https://github.com/dima-xd/armbat/releases/latest) |
 | Nightly | [releases/tag/nightly](https://github.com/dima-xd/armbat/releases/tag/nightly) |
-| Every build and changelog | [armbat.dev/builds](https://armbat.dev//builds) |
+| Every build and changelog | [armbat.dev/builds](https://armbat.dev/builds) |
 
 The app can also switch between the two channels in its settings.
 
@@ -58,7 +58,7 @@ All of these run on a phone with no 32-bit ABI at all.
 ## Compatibility
 
 Games are checked one at a time on real hardware, and the reports are collected on
-the site: [armbat.dev/compatibility](https://armbat.dev//compatibility).
+the site: [armbat.dev/compatibility](https://armbat.dev/compatibility).
 If something runs for you and is missing from that list, add a report with the
 [game compatibility template](https://github.com/dima-xd/armbat/issues/new?template=game_compatibility.yml).
 A log from a game that fails is just as useful as one from a game that works.
@@ -298,7 +298,7 @@ Armbat is developed in spare time. If it is useful to you:
 
 ## Community
 
-- Website: [armbat.dev](https://armbat.dev//)
+- Website: [armbat.dev](https://armbat.dev/)
 - Discord: [discord.gg/dSpQ7XamWT](https://discord.gg/dSpQ7XamWT)
 - Bugs and game reports: [issues](https://github.com/dima-xd/armbat/issues)
 
