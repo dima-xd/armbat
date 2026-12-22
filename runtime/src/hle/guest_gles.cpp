@@ -2104,6 +2104,14 @@ std::uint64_t GraphicsRejectedBuffers() {
     return g_rejected_buffers.load(std::memory_order_relaxed);
 }
 
+bool CurrentContextIsEs3() {
+    static const auto function = Gl<const unsigned char* (*)(unsigned int)>("glGetString");
+    const auto* version = function != nullptr
+                              ? reinterpret_cast<const char*>(function(0x1f02 /* GL_VERSION */))
+                              : nullptr;
+    return version != nullptr && std::strncmp(version, "OpenGL ES 3", 11) == 0;
+}
+
 // Runs after every link and costs one status query when it succeeded. When the
 // driver refused it and the attached shaders declare one uniform at different
 // precisions, declares it at the highest of them the fragment stage supports and

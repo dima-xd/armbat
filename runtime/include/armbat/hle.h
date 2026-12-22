@@ -263,6 +263,11 @@ void RegisterGlesFunctions(HleRegistry& registry);
 // here for tests/gles_precision_test.cpp.
 void MatchUniformPrecision(unsigned int program, void (*link)(unsigned int));
 
+// Whether the driver's own GL_VERSION says the context current on this thread
+// is ES 3.x. A driver may answer a request for 2.0 with one, and its
+// eglQueryContext can still say 2.
+bool CurrentContextIsEs3();
+
 // The sensor API (android/sensor.h). The host's own sensors are pumped on a
 // thread of the container's and copied into the queues the guest created, so the
 // archive sees the device's accelerometer and gyroscope instead of a null
