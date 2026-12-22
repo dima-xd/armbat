@@ -2110,6 +2110,32 @@ void RegisterAndroidFunctions(HleRegistry& registry) {
         Log(line);
         call.Return(static_cast<std::uint32_t>(result));
     });
+    registry.Add("eglGetConfigs", [](HleCall& call) {
+        using Function = int (*)(void*, void**, int, int*);
+        const auto function = reinterpret_cast<Function>(EglSymbol("eglGetConfigs"));
+        // Without a list only the number of configurations is asked for.
+        const bool listed = call.Arg(1) != 0;
+        const int count = std::clamp(static_cast<int>(call.Arg(2)), 0, 4096);
+        std::vector<void*> configs(static_cast<std::size_t>(count) + 1, nullptr);
+        int found = 0;
+        const int result = function != nullptr
+                               ? function(LookupHostHandle(call.Arg(0)),
+                                          listed ? configs.data() : nullptr, count, &found)
+                               : 0;
+        if (result != 0) {
+            std::vector<std::uint32_t> handles;
+            for (int i = 0; listed && i < std::min(found, count); ++i) {
+                handles.push_back(RegisterHostHandle(configs[static_cast<std::size_t>(i)]));
+            }
+            if (!handles.empty()) {
+                call.CopyOut(call.Arg(1), handles.data(), handles.size() * sizeof(std::uint32_t));
+            }
+            if (call.Arg(3) != 0) {
+                call.CopyOut(call.Arg(3), &found, sizeof(found));
+            }
+        }
+        call.Return(static_cast<std::uint32_t>(result));
+    });
     registry.Add("eglGetConfigAttrib", [](HleCall& call) {
         using Function = int (*)(void*, void*, int, int*);
         const auto function = reinterpret_cast<Function>(EglSymbol("eglGetConfigAttrib"));
