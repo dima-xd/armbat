@@ -69,11 +69,25 @@ object GuestStorage {
     private val DATA_FOLDERS = listOf("files", "cache", "databases", "shared_prefs")
 
     /**
+     * Marks the whole tree as non-media so cached game images stay out of the
+     * gallery, matching what a real Android/data directory does.
+     */
+    fun silence() {
+        val root = root()
+        root.mkdirs()
+        val marker = File(root, ".nomedia")
+        if (!marker.exists()) {
+            runCatching { marker.writeText("") }
+        }
+    }
+
+    /**
      * Creates the directories an application expects to exist before it writes
      * into them, so a user can drop an obb or a save in place before the game
      * has ever been started.
      */
     fun ensure(packageName: String) {
+        silence()
         if (packageName.isEmpty()) {
             return
         }
