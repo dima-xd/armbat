@@ -1,4 +1,4 @@
-[English](README.md) · 中文 · [网站](https://armbat.arcueid.space/zh/) · [Discord](https://discord.gg/dSpQ7XamWT)
+[English](README.md) · 中文 · [网站](https://armbat.dev/zh/) · [Discord](https://discord.gg/dSpQ7XamWT)
 
 [![最新版本](https://img.shields.io/github/v/release/dima-xd/armbat?sort=semver&label=release)](https://github.com/dima-xd/armbat/releases/latest)
 [![下载量](https://img.shields.io/github/downloads/dima-xd/armbat/total?label=downloads)](https://github.com/dima-xd/armbat/releases)
@@ -23,7 +23,7 @@ Armbat 让 32 位 ARM 的 Android 游戏运行在已经不支持它们的手机�
 | F-Droid | [f-droid.org/packages/dev.armbat](https://f-droid.org/packages/dev.armbat/) |
 | 稳定版 | [releases/latest](https://github.com/dima-xd/armbat/releases/latest) |
 | 每日构建 | [releases/tag/nightly](https://github.com/dima-xd/armbat/releases/tag/nightly) |
-| 所有构建与更新日志 | [armbat.arcueid.space](https://armbat.arcueid.space/zh) |
+| 所有构建与更新日志 | [armbat.dev](https://armbat.dev/zh) |
 
 应用内也可以在设置里切换这两个通道。
 
@@ -51,7 +51,7 @@ Armbat 让 32 位 ARM 的 Android 游戏运行在已经不支持它们的手机�
 ## 兼容性
 
 游戏是在真机上逐个验证的，报告收集在网站上：
-[armbat.arcueid.space/compatibility](https://armbat.arcueid.space/zh/compatibility)。
+[armbat.dev/compatibility](https://armbat.dev/zh/compatibility)。
 如果你跑通了列表里没有的游戏，可以用
 [游戏兼容性模板](https://github.com/dima-xd/armbat/issues/new?template=game_compatibility.yml)
 提交报告。失败游戏的日志和成功游戏的一样有用。
@@ -253,7 +253,7 @@ Armbat 是在业余时间开发的。如果它对你有用：
 
 ## 社区
 
-- 网站：[armbat.arcueid.space](https://armbat.arcueid.space/zh/)
+- 网站：[armbat.dev](https://armbat.dev/zh/)
 - Discord：[discord.gg/dSpQ7XamWT](https://discord.gg/dSpQ7XamWT)
 - 缺陷与游戏报告：[issues](https://github.com/dima-xd/armbat/issues)
 
