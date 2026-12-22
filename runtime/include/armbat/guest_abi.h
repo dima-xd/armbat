@@ -1,5 +1,7 @@
 #pragma once
 
+#include <sys/stat.h>
+
 #include <cstddef>
 #include <cstdint>
 #include <ctime>
@@ -118,6 +120,17 @@ struct GuestItimerspec {
 };
 
 static_assert(sizeof(GuestItimerspec) == 16, "ARM EABI itimerspec must be 16 bytes");
+
+// The part of 32-bit ARM `struct sigevent` the kernel reads. The guest's C
+// library passes 64 bytes, of which the rest is padding.
+struct GuestSigevent {
+    std::uint32_t value;
+    std::int32_t signal;
+    std::int32_t notify;
+    std::int32_t thread_id;
+};
+
+static_assert(sizeof(GuestSigevent) == 16, "ARM EABI sigevent starts with four words");
 
 // 32-bit ARM `struct rusage` (72 bytes): two timevals, then 14 32-bit longs.
 struct GuestRusage {

@@ -55,10 +55,12 @@
 #include "armbat/a32_machine.h"
 #include "armbat/guest_abi.h"
 #include "armbat/guest_arena.h"
+#include "armbat/guest_container.h"
 #include "armbat/guest_modules.h"
 #include "armbat/guest_properties.h"
 #include "armbat/guest_pthread.h"
 #include "armbat/guest_signal.h"
+#include "armbat/guest_timer.h"
 #include "armbat/fuse_names.h"
 #include "armbat/guest_stdio.h"
 #include "armbat/trace.h"
@@ -246,6 +248,7 @@ enum SyscallNumber : std::uint32_t {
     kSysRtSigreturn = 173,
     kSysRtSigaction = 174,
     kSysRtSigprocmask = 175,
+    kSysRtSigtimedwait = 177,
     kSysRtSigsuspend = 179,
     kSysPread64 = 180,
     kSysPwrite64 = 181,
@@ -265,6 +268,11 @@ enum SyscallNumber : std::uint32_t {
     kSysEpollCtl = 251,
     kSysEpollWait = 252,
     kSysSetTidAddress = 256,
+    kSysTimerCreate = 257,
+    kSysTimerSettime = 258,
+    kSysTimerGettime = 259,
+    kSysTimerGetoverrun = 260,
+    kSysTimerDelete = 261,
     kSysClockGettime = 263,
     kSysClockGetres = 264,
     kSysTgkill = 268,
@@ -441,6 +449,7 @@ const char* SyscallLabel(std::uint32_t number) {
         case kSysRtSigprocmask: return "rt_sigprocmask";
         case kSysSigprocmask: return "sigprocmask";
         case kSysRtSigaction: return "rt_sigaction";
+        case kSysRtSigtimedwait: return "rt_sigtimedwait";
         case kSysGetrandom: return "getrandom";
         case kSysStat64: return "stat64";
         case kSysFstat64: return "fstat64";
@@ -3590,6 +3599,87 @@ std::int32_t GuestKernel::Dispatch(std::uint32_t number, const std::uint32_t* ar
         return -EINTR;
     }
 
+    case kSysRtSigtimedwait: {
+        // Takes a signal of the set off the queue, blocked or not, without
+        // running its handler. The guest's C library runs the thread of a
+        // SIGEV_THREAD timer on it, and sigwait().
+        const std::uint32_t set = args[0];
+        const std::uint32_t info_out = args[1];
+        const std::uint32_t timeout = args[2];
+        const std::uint32_t size = std::min<std::uint32_t>(args[3], sizeof(std::uint64_t));
+        if (!arena_.IsMapped(set, size)) {
+            return -EFAULT;
+        }
+        std::uint64_t wanted = 0;
+        std::memcpy(&wanted, arena_.Ptr(set), size);
+        std::int64_t nanoseconds = -1;
+        if (timeout != 0) {
+            if (!arena_.IsMapped(timeout, sizeof(GuestTimespec))) {
+                return -EFAULT;
+            }
+            GuestTimespec guest{};
+            std::memcpy(&guest, arena_.Ptr(timeout), sizeof(guest));
+            if (guest.seconds < 0 || guest.nanoseconds < 0 || guest.nanoseconds >= 1000000000) {
+                return -EINVAL;
+            }
+            nanoseconds = guest.seconds * 1000000000LL + guest.nanoseconds;
+        }
+        A32Machine& waiter = CallingMachine(machine_);
+        const auto started = std::chrono::steady_clock::now();
+        for (;;) {
+            // The ticket first: a signal queued after the look at the queue
+            // moves it, and the wait below returns.
+            const std::uint32_t ticket = waiter.SignalTicket();
+            if (const GuestSignalInfo taken = waiter.TakePendingSignal(wanted);
+                taken.signal != 0) {
+                NoteGuestTimerSignal(taken);
+                const auto info = GuestSiginfo(taken);
+                if (info_out != 0 && !WriteGuest(info_out, info.data(), sizeof(info))) {
+                    return -EFAULT;
+                }
+                return static_cast<std::int32_t>(taken.signal);
+            }
+            if (waiter.HasPendingSignal()) {
+                waiter.RunSafePoint();
+                return -EINTR;
+            }
+            std::int64_t left = nanoseconds;
+            if (nanoseconds >= 0) {
+                left -= std::chrono::nanoseconds(std::chrono::steady_clock::now() - started)
+                            .count();
+            }
+            if ((nanoseconds >= 0 && left <= 0) || !waiter.WaitForSignal(ticket, left)) {
+                return -EAGAIN;
+            }
+        }
+    }
+
+    case kSysTimerCreate: {
+        const std::uint32_t event = args[1];
+        const std::uint32_t id_out = args[2];
+        if (!arena_.IsMapped(id_out, sizeof(std::uint32_t)) ||
+            (event != 0 && !arena_.IsMapped(event, sizeof(GuestSigevent)))) {
+            return -EFAULT;
+        }
+        GuestSigevent guest{};
+        if (event != 0) {
+            std::memcpy(&guest, arena_.Ptr(event), sizeof(guest));
+        }
+        std::uint32_t id = 0;
+        const std::int32_t result = CreateGuestTimer(static_cast<clockid_t>(args[0]),
+                                                     event != 0 ? &guest : nullptr, &id);
+        if (result == 0) {
+            std::memcpy(arena_.Ptr(id_out), &id, sizeof(id));
+        }
+        return result;
+    }
+
+    case kSysTimerGetoverrun:
+        return GetGuestTimerOverrun(args[0]);
+
+    case kSysTimerDelete:
+        return DeleteGuestTimer(args[0]);
+
     case kSysRtSigreturn: {
         std::uint32_t restored_r0 = 0;
         if (!RestoreGuestSynchronousSignal(CallingMachine(machine_), &restored_r0)) {
@@ -4075,10 +4165,12 @@ std::int32_t GuestKernel::Dispatch(std::uint32_t number, const std::uint32_t* ar
         if (signal < 0 || signal >= 65) {
             return -EINVAL;
         }
-        if (HasGuestSignalHandler(signal)) {
+        if (HasGuestSignalHandler(signal) || GuestSignalBlocked(target, signal)) {
             // A conservative collector stops threads with exactly this call, so
             // a dropped signal is not a missing feature: it is a hang.
-            return SendGuestSignal(target, signal) ? 0 : -ESRCH;
+            return SendGuestSignal(target, {static_cast<std::uint32_t>(signal), SI_TKILL})
+                       ? 0
+                       : -ESRCH;
         }
         // No handler installed, so the default action decides. Linux ends the
         // process for every signal whose default is "terminate", and a guest
@@ -5043,6 +5135,8 @@ std::int32_t GuestKernel::Dispatch(std::uint32_t number, const std::uint32_t* ar
         return fd < 0 ? -errno : fd;
     }
 
+    // The two take the same arguments, but for what the first one names.
+    case kSysTimerSettime:
     case kSysTimerfdSettime: {
         const int fd = static_cast<int>(args[0]);
         const int flags = static_cast<int>(args[1]);
@@ -5060,7 +5154,12 @@ std::int32_t GuestKernel::Dispatch(std::uint32_t number, const std::uint32_t* ar
         host.it_interval = ToHostTimespec(guest.interval);
         host.it_value = ToHostTimespec(guest.value);
         struct itimerspec previous{};
-        if (::timerfd_settime(fd, flags, &host, &previous) != 0) {
+        if (number == kSysTimerSettime) {
+            const std::int32_t result = SetGuestTimer(args[0], flags, host, &previous);
+            if (result != 0) {
+                return result;
+            }
+        } else if (::timerfd_settime(fd, flags, &host, &previous) != 0) {
             return -errno;
         }
         if (old_value != 0) {
@@ -5071,6 +5170,7 @@ std::int32_t GuestKernel::Dispatch(std::uint32_t number, const std::uint32_t* ar
         return 0;
     }
 
+    case kSysTimerGettime:
     case kSysTimerfdGettime: {
         const int fd = static_cast<int>(args[0]);
         const std::uint32_t buffer = args[1];
@@ -5078,7 +5178,12 @@ std::int32_t GuestKernel::Dispatch(std::uint32_t number, const std::uint32_t* ar
             return -EFAULT;
         }
         struct itimerspec host{};
-        if (::timerfd_gettime(fd, &host) != 0) {
+        if (number == kSysTimerGettime) {
+            const std::int32_t result = GetGuestTimer(args[0], &host);
+            if (result != 0) {
+                return result;
+            }
+        } else if (::timerfd_gettime(fd, &host) != 0) {
             return -errno;
         }
         const GuestItimerspec guest{FromHostTimespec(host.it_interval),
@@ -5127,6 +5232,7 @@ std::int32_t GuestKernel::Dispatch(std::uint32_t number, const std::uint32_t* ar
         start.regs[0] = 0;  // the child of clone() sees a return value of zero
         start.regs[13] = child_stack;
         start.clear_tid = (flags & kCloneChildCleartid) != 0 ? child_tid : 0;
+        start.blocked_signals = CallingMachine(machine_).BlockedSignals();
         start.thumb = CallingMachine(machine_).Thumb();
         const std::uint32_t tid = thread_spawner_(start);
         if (tid == 0) {
@@ -5160,6 +5266,7 @@ std::int32_t GuestKernel::Dispatch(std::uint32_t number, const std::uint32_t* ar
         start.entry = caller.Reg(15);
         start.sp = caller.Reg(13);
         start.tls = caller.TlsBase();
+        start.blocked_signals = caller.BlockedSignals();
         start.thumb = caller.Thumb();
         start.regs[0] = 0;
         start.token = state;

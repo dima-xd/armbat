@@ -376,6 +376,7 @@ struct GuestContainer::Impl {
             child->CopySvcHandlersFrom(*machine);
             child->CopySafePointHandlerFrom(*machine);
             child->SetReturnTrap(machine->ReturnTrap());
+            child->SetBlockedSignals(start.blocked_signals);
             {
                 const std::lock_guard lock(spawned_mutex);
                 spawned.push_back(child);
@@ -386,13 +387,14 @@ struct GuestContainer::Impl {
             std::future<std::uint32_t> tid = tid_ready->get_future();
             std::thread([this, child, start, tid_ready] {
                 const std::uint32_t self = static_cast<std::uint32_t>(::gettid());
+                // Before the parent learns the tid: it may signal it at once.
+                armbat::RegisterLiveGuestThread(*child);
                 tid_ready->set_value(self);
                 kernel->PrepareThread(start.clear_tid);
                 kernel->AttachCloneToken(start.token);
                 ARMBAT_LOG_INFO("Armbat",
                                     "clone: tid=%u entry=0x%08x sp=0x%08x tls=0x%08x thumb=%d",
                                     self, start.entry, start.sp, start.tls, start.thumb ? 1 : 0);
-                armbat::RegisterLiveGuestThread(*child);
                 child->EnterClonedThread(start.regs, start.entry, start.sp, start.tls,
                                          start.thumb);
                 armbat::UnregisterLiveGuestThread(*child);
@@ -2698,12 +2700,10 @@ std::string GuestContainer::LoadApk(const std::string& apk_path, const std::stri
     return report;
 }
 
-std::uint32_t RouteGuestSignal(std::uint32_t tid, int signal) {
-    if (tid == 0) {
-        return 0;
-    }
-    std::lock_guard lock(g_context_routing_mutex);
-    std::uint32_t target = tid;
+namespace {
+
+// With g_context_routing_mutex held.
+std::uint32_t RoutedThread(std::uint32_t tid) {
     for (std::uint32_t i = 0; i < kWorkerSlotLimit; ++i) {
         if (g_lender_tid[i].load(std::memory_order_acquire) != tid) {
             continue;
@@ -2713,10 +2713,21 @@ std::uint32_t RouteGuestSignal(std::uint32_t tid, int signal) {
         // idle borrower sits in host/Java code and will never reach a guest safe
         // point, so the parked lender has to run the handler instead.
         if (borrower != 0 && g_borrower_guest_depth[i].load(std::memory_order_acquire) != 0) {
-            target = borrower;
+            return borrower;
         }
         break;
     }
+    return tid;
+}
+
+}  // namespace
+
+std::uint32_t RouteGuestSignal(std::uint32_t tid, const GuestSignalInfo& signal) {
+    if (tid == 0) {
+        return 0;
+    }
+    const std::lock_guard lock(g_context_routing_mutex);
+    const std::uint32_t target = RoutedThread(tid);
     if (FindLiveGuestThread(target) == nullptr) {
         return 0;
     }
@@ -2724,10 +2735,15 @@ std::uint32_t RouteGuestSignal(std::uint32_t tid, int signal) {
     return target;
 }
 
-std::uint32_t TakeGuestSignalForDelivery(A32Machine& machine) {
+bool GuestSignalBlocked(std::uint32_t tid, int signal) {
     const std::lock_guard lock(g_context_routing_mutex);
-    const std::uint32_t signal = machine.TakePendingSignal();
-    if (signal != 0) {
+    return GuestThreadBlocks(RoutedThread(tid), signal);
+}
+
+GuestSignalInfo TakeGuestSignalForDelivery(A32Machine& machine) {
+    const std::lock_guard lock(g_context_routing_mutex);
+    const GuestSignalInfo signal = machine.TakePendingSignal(~machine.BlockedSignals());
+    if (signal.signal != 0) {
         machine.BeginSignalDelivery();
     }
     return signal;

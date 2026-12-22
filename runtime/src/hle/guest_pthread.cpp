@@ -38,8 +38,10 @@ void RegisterLiveGuestThread(A32Machine& machine) {
     UnblockGuestSignalWakeup();
 }
 
-A32Machine* FindLiveGuestThread(std::uint32_t tid) {
-    const std::lock_guard lock(g_live_mutex);
+namespace {
+
+// With g_live_mutex held.
+A32Machine* FindLiveLocked(std::uint32_t tid) {
     // A host thread can own more than one machine: the container's own and one
     // attached for a borrowed context. Only one of them is running the thread,
     // and the other still names it through the tid captured at registration, so
@@ -62,10 +64,14 @@ A32Machine* FindLiveGuestThread(std::uint32_t tid) {
     return nullptr;
 }
 
-void RequestSignalForThread(std::uint32_t tid, int signal) {
-    if (signal <= 0) {
-        return;
-    }
+}  // namespace
+
+A32Machine* FindLiveGuestThread(std::uint32_t tid) {
+    const std::lock_guard lock(g_live_mutex);
+    return FindLiveLocked(tid);
+}
+
+void RequestSignalForThread(std::uint32_t tid, const GuestSignalInfo& signal) {
     const std::lock_guard lock(g_live_mutex);
     // The same thread, every machine it owns. Reading BusyThread and then
     // picking one machine races with the thread finishing a call and entering
@@ -74,9 +80,33 @@ void RequestSignalForThread(std::uint32_t tid, int signal) {
     for (const LiveGuestThread& entry : g_live) {
         if (entry.machine->BusyThread() == tid ||
             static_cast<std::uint32_t>(entry.tid) == tid) {
-            entry.machine->RequestSignal(static_cast<std::uint32_t>(signal));
+            entry.machine->RequestSignal(signal);
         }
     }
+}
+
+bool GuestThreadBlocks(std::uint32_t tid, int signal) {
+    const std::lock_guard lock(g_live_mutex);
+    const A32Machine* const machine = FindLiveLocked(tid);
+    return machine != nullptr && (machine->BlockedSignals() >> (signal - 1) & 1) != 0;
+}
+
+std::uint32_t GuestThreadFor(std::uint32_t preferred, int signal) {
+    std::uint32_t found = 0;
+    const std::lock_guard lock(g_live_mutex);
+    for (const LiveGuestThread& entry : g_live) {
+        const std::uint32_t busy = entry.machine->BusyThread();
+        if (busy == 0 || (entry.machine->BlockedSignals() >> (signal - 1) & 1) != 0) {
+            continue;
+        }
+        if (busy == preferred) {
+            return preferred;
+        }
+        if (found == 0) {
+            found = busy;
+        }
+    }
+    return found != 0 ? found : preferred;
 }
 
 void UnregisterLiveGuestThread(A32Machine& machine) {
@@ -118,6 +148,7 @@ bool WaitsByName(const char* name) {
         "epoll_wait",        "epoll_pwait",              "poll",         "ppoll",
         "select",            "pselect6",                 "read",         "recv",
         "recvfrom",          "recvmsg",                  "accept",       "accept4",
+        "rt_sigtimedwait",
     };
     for (const char* waiting : kWaiting) {
         if (std::strcmp(name, waiting) == 0) {

@@ -86,6 +86,7 @@ public:
         std::uint32_t sp = 0;
         std::uint32_t tls = 0;
         std::uint32_t clear_tid = 0;
+        std::uint64_t blocked_signals = 0;  // the parent's, which a clone inherits
         bool thumb = false;
         // State the kernel attached to this clone (see AttachCloneToken). It
         // travels with the start because the child runs on a host thread of its
