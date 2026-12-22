@@ -713,11 +713,10 @@ std::size_t IndexSize(unsigned type) {
     }
 }
 
-// Per-container GL state. The bindings drive the offset/pointer decision for the
-// vertex and index calls, the string cache exists because the driver's strings
+// Per-container GL state. The string cache exists because the driver's strings
 // live on the host and the guest needs a stable copy in its own address space.
-// Keeping both here means a second container in the same process never sees the
-// previous container's cells or bindings.
+// Keeping it here means a second container in the same process never sees the
+// previous container's cells.
 struct StringCell {
     std::uint32_t address = 0;
     std::string text;
@@ -730,12 +729,8 @@ struct GlesState {
     PendingGlError pending_error;
     std::unordered_map<unsigned int, StringCell> strings;
     std::unordered_map<unsigned long long, StringCell> indexed_strings;
-    std::uint32_t array_buffer = 0;
-    std::uint32_t element_buffer = 0;
-    // A bound pixel buffer turns the pixels argument into an offset, so the two
-    // have to be told apart before anything is range-checked.
-    std::uint32_t unpack_buffer = 0;  // GL_PIXEL_UNPACK_BUFFER
-    std::uint32_t pack_buffer = 0;    // GL_PIXEL_PACK_BUFFER
+    // The guest has bound a pixel pack or unpack buffer: see BoundPixelBuffer.
+    std::atomic<bool> pixel_buffers{false};
     int unpack_alignment = 4;
     int pack_alignment = 4;
     // Pixel store state that moves the first pixel of an image away from the
@@ -765,18 +760,13 @@ struct GlesState {
     };
     // Keyed by buffer object.
     std::unordered_map<unsigned int, Mapping> mappings;
-    // Every binding the driver reports, by target. The four named fields above
-    // are the hot paths; a target the container has no field for still has to be
-    // known, because a mapped range is looked up by the buffer bound to its
-    // target when the guest unmaps it. Both are written only through
-    // SetTrackedBinding, so they cannot disagree.
-    std::unordered_map<unsigned int, unsigned int> bindings;
     // Client-side vertex arrays: the driver dereferences these only at the draw
     // that reads them, so the range has to be checked there, not at the call
     // that sets the pointer.
     struct ClientArray {
         bool enabled = false;
         std::uint32_t pointer = 0;
+        const void* host = nullptr;  // the same pointer as the driver got it
         unsigned int buffer = 0;  // non-zero: the pointer is an offset and the data is safe
         int size = 4;
         unsigned int type = 0x1406;  // GL_FLOAT
@@ -832,6 +822,49 @@ PixelStore PackStoreLocked(const GlesState& state) {
     store.skip_rows = state.pack_skip_rows;
     store.skip_pixels = state.pack_skip_pixels;
     return store;
+}
+
+// The query that reads back a glBindBuffer target, for every buffer target of
+// ES 3.2 (table 6.1). 0 for anything else, which the driver refuses.
+unsigned int BufferBindingQuery(unsigned int target) {
+    switch (target) {
+        case 0x8892: return 0x8894;  // GL_ARRAY_BUFFER
+        case 0x8893: return 0x8895;  // GL_ELEMENT_ARRAY_BUFFER
+        case 0x88eb: return 0x88ed;  // GL_PIXEL_PACK_BUFFER
+        case 0x88ec: return 0x88ef;  // GL_PIXEL_UNPACK_BUFFER
+        case 0x8f36: return 0x8f36;  // GL_COPY_READ_BUFFER, same value as its binding
+        case 0x8f37: return 0x8f37;  // GL_COPY_WRITE_BUFFER, same value as its binding
+        case 0x8c8e: return 0x8c8f;  // GL_TRANSFORM_FEEDBACK_BUFFER
+        case 0x8a11: return 0x8a28;  // GL_UNIFORM_BUFFER
+        case 0x92c0: return 0x92c1;  // GL_ATOMIC_COUNTER_BUFFER
+        case 0x90ee: return 0x90ef;  // GL_DISPATCH_INDIRECT_BUFFER
+        case 0x8f3f: return 0x8f43;  // GL_DRAW_INDIRECT_BUFFER
+        case 0x90d2: return 0x90d3;  // GL_SHADER_STORAGE_BUFFER
+        case 0x8c2a: return 0x8c2a;  // GL_TEXTURE_BUFFER, same value as its binding
+        default: return 0;
+    }
+}
+
+// The buffer bound to `target`, asked of the driver where it is needed. The
+// binding belongs to the current context, and the element buffer to the bound
+// vertex array object, so a record of the guest's glBindBuffer calls is wrong
+// once either is switched: an offset passes for a guest address, or a guest
+// address for an offset.
+std::uint32_t BoundBuffer(unsigned int target) {
+    static const auto get_integer = Gl<void (*)(unsigned int, int*)>("glGetIntegerv");
+    const unsigned int query = BufferBindingQuery(target);
+    int bound = 0;
+    if (query != 0 && get_integer != nullptr) {
+        get_integer(query, &bound);
+    }
+    return static_cast<std::uint32_t>(bound);
+}
+
+// The same for GL_PIXEL_UNPACK_BUFFER and GL_PIXEL_PACK_BUFFER. An ES 2.0
+// context refuses the query, and the guest would read that error as its own, so
+// the driver is asked only once a pixel buffer has been bound.
+std::uint32_t BoundPixelBuffer(const GlesState& state, unsigned int target) {
+    return state.pixel_buffers.load(std::memory_order_relaxed) ? BoundBuffer(target) : 0;
 }
 
 // Largest upload the container copies through the data area. Staging is the
@@ -955,11 +988,7 @@ void UpdateIndexMax(const std::shared_ptr<GlesState>& state, unsigned int target
     if (target != 0x8893) {  // GL_ELEMENT_ARRAY_BUFFER
         return;
     }
-    std::uint32_t name = 0;
-    {
-        const std::lock_guard lock(state->mutex);
-        name = state->element_buffer;
-    }
+    const std::uint32_t name = BoundBuffer(target);
     if (name == 0) {
         return;
     }
@@ -986,11 +1015,7 @@ void UpdateElementData(const std::shared_ptr<GlesState>& state, unsigned int tar
     if (target != 0x8893) {  // GL_ELEMENT_ARRAY_BUFFER
         return;
     }
-    unsigned int name = 0;
-    {
-        const std::lock_guard lock(state->mutex);
-        name = state->element_buffer;
-    }
+    const std::uint32_t name = BoundBuffer(target);
     if (name == 0) {
         return;
     }
@@ -1078,6 +1103,64 @@ bool HasClientArrays(const std::shared_ptr<GlesState>& state) {
            state->legacy_normal.enabled || state->legacy_texcoord.enabled;
 }
 
+// Whether a draw reads attribute `index` through the client pointer `pointer`,
+// as the driver sees it. The record above can be another context's or vertex
+// array object's, and a guest can leave an array enabled that the program in use
+// has no attribute for; a device draws both. Asked only before a draw is refused.
+bool DrawReadsClientArray(unsigned int index, const void* pointer) {
+    static const auto get_attrib =
+        Gl<void (*)(unsigned int, unsigned int, int*)>("glGetVertexAttribiv");
+    static const auto get_pointer =
+        Gl<void (*)(unsigned int, unsigned int, void**)>("glGetVertexAttribPointerv");
+    static const auto get_integer = Gl<void (*)(unsigned int, int*)>("glGetIntegerv");
+    static const auto get_program =
+        Gl<void (*)(unsigned int, unsigned int, int*)>("glGetProgramiv");
+    static const auto get_active =
+        Gl<void (*)(unsigned int, unsigned int, int, int*, int*, unsigned int*, char*)>(
+            "glGetActiveAttrib");
+    static const auto get_location = Gl<int (*)(unsigned int, const char*)>("glGetAttribLocation");
+    if (get_attrib == nullptr || get_pointer == nullptr || get_integer == nullptr ||
+        get_program == nullptr || get_active == nullptr || get_location == nullptr) {
+        return true;
+    }
+    int enabled = 0;
+    int buffer = 0;
+    void* current = nullptr;
+    get_attrib(index, 0x8622 /* GL_VERTEX_ATTRIB_ARRAY_ENABLED */, &enabled);
+    get_attrib(index, 0x889f /* GL_VERTEX_ATTRIB_ARRAY_BUFFER_BINDING */, &buffer);
+    get_pointer(index, 0x8645 /* GL_VERTEX_ATTRIB_ARRAY_POINTER */, &current);
+    if (enabled == 0 || buffer != 0 || current != pointer) {
+        return false;
+    }
+    int program = 0;
+    get_integer(0x8b8d /* GL_CURRENT_PROGRAM */, &program);
+    if (program == 0) {
+        return true;  // a program pipeline, which is not worth taking apart here
+    }
+    int count = 0;
+    get_program(static_cast<unsigned int>(program), 0x8b89 /* GL_ACTIVE_ATTRIBUTES */, &count);
+    for (int i = 0; i < count; ++i) {
+        char name[256] = {};
+        int size = 0;
+        unsigned int type = 0;
+        get_active(static_cast<unsigned int>(program), static_cast<unsigned int>(i),
+                   static_cast<int>(sizeof(name)), nullptr, &size, &type, name);
+        int columns = 1;  // a matrix takes one attribute per column
+        switch (type) {
+            case 0x8b5a: case 0x8b65: case 0x8b66: columns = 2; break;  // GL_FLOAT_MAT2*
+            case 0x8b5b: case 0x8b67: case 0x8b68: columns = 3; break;  // GL_FLOAT_MAT3*
+            case 0x8b5c: case 0x8b69: case 0x8b6a: columns = 4; break;  // GL_FLOAT_MAT4*
+            default: break;
+        }
+        const int first = get_location(static_cast<unsigned int>(program), name);
+        const int at = static_cast<int>(index);
+        if (first >= 0 && at >= first && at < first + columns * size) {
+            return true;
+        }
+    }
+    return false;
+}
+
 // The driver dereferences a client-side array only when the draw runs, so the
 // check belongs here, with the largest vertex index the draw can reach. Only
 // arrays without a buffer object need it: with a buffer bound the driver reads
@@ -1087,13 +1170,14 @@ bool ValidateDrawArrays(HleCall& call, const std::shared_ptr<GlesState>& state,
     if (!bounded) {
         return true;
     }
-    const auto check = [&](const GlesState::ClientArray& array) {
+    // The bytes the draw needs mapped behind an array, 0 when they are.
+    const auto missing = [&](const GlesState::ClientArray& array) -> std::size_t {
         if (!array.enabled || array.buffer != 0 || array.size <= 0) {
-            return true;
+            return 0;
         }
         const std::size_t element = AttributeElementSize(array.type);
         if (element == 0) {
-            return true;
+            return 0;
         }
         const std::uint64_t stride =
             array.stride > 0 ? static_cast<std::uint64_t>(array.stride)
@@ -1101,25 +1185,30 @@ bool ValidateDrawArrays(HleCall& call, const std::shared_ptr<GlesState>& state,
         const std::uint64_t end = static_cast<std::uint64_t>(array.pointer) +
                                   max_index * stride +
                                   static_cast<std::uint64_t>(array.size) * element;
-        if (end > 0xffffffffull) {
-            RejectBuffer(name, array.pointer, 1);
-            return false;
-        }
         const std::size_t length = static_cast<std::size_t>(end - array.pointer);
-        if (call.Mapped(array.pointer, length) == nullptr) {
-            RejectBuffer(name, array.pointer, length);
-            return false;
-        }
-        return true;
+        const bool mapped =
+            end <= 0xffffffffull && call.Mapped(array.pointer, length) != nullptr;
+        return mapped ? 0 : length;
     };
     const std::lock_guard lock(state->mutex);
     for (std::size_t i = 0; i < state->attribs.size(); ++i) {
-        if (!check(state->attribs[i])) {
+        const GlesState::ClientArray& array = state->attribs[i];
+        const std::size_t length = missing(array);
+        if (length != 0 && DrawReadsClientArray(static_cast<unsigned int>(i), array.host)) {
+            RejectBuffer(name, array.pointer, length);
             return false;
         }
     }
-    return check(state->legacy_vertex) && check(state->legacy_color) &&
-           check(state->legacy_normal) && check(state->legacy_texcoord);
+    for (const GlesState::ClientArray* array :
+         {&state->legacy_vertex, &state->legacy_color, &state->legacy_normal,
+          &state->legacy_texcoord}) {
+        const std::size_t length = missing(*array);
+        if (length != 0 && CurrentContextVersion() == 1) {
+            RejectBuffer(name, array->pointer, length);
+            return false;
+        }
+    }
+    return true;
 }
 
 // Largest index in a guest-side index array, or false when the array cannot be
@@ -1155,77 +1244,13 @@ bool ScanClientIndices(HleCall& call, std::uint32_t address, int count, unsigned
     return true;
 }
 
-// The buffer the container believes is bound to target, in the terms the guest
-// uses. Never called while the state mutex is already held elsewhere in a way
-// that matters: every caller takes the lock around it.
-std::uint32_t TrackedBinding(const GlesState& state, unsigned int target) {
-    const auto found = state.bindings.find(target);
-    if (found != state.bindings.end()) {
-        return found->second;
-    }
-    switch (target) {
-        case 0x8892:  // GL_ARRAY_BUFFER
-            return state.array_buffer;
-        case 0x8893:  // GL_ELEMENT_ARRAY_BUFFER
-            return state.element_buffer;
-        case 0x88ec:  // GL_PIXEL_UNPACK_BUFFER
-            return state.unpack_buffer;
-        case 0x88eb:  // GL_PIXEL_PACK_BUFFER
-            return state.pack_buffer;
-        default:
-            return 0;
-    }
-}
-
-// Records what the driver has bound to target. The caller holds the state mutex.
-void SetTrackedBinding(GlesState& state, unsigned int target, std::uint32_t buffer) {
-    state.bindings[target] = buffer;
-    switch (target) {
-        case 0x8892:  // GL_ARRAY_BUFFER
-            state.array_buffer = buffer;
-            break;
-        case 0x8893:  // GL_ELEMENT_ARRAY_BUFFER
-            state.element_buffer = buffer;
-            break;
-        case 0x88ec:  // GL_PIXEL_UNPACK_BUFFER
-            state.unpack_buffer = buffer;
-            break;
-        case 0x88eb:  // GL_PIXEL_PACK_BUFFER
-            state.pack_buffer = buffer;
-            break;
-        default:
-            break;
-    }
-}
-
-// The query that reads back a glBindBuffer target, for every buffer target of
-// ES 3.2 (table 6.1). 0 for anything else, which the driver refuses.
-unsigned int BufferBindingQuery(unsigned int target) {
-    switch (target) {
-        case 0x8892: return 0x8894;  // GL_ARRAY_BUFFER
-        case 0x8893: return 0x8895;  // GL_ELEMENT_ARRAY_BUFFER
-        case 0x88eb: return 0x88ed;  // GL_PIXEL_PACK_BUFFER
-        case 0x88ec: return 0x88ef;  // GL_PIXEL_UNPACK_BUFFER
-        case 0x8f36: return 0x8f36;  // GL_COPY_READ_BUFFER, same value as its binding
-        case 0x8f37: return 0x8f37;  // GL_COPY_WRITE_BUFFER, same value as its binding
-        case 0x8c8e: return 0x8c8f;  // GL_TRANSFORM_FEEDBACK_BUFFER
-        case 0x8a11: return 0x8a28;  // GL_UNIFORM_BUFFER
-        case 0x92c0: return 0x92c1;  // GL_ATOMIC_COUNTER_BUFFER
-        case 0x90ee: return 0x90ef;  // GL_DISPATCH_INDIRECT_BUFFER
-        case 0x8f3f: return 0x8f43;  // GL_DRAW_INDIRECT_BUFFER
-        case 0x90d2: return 0x90d3;  // GL_SHADER_STORAGE_BUFFER
-        case 0x8c2a: return 0x8c2a;  // GL_TEXTURE_BUFFER, same value as its binding
-        default: return 0;
-    }
-}
-
 // The mapping the guest means by glUnmapBuffer(target) or
 // glFlushMappedBufferRange(target): the range on the buffer bound to that target
 // and, when the engine unmapped without rebinding, the only range still open on
 // the target. The caller holds the state mutex.
 bool FindMapping(GlesState& state, unsigned int target, GlesState::Mapping* mapping,
                  unsigned int* owner) {
-    const std::uint32_t buffer = TrackedBinding(state, target);
+    const std::uint32_t buffer = BoundBuffer(target);
     const auto found = state.mappings.find(buffer);
     if (found != state.mappings.end()) {
         *mapping = found->second;
@@ -1279,7 +1304,7 @@ bool ReadBackRange(unsigned int target, std::intptr_t offset, std::intptr_t leng
 // which writes into the buffer bound to the target at that moment. The engine may
 // have rebound the target since it mapped, so the binding is set to the mapped
 // buffer for the duration of the upload and put back afterwards.
-void UploadMappedRange(HleRegistry& registry, GlesState& state, unsigned int target,
+void UploadMappedRange(HleRegistry& registry, unsigned int target,
                        const GlesState::Mapping& mapping, std::intptr_t offset,
                        std::intptr_t length) {
     if (!mapping.writable || mapping.cell == 0 || length <= 0 || offset < 0) {
@@ -1300,11 +1325,7 @@ void UploadMappedRange(HleRegistry& registry, GlesState& state, unsigned int tar
     if (bytes == nullptr) {
         return;
     }
-    std::uint32_t current = 0;
-    {
-        const std::lock_guard lock(state.mutex);
-        current = TrackedBinding(state, target);
-    }
+    const std::uint32_t current = BoundBuffer(target);
     const auto bind = Gl<void (*)(unsigned int, unsigned int)>("glBindBuffer");
     const bool rebind = bind != nullptr && mapping.buffer != 0 && current != mapping.buffer;
     if (rebind) {
@@ -1325,12 +1346,7 @@ public:
     UploadPixels(HleRegistry& registry, HleCall& call,
                  const std::shared_ptr<GlesState>& state, std::uint32_t address,
                  std::size_t length, const char* name) {
-        std::uint32_t unpack_buffer = 0;
-        {
-            const std::lock_guard lock(state->mutex);
-            unpack_buffer = state->unpack_buffer;
-        }
-        if (unpack_buffer != 0) {
+        if (BoundPixelBuffer(*state, 0x88ec /* GL_PIXEL_UNPACK_BUFFER */) != 0) {
             bytes_ = reinterpret_cast<void*>(static_cast<std::uintptr_t>(address));
             ok_ = true;
             return;
@@ -1368,15 +1384,15 @@ private:
 class TightUnpack {
 public:
     explicit TightUnpack(const std::shared_ptr<GlesState>& state) {
-        // The store is owned by GlesState and is written by glPixelStorei and
-        // glBindBuffer from whichever thread the guest runs them on: read it
-        // under the same lock those handlers take, once, and work from the
-        // snapshot. UnpackStoreLocked() expects that lock to be held.
+        // The store is owned by GlesState and is written by glPixelStorei from
+        // whichever thread the guest runs it on: read it under the same lock
+        // that handler takes, once, and work from the snapshot.
+        // UnpackStoreLocked() expects that lock to be held.
         {
             const std::lock_guard lock(state->mutex);
             saved_ = UnpackStoreLocked(*state);
-            buffer_ = state->unpack_buffer;
         }
+        buffer_ = BoundPixelBuffer(*state, 0x88ec /* GL_PIXEL_UNPACK_BUFFER */);
         // The same library question as the upload below: on a GLES 1.x context
         // the entry points live in libGLESv1_CM, and a driver that does not
         // export them elsewhere would leave the unpack state set -- with
@@ -2795,23 +2811,14 @@ void RegisterGlesFunctions(HleRegistry& registry) {
         }
         std::vector<std::uint32_t> released;
         if (names.bytes != nullptr) {
-            // Deleting a buffer resets every binding to it in this context (ES 2.0
-            // section 2.9), and a range still mapped from it has nowhere to go.
-            // Stale tracking would turn a guest address into a buffer offset or an
-            // offset into a host pointer, and a buffer that reuses the name would
-            // inherit the old mapping and index bounds.
+            // A range still mapped from a deleted buffer has nowhere to go, and a
+            // buffer that reuses the name would inherit it and the index bounds.
             const auto* values = reinterpret_cast<const unsigned int*>(names.bytes);
             const std::lock_guard lock(state->mutex);
             for (int i = 0; i < count; ++i) {
                 const unsigned int name = values[i];
                 if (name == 0) {
                     continue;  // the driver ignores it, and it is what unbound means
-                }
-                // Only existing keys are assigned, so the iteration stays valid.
-                for (const auto& [target, bound] : state->bindings) {
-                    if (bound == name) {
-                        SetTrackedBinding(*state, target, 0);
-                    }
                 }
                 if (const auto found = state->mappings.find(name); found != state->mappings.end()) {
                     released.push_back(found->second.cell);
@@ -2837,21 +2844,17 @@ void RegisterGlesFunctions(HleRegistry& registry) {
         }
         const unsigned int target = call.Arg(0);
         function(target, call.Arg(1));
-        // The tracking holds what the driver bound, not what was asked: a refused
-        // bind keeps the old binding, and a stale one would turn a guest address
-        // into a buffer offset or an offset into a host pointer. The read-back
-        // stays -1 when the context lacks the target or there is no context; a
-        // name of 2^31 or more reads back negative, so only -1 means unwritten.
-        const unsigned int query = BufferBindingQuery(target);
-        int bound = -1;
-        if (query != 0 && get_integer != nullptr) {
-            get_integer(query, &bound);
+        if (target == 0x88ec || target == 0x88eb) {  // GL_PIXEL_UNPACK_BUFFER, GL_PIXEL_PACK_BUFFER
+            // Stays -1 on a context without the target; the bind has already
+            // left the guest that error.
+            int bound = -1;
+            if (get_integer != nullptr) {
+                get_integer(BufferBindingQuery(target), &bound);
+            }
+            if (bound != -1) {
+                state->pixel_buffers.store(true, std::memory_order_relaxed);
+            }
         }
-        if (bound == -1) {
-            return;
-        }
-        const std::lock_guard lock(state->mutex);
-        SetTrackedBinding(*state, target, static_cast<std::uint32_t>(bound));
     });
     // The offset and size are GLintptr and GLsizeiptr: 32-bit and signed on the
     // guest, widened with their sign so the driver checks exactly what was passed.
@@ -2959,7 +2962,7 @@ void RegisterGlesFunctions(HleRegistry& registry) {
         std::uint32_t replaced = 0;
         {
             const std::lock_guard lock(state->mutex);
-            const std::uint32_t owner = TrackedBinding(*state, target);
+            const std::uint32_t owner = BoundBuffer(target);
             GlesState::Mapping& mapping = state->mappings[owner];
             replaced = mapping.cell;
             mapping.cell = cell;
@@ -2989,7 +2992,7 @@ void RegisterGlesFunctions(HleRegistry& registry) {
             return 0;  // the driver answers GL_FALSE for an unmapped target
         }
         if (mapping.writable) {
-            UploadMappedRange(registry, *state, target, mapping, 0, mapping.length);
+            UploadMappedRange(registry, target, mapping, 0, mapping.length);
         }
         registry.ReleaseData(mapping.cell);
         return 1;  // GL_TRUE
@@ -3067,7 +3070,7 @@ void RegisterGlesFunctions(HleRegistry& registry) {
         // unmaps when the buffer is recycled. Waiting for the unmap left the
         // driver reading the buffer's previous contents, so every dynamic draw
         // came out of zeroed vertices with nothing in the log to show it.
-        UploadMappedRange(registry, *state, target, mapping, offset, length);
+        UploadMappedRange(registry, target, mapping, offset, length);
     });
 
     // ---- GL_OES_framebuffer_object (GLES 1.x extension) -------------------
@@ -3919,11 +3922,7 @@ void RegisterGlesFunctions(HleRegistry& registry) {
         const int size = static_cast<int>(call.Arg(1));
         const unsigned int type = call.Arg(2);
         const int stride = static_cast<int>(call.Arg(4));
-        std::uint32_t buffer = 0;
-        {
-            const std::lock_guard lock(state->mutex);
-            buffer = state->array_buffer;
-        }
+        const std::uint32_t buffer = BoundBuffer(0x8892 /* GL_ARRAY_BUFFER */);
         // The driver dereferences the array only at the draw, so the first
         // element is checked here and the range the draw reaches is checked by
         // ValidateDrawArrays.
@@ -3940,6 +3939,7 @@ void RegisterGlesFunctions(HleRegistry& registry) {
             const std::lock_guard lock(state->mutex);
             GlesState::ClientArray& array = state->attribs[index];
             array.pointer = call.Arg(5);
+            array.host = pointer;
             array.buffer = buffer;
             array.size = size;
             array.type = type;
@@ -3958,11 +3958,7 @@ void RegisterGlesFunctions(HleRegistry& registry) {
         const int size = static_cast<int>(call.Arg(1));
         const unsigned int type = call.Arg(2);
         const int stride = static_cast<int>(call.Arg(3));
-        std::uint32_t buffer = 0;
-        {
-            const std::lock_guard lock(state->mutex);
-            buffer = state->array_buffer;
-        }
+        const std::uint32_t buffer = BoundBuffer(0x8892 /* GL_ARRAY_BUFFER */);
         const std::size_t element = AttributeElementSize(type);
         const std::size_t first =
             element != 0 && size > 0 ? element * static_cast<std::size_t>(size) : 1;
@@ -3976,6 +3972,7 @@ void RegisterGlesFunctions(HleRegistry& registry) {
             const std::lock_guard lock(state->mutex);
             GlesState::ClientArray& array = state->attribs[index];
             array.pointer = call.Arg(4);
+            array.host = pointer;
             array.buffer = buffer;
             array.size = size;
             array.type = type;
@@ -4101,9 +4098,11 @@ void RegisterGlesFunctions(HleRegistry& registry) {
         }
         function(call.Arg(0), call.Arg(1), out);
     });
-    registry.Add("glGetVertexAttribPointerv", [&registry, state](HleCall& call) {
+    registry.Add("glGetVertexAttribPointerv", [&registry](HleCall& call) {
         static const auto function =
             Gl<void (*)(unsigned int, unsigned int, void**)>("glGetVertexAttribPointerv");
+        static const auto get_attrib =
+            Gl<void (*)(unsigned int, unsigned int, int*)>("glGetVertexAttribiv");
         if (function == nullptr) {
             return;
         }
@@ -4112,17 +4111,17 @@ void RegisterGlesFunctions(HleRegistry& registry) {
             RejectBuffer("glGetVertexAttribPointerv", call.Arg(2), 4);
             return;
         }
-        // The host stores a 64-bit pointer here; the guest cell is 32 bits. With
-        // a buffer bound the value is an offset and passes through unchanged,
+        // The host stores a 64-bit pointer here; the guest cell is 32 bits. For an
+        // array in a buffer the value is an offset and passes through unchanged,
         // otherwise it is an arena address and has to be rebased.
         void* host = nullptr;
         function(call.Arg(0), call.Arg(1), &host);
         std::uint32_t value = 0;
         if (host != nullptr) {
-            std::uint32_t buffer = 0;
-            {
-                const std::lock_guard lock(state->mutex);
-                buffer = state->array_buffer;
+            int buffer = 0;
+            if (get_attrib != nullptr) {
+                get_attrib(call.Arg(0), 0x889f /* GL_VERTEX_ATTRIB_ARRAY_BUFFER_BINDING */,
+                           &buffer);
             }
             if (buffer != 0) {
                 value = static_cast<std::uint32_t>(reinterpret_cast<std::uintptr_t>(host));
@@ -4163,11 +4162,7 @@ void RegisterGlesFunctions(HleRegistry& registry) {
         if (count < 0) {
             return;
         }
-        std::uint32_t buffer = 0;
-        {
-            const std::lock_guard lock(state->mutex);
-            buffer = state->element_buffer;
-        }
+        const std::uint32_t buffer = BoundBuffer(0x8893 /* GL_ELEMENT_ARRAY_BUFFER */);
         const std::size_t index_size = IndexSize(call.Arg(2));
         const std::size_t length =
             index_size != 0 ? static_cast<std::size_t>(count) * index_size : 1;
@@ -4280,11 +4275,7 @@ void RegisterGlesFunctions(HleRegistry& registry) {
         if (function == nullptr) {
             return;
         }
-        std::uint32_t buffer = 0;
-        {
-            const std::lock_guard lock(state->mutex);
-            buffer = state->array_buffer;
-        }
+        const std::uint32_t buffer = BoundBuffer(0x8892 /* GL_ARRAY_BUFFER */);
         bool ok = true;
         void* pointer = OffsetOrPointer(call, call.Arg(3), buffer, 1, "glVertexPointer", &ok);
         if (!ok) {
@@ -4310,11 +4301,7 @@ void RegisterGlesFunctions(HleRegistry& registry) {
         if (function == nullptr) {
             return;
         }
-        std::uint32_t buffer = 0;
-        {
-            const std::lock_guard lock(state->mutex);
-            buffer = state->array_buffer;
-        }
+        const std::uint32_t buffer = BoundBuffer(0x8892 /* GL_ARRAY_BUFFER */);
         bool ok = true;
         void* pointer = OffsetOrPointer(call, call.Arg(3), buffer, 1, "glColorPointer", &ok);
         if (!ok) {
@@ -4339,11 +4326,7 @@ void RegisterGlesFunctions(HleRegistry& registry) {
         if (function == nullptr) {
             return;
         }
-        std::uint32_t buffer = 0;
-        {
-            const std::lock_guard lock(state->mutex);
-            buffer = state->array_buffer;
-        }
+        const std::uint32_t buffer = BoundBuffer(0x8892 /* GL_ARRAY_BUFFER */);
         bool ok = true;
         void* pointer = OffsetOrPointer(call, call.Arg(3), buffer, 1, "glTexCoordPointer", &ok);
         if (!ok) {
@@ -4367,11 +4350,7 @@ void RegisterGlesFunctions(HleRegistry& registry) {
         if (function == nullptr) {
             return;
         }
-        std::uint32_t buffer = 0;
-        {
-            const std::lock_guard lock(state->mutex);
-            buffer = state->array_buffer;
-        }
+        const std::uint32_t buffer = BoundBuffer(0x8892 /* GL_ARRAY_BUFFER */);
         bool ok = true;
         void* pointer = OffsetOrPointer(call, call.Arg(2), buffer, 1, "glNormalPointer", &ok);
         if (!ok) {
@@ -4394,11 +4373,7 @@ void RegisterGlesFunctions(HleRegistry& registry) {
         if (function == nullptr) {
             return;
         }
-        std::uint32_t buffer = 0;
-        {
-            const std::lock_guard lock(state->mutex);
-            buffer = state->array_buffer;
-        }
+        const std::uint32_t buffer = BoundBuffer(0x8892 /* GL_ARRAY_BUFFER */);
         bool ok = true;
         void* pointer =
             OffsetOrPointer(call, call.Arg(2), buffer, 1, "glPointSizePointerOES", &ok);
@@ -4420,11 +4395,7 @@ void RegisterGlesFunctions(HleRegistry& registry) {
         if (function == nullptr) {
             return;
         }
-        std::uint32_t buffer = 0;
-        {
-            const std::lock_guard lock(state->mutex);
-            buffer = state->array_buffer;
-        }
+        const std::uint32_t buffer = BoundBuffer(0x8892 /* GL_ARRAY_BUFFER */);
         bool ok = true;
         void* pointer =
             OffsetOrPointer(call, call.Arg(3), buffer, 1, "glMatrixIndexPointerOES", &ok);
@@ -4440,11 +4411,7 @@ void RegisterGlesFunctions(HleRegistry& registry) {
         if (function == nullptr) {
             return;
         }
-        std::uint32_t buffer = 0;
-        {
-            const std::lock_guard lock(state->mutex);
-            buffer = state->array_buffer;
-        }
+        const std::uint32_t buffer = BoundBuffer(0x8892 /* GL_ARRAY_BUFFER */);
         bool ok = true;
         void* pointer = OffsetOrPointer(call, call.Arg(3), buffer, 1, "glWeightPointerOES", &ok);
         if (!ok) {
@@ -5148,12 +5115,12 @@ void RegisterGlesFunctions(HleRegistry& registry) {
             return;
         }
         PixelStore store;
-        std::uint32_t unpack_buffer = 0;
         {
             const std::lock_guard lock(state->mutex);
             store = UnpackStoreLocked(*state);
-            unpack_buffer = state->unpack_buffer;
         }
+        const std::uint32_t unpack_buffer =
+            BoundPixelBuffer(*state, 0x88ec /* GL_PIXEL_UNPACK_BUFFER */);
         const std::size_t length =
             ImageSize(call.Arg(3), call.Arg(4), call.Arg(6), call.Arg(7), store.alignment,
                       store.row_length, store.skip_rows, store.skip_pixels);
@@ -5187,12 +5154,12 @@ void RegisterGlesFunctions(HleRegistry& registry) {
             return;
         }
         PixelStore store;
-        std::uint32_t unpack_buffer = 0;
         {
             const std::lock_guard lock(state->mutex);
             store = UnpackStoreLocked(*state);
-            unpack_buffer = state->unpack_buffer;
         }
+        const std::uint32_t unpack_buffer =
+            BoundPixelBuffer(*state, 0x88ec /* GL_PIXEL_UNPACK_BUFFER */);
         // glTexSubImage2D(target, level, xoffset, yoffset, width, height, format,
         // type, pixels): the size of the source image comes from width and
         // height, which sit two slots later than in glTexImage2D.
@@ -5249,12 +5216,12 @@ void RegisterGlesFunctions(HleRegistry& registry) {
                         unsigned int, const void*)>("glTexImage3D");
         if (function == nullptr) return;
         PixelStore store;
-        std::uint32_t unpack_buffer = 0;
         {
             const std::lock_guard lock(state->mutex);
             store = UnpackStoreLocked(*state);
-            unpack_buffer = state->unpack_buffer;
         }
+        const std::uint32_t unpack_buffer =
+            BoundPixelBuffer(*state, 0x88ec /* GL_PIXEL_UNPACK_BUFFER */);
         const std::size_t length =
             ImageSize3D(call.Arg(3), call.Arg(4), call.Arg(5), call.Arg(7), call.Arg(8),
                         store.alignment, store.row_length, store.skip_rows, store.skip_pixels,
@@ -5287,12 +5254,12 @@ void RegisterGlesFunctions(HleRegistry& registry) {
                         unsigned int, const void*)>("glTexSubImage3D");
         if (function == nullptr) return;
         PixelStore store;
-        std::uint32_t unpack_buffer = 0;
         {
             const std::lock_guard lock(state->mutex);
             store = UnpackStoreLocked(*state);
-            unpack_buffer = state->unpack_buffer;
         }
+        const std::uint32_t unpack_buffer =
+            BoundPixelBuffer(*state, 0x88ec /* GL_PIXEL_UNPACK_BUFFER */);
         const std::size_t length =
             ImageSize3D(call.Arg(5), call.Arg(6), call.Arg(7), call.Arg(8), call.Arg(9),
                         store.alignment, store.row_length, store.skip_rows, store.skip_pixels,
@@ -6201,12 +6168,12 @@ void RegisterGlesFunctions(HleRegistry& registry) {
             return;
         }
         PixelStore store;
-        std::uint32_t pack_buffer = 0;
         {
             const std::lock_guard lock(state->mutex);
             store = PackStoreLocked(*state);
-            pack_buffer = state->pack_buffer;
         }
+        const std::uint32_t pack_buffer =
+            BoundPixelBuffer(*state, 0x88eb /* GL_PIXEL_PACK_BUFFER */);
         const std::size_t length = ImageSize(call.Arg(2), call.Arg(3), call.Arg(4), call.Arg(5),
                                              store.alignment, store.row_length, store.skip_rows,
                                              store.skip_pixels);
