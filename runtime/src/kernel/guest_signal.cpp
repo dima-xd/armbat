@@ -273,15 +273,15 @@ bool SendGuestSignal(std::uint32_t tid, const GuestSignalInfo& signal) {
     return ::syscall(__NR_tgkill, ::getpid(), static_cast<int>(target), kWakeupSignal) == 0;
 }
 
-void DeliverGuestSignals(A32Machine& machine) {
+int DeliverGuestSignals(A32Machine& machine) {
     if (!g_ready.load(std::memory_order_acquire) || g_arena == nullptr) {
-        return;
+        return 0;
     }
     for (;;) {
         const GuestSignalInfo taken = TakeGuestSignalForDelivery(machine);
         const std::uint32_t signal = taken.signal;
         if (signal == 0) {
-            return;
+            return 0;
         }
         Action action;
         {
@@ -289,10 +289,13 @@ void DeliverGuestSignals(A32Machine& machine) {
             action = g_actions[signal];
         }
         if (action.handler == kSigDfl || action.handler == kSigIgn) {
-            // SIG_DFL termination is not emulated: the container never had
-            // signal semantics, and killing the whole guest for a signal it
-            // ignored would be a regression, not a feature.
+            // A signal that had a handler when it was sent does not end the
+            // process: the container can deliver it later than a device would,
+            // after the guest took the handler away.
             FinishGuestSignalDelivery(machine);
+            if (action.handler == kSigDfl && taken.ends_process) {
+                return static_cast<int>(signal);
+            }
             continue;
         }
 
@@ -302,7 +305,7 @@ void DeliverGuestSignals(A32Machine& machine) {
             // signal pending offers it again at the next safe point.
             machine.RequestSignal(taken);
             FinishGuestSignalDelivery(machine);
-            return;
+            return 0;
         }
         NoteGuestTimerSignal(taken);
         const auto info = GuestSiginfo(taken);

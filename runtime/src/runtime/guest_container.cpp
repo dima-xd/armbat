@@ -284,7 +284,12 @@ struct GuestContainer::Impl {
         // the moment they initialize, and the main thread is one of the threads
         // they stop.
         InitGuestSignals(arena);
-        machine->SetSafePointHandler(&DeliverGuestSignals);
+        machine->SetSafePointHandler([this](A32Machine& taker) {
+            if (const int signal = DeliverGuestSignals(taker); signal != 0) {
+                kernel->EndOnSignal(taker, signal, static_cast<std::uint32_t>(::gettid()));
+                taker.Stop();
+            }
+        });
         RegisterLiveGuestThread(*machine);
 
         loader = std::make_unique<Elf32Loader>(arena);

@@ -1831,6 +1831,72 @@ void GuestKernel::EndProcess(int code, int signal) {
     }
 }
 
+void GuestKernel::EndOnSignal(A32Machine& caller, int signal, std::uint32_t target) {
+    ARMBAT_LOG_WARN("Armbat",
+                        "signal: guest raised %d at %s (tid=%u, process ends)", signal,
+                        armbat::DescribeGuestAddress(caller.Reg(15)).c_str(),
+                        static_cast<unsigned>(::gettid()));
+    // Which threads were involved: the platform keeps the names the guest set,
+    // and a runtime that kills itself is usually one named for its job (a
+    // collector, a message pump) talking to another.
+    char sender_name[16] = {};
+    ::prctl(PR_GET_NAME, sender_name, 0, 0, 0);
+    char target_name[32] = {};
+    char comm_path[64];
+    std::snprintf(comm_path, sizeof(comm_path), "/proc/self/task/%u/comm", target);
+    if (const int comm = ::open(comm_path, O_RDONLY); comm >= 0) {
+        const ssize_t got = ::read(comm, target_name, sizeof(target_name) - 1);
+        if (got > 0) {
+            target_name[got - 1] = '\0';  // the file ends with a newline
+        }
+        ::close(comm);
+    }
+    ARMBAT_LOG_WARN("Armbat", "signal: from \"%s\" to \"%s\"", sender_name, target_name);
+    // The frames of an aborting thread are the only record of where it gave up:
+    // nothing else is logged between the fault and the exit.
+    const std::uint32_t sp = caller.Reg(13);
+    std::string frames;
+    for (std::uint32_t address : caller.GuestReturnAddresses(sp, 0x800)) {
+        frames += " " + armbat::DescribeGuestAddress(address);
+    }
+    ARMBAT_LOG_WARN("Armbat", "signal: frames:%s", frames.c_str());
+    // The walking above follows only words that look like calls, and Thumb code
+    // without frame pointers leaves several candidates. The raw words name
+    // every module the aborting thread walked through, which is what says who
+    // raised the signal.
+    std::string walked;
+    for (std::uint32_t offset = 0; offset < 0xC0; offset += 4) {
+        std::uint32_t word = 0;
+        if (!caller.ReadGuestWord(sp + offset, &word)) {
+            break;
+        }
+        const std::string where = armbat::DescribeGuestAddress(word & ~1u);
+        if (where.empty() || where[0] == '0') {
+            continue;
+        }
+        walked += " " + where;
+    }
+    ARMBAT_LOG_WARN("Armbat", "signal: words:%s", walked.c_str());
+    // The frame that failed its check is just above the abort frames, so dump
+    // enough of it to see what was written over the guard.
+    for (int row = 0; row < 24; ++row) {
+        std::uint32_t words[8];
+        bool ok = true;
+        for (int word = 0; word < 8 && ok; ++word) {
+            ok = caller.ReadGuestWord(sp + static_cast<std::uint32_t>(row * 32 + word * 4),
+                                      &words[word]);
+        }
+        if (!ok) {
+            break;
+        }
+        ARMBAT_LOG_WARN("Armbat",
+                            "signal stack +%03x: %08x %08x %08x %08x %08x %08x %08x %08x",
+                            row * 32, words[0], words[1], words[2], words[3], words[4],
+                            words[5], words[6], words[7]);
+    }
+    EndProcess(0, signal);
+}
+
 std::string GuestKernel::RecentPaths() const {
     std::string text;
     const std::lock_guard lock(paths_mutex_);
@@ -4165,12 +4231,13 @@ std::int32_t GuestKernel::Dispatch(std::uint32_t number, const std::uint32_t* ar
         if (signal < 0 || signal >= 65) {
             return -EINVAL;
         }
-        if (HasGuestSignalHandler(signal) || GuestSignalBlocked(target, signal)) {
+        const bool handled = HasGuestSignalHandler(signal);
+        if (handled || GuestSignalBlocked(target, signal)) {
             // A conservative collector stops threads with exactly this call, so
             // a dropped signal is not a missing feature: it is a hang.
-            return SendGuestSignal(target, {static_cast<std::uint32_t>(signal), SI_TKILL})
-                       ? 0
-                       : -ESRCH;
+            GuestSignalInfo info{static_cast<std::uint32_t>(signal), SI_TKILL};
+            info.ends_process = !handled && DefaultActionEndsProcess(signal);
+            return SendGuestSignal(target, info) ? 0 : -ESRCH;
         }
         // No handler installed, so the default action decides. Linux ends the
         // process for every signal whose default is "terminate", and a guest
@@ -4184,72 +4251,7 @@ std::int32_t GuestKernel::Dispatch(std::uint32_t number, const std::uint32_t* ar
         if (!DefaultActionEndsProcess(signal)) {
             return 0;
         }
-        {
-            A32Machine& caller = CallingMachine(machine_);
-            ARMBAT_LOG_WARN("Armbat",
-                                "signal: guest raised %d at %s (tid=%u, process ends)", signal,
-                                armbat::DescribeGuestAddress(caller.Reg(15)).c_str(),
-                                static_cast<unsigned>(::gettid()));
-            // Which threads were involved: the platform keeps the names the
-            // guest set, and a runtime that kills itself is usually one named
-            // for its job (a collector, a message pump) talking to another.
-            char sender_name[16] = {};
-            ::prctl(PR_GET_NAME, sender_name, 0, 0, 0);
-            char target_name[32] = {};
-            char comm_path[64];
-            std::snprintf(comm_path, sizeof(comm_path), "/proc/self/task/%u/comm", target);
-            if (const int comm = ::open(comm_path, O_RDONLY); comm >= 0) {
-                const ssize_t got = ::read(comm, target_name, sizeof(target_name) - 1);
-                if (got > 0) {
-                    target_name[got - 1] = '\0';  // the file ends with a newline
-                }
-                ::close(comm);
-            }
-            ARMBAT_LOG_WARN("Armbat", "signal: from \"%s\" to \"%s\"", sender_name, target_name);
-            // The frames of an aborting thread are the only record of where it
-            // gave up: nothing else is logged between the fault and the exit.
-            const std::uint32_t sp = caller.Reg(13);
-            std::string frames;
-            for (std::uint32_t address : caller.GuestReturnAddresses(sp, 0x800)) {
-                frames += " " + armbat::DescribeGuestAddress(address);
-            }
-            ARMBAT_LOG_WARN("Armbat", "signal: frames:%s", frames.c_str());
-            // The walking above follows only words that look like calls, and
-            // Thumb code without frame pointers leaves several candidates. The
-            // raw words name every module the aborting thread walked through,
-            // which is what says who raised the signal.
-            std::string walked;
-            for (std::uint32_t offset = 0; offset < 0xC0; offset += 4) {
-                std::uint32_t word = 0;
-                if (!caller.ReadGuestWord(sp + offset, &word)) {
-                    break;
-                }
-                const std::string where = armbat::DescribeGuestAddress(word & ~1u);
-                if (where.empty() || where[0] == '0') {
-                    continue;
-                }
-                walked += " " + where;
-            }
-            ARMBAT_LOG_WARN("Armbat", "signal: words:%s", walked.c_str());
-            // The frame that failed its check is just above the abort frames, so
-            // dump enough of it to see what was written over the guard.
-            for (int row = 0; row < 24; ++row) {
-                std::uint32_t words[8];
-                bool ok = true;
-                for (int word = 0; word < 8 && ok; ++word) {
-                    ok = caller.ReadGuestWord(sp + static_cast<std::uint32_t>(row * 32 + word * 4),
-                                              &words[word]);
-                }
-                if (!ok) {
-                    break;
-                }
-                ARMBAT_LOG_WARN("Armbat",
-                                    "signal stack +%03x: %08x %08x %08x %08x %08x %08x %08x %08x",
-                                    row * 32, words[0], words[1], words[2], words[3], words[4],
-                                    words[5], words[6], words[7]);
-            }
-        }
-        EndProcess(0, signal);
+        EndOnSignal(CallingMachine(machine_), signal, target);
         t_halt_requested = true;
         return 0;
     }

@@ -1475,8 +1475,11 @@ void A32Machine::RequestSignal(const GuestSignalInfo& signal) {
         });
         if (same == queued.end()) {
             queued.push_back(signal);
-        } else if (signal.code == SI_TIMER) {
-            same->overrun += signal.overrun + 1;
+        } else {
+            same->ends_process |= signal.ends_process;
+            if (signal.code == SI_TIMER) {
+                same->overrun += signal.overrun + 1;
+            }
         }
         impl_->pending_signals.fetch_or(1ull << (signal.signal - 1), std::memory_order_release);
     }

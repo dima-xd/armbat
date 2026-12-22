@@ -39,6 +39,9 @@ struct GuestSignalInfo {
     std::uint32_t timer = 0;
     std::uint32_t overrun = 0;
     std::uint32_t value = 0;
+    // Nothing handled the signal when it was sent and its default action ends
+    // the process: so it does where it is delivered, unless it is handled there.
+    bool ends_process = false;
 };
 
 // The 32-bit siginfo_t of a signal: what a handler and sigtimedwait() read.
@@ -74,7 +77,8 @@ bool GuestSignalsRestart(std::uint64_t deliverable);
 
 // Runs the handlers of every signal queued on this machine's thread. Must be
 // called on that thread at a safe point: between JIT slices or on SVC entry.
-void DeliverGuestSignals(A32Machine& machine);
+// Answers the signal whose default action ends the process, 0 for none.
+int DeliverGuestSignals(A32Machine& machine);
 
 // Reports a guest memory fault as the signal a device would raise, so the
 // guest's own handler decides what the fault means: Mono turns a read of a

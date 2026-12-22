@@ -142,6 +142,11 @@ public:
     int ExitCode() const { return exit_code_.load(std::memory_order_relaxed); }
     int ExitSignal() const { return exit_signal_.load(std::memory_order_relaxed); }
 
+    // Records that the process is over by a signal nothing handles, which `caller`
+    // raised or takes now, and logs where that thread stands. `target` is the
+    // thread it was sent to.
+    void EndOnSignal(A32Machine& caller, int signal, std::uint32_t target);
+
     // The guest's address-space manager. A subsystem outside the kernel that
     // has to hand the guest a buffer of its own -- a whole APK asset, which is
     // megabytes -- allocates it here, where the guest's mmap does, instead of
