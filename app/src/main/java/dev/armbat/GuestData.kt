@@ -130,6 +130,16 @@ object GuestData {
                     return "android/obb/${file.packageName}/${rest[0]}"
                 }
             }
+            if (kind == "data" && rest.isNotEmpty()) {
+                // The guest's external tree lives under external/.
+                val tail = rest.drop(1)
+                val mapped = if (tail.firstOrNull()?.equals("external", ignoreCase = true) == true) {
+                    tail
+                } else {
+                    listOf("external") + tail
+                }
+                return (listOf("android", "data", rest[0]) + mapped).joinToString("/")
+            }
             return (listOf("android", kind) + rest).joinToString("/")
         }
         val name = parts.last()
