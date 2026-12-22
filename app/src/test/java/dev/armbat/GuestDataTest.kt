@@ -72,7 +72,7 @@ class GuestDataTest {
             GuestData.shared("Minecraft/Android/obb/com.example/main.1.com.example.obb"),
         )
         assertEquals(
-            "android/data/com.example/files/save.dat",
+            "android/data/com.example/external/files/save.dat",
             GuestData.shared("com.example/Android/data/com.example/files/save.dat"),
         )
     }
@@ -112,6 +112,22 @@ class GuestDataTest {
             GuestData.shared("com.example/game.obb"),
         )
         assertEquals("android/obb/game.obb", GuestData.shared("game.obb"))
+    }
+
+    @Test
+    fun mapsAndroidDataIntoTheExternalTree() {
+        assertEquals(
+            "android/data/com.example/external/files/save.dat",
+            GuestData.shared("Android/data/com.example/files/save.dat"),
+        )
+        assertEquals(
+            "android/data/com.example/external/cache/icon.dat",
+            GuestData.shared("Android/data/com.example/cache/icon.dat"),
+        )
+        assertEquals(
+            "android/data/com.example/external/files/save.dat",
+            GuestData.shared("Android/data/com.example/external/files/save.dat"),
+        )
     }
 
     @Test
@@ -200,7 +216,7 @@ class GuestDataTest {
             assertEquals(2, result.files)
             assertEquals(4, File(root, "android/obb/com.example/main.1.com.example.obb")
                 .readBytes().size)
-            assertEquals(2, File(root, "android/data/com.example/files/save.dat")
+            assertEquals(2, File(root, "android/data/com.example/external/files/save.dat")
                 .readBytes().size)
             assertFalse(File(root, "Minecraft").exists())
         } finally {

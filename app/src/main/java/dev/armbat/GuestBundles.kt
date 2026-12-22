@@ -25,7 +25,7 @@ import java.util.zip.ZipFile
  * container already owns the guest tree, it only has to map the recorded path
  * onto it. The prefix up to and including `/Android/data/<package>/` is the
  * device's storage root, which is exactly what the container relocated, so the
- * remainder is joined onto [GuestStorage.dataDir]. Anything recorded outside
+ * remainder is joined onto [GuestStorage.externalDir]. Anything recorded outside
  * that tree is left alone; a file already present is never overwritten, which
  * keeps a save or a patched asset the user put there.
  *
@@ -51,7 +51,7 @@ object GuestBundles {
         if (packageName.isEmpty() || !GuestStorage.isAvailable()) {
             return
         }
-        val root = GuestStorage.dataDir(packageName)
+        val root = GuestStorage.externalDir(packageName)
         val started = SystemClock.elapsedRealtime()
         var restored = 0
         var present = 0

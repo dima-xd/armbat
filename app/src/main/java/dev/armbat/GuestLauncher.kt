@@ -1148,6 +1148,22 @@ class GuestLauncher(private val host: Activity) {
         private var shiftX = 0f
         private var shiftY = 0f
         private val layers = SurfaceControl.Transaction()
+        // API 31-32 keep setMatrix hidden, while SurfaceView itself places layers with it.
+        private val legacyMatrix: java.lang.reflect.Method? by lazy {
+            runCatching {
+                HiddenApiBypass.getDeclaredMethod(
+                    SurfaceControl.Transaction::class.java,
+                    "setMatrix",
+                    SurfaceControl::class.java,
+                    Float::class.javaPrimitiveType,
+                    Float::class.javaPrimitiveType,
+                    Float::class.javaPrimitiveType,
+                    Float::class.javaPrimitiveType,
+                )
+            }.onFailure {
+                ArmbatLog.i(TAG, "guest layer matrix unavailable: $it")
+            }.getOrNull()
+        }
         private val mainHandler = Handler(Looper.getMainLooper())
         private var observing: ViewTreeObserver? = null
         private var initialLayoutDone = false
@@ -1309,8 +1325,19 @@ class GuestLauncher(private val host: Activity) {
                 }
                 val scaleX = ancestorX * surface.width / frame.width()
                 val scaleY = ancestorY * surface.height / frame.height()
-                layers.setPosition(control, location[0].toFloat(), location[1].toFloat())
-                layers.setScale(control, scaleX, scaleY)
+                if (Build.VERSION.SDK_INT >= 33) {
+                    layers.setPosition(control, location[0].toFloat(), location[1].toFloat())
+                    layers.setScale(control, scaleX, scaleY)
+                } else {
+                    layers.setPosition(control, location[0].toFloat(), location[1].toFloat())
+                    val matrix = legacyMatrix ?: continue
+                    try {
+                        matrix.invoke(layers, control, scaleX, 0f, 0f, scaleY)
+                    } catch (error: ReflectiveOperationException) {
+                        ArmbatLog.i(TAG, "guest layer matrix failed: $error")
+                        continue
+                    }
+                }
                 placed++
             }
             if (placed == 0) {
