@@ -943,6 +943,9 @@ struct JniBridge::Impl {
     // VM. Callers key their own caches by it (Unity's proxy bridge does), so a
     // fresh index per call turns a cached method into an unknown one.
     std::unordered_map<jmethodID, std::uint32_t> method_ids;
+    // Same contract for fields: a lookup repeated on every touch event must not
+    // mint a new slot, or the table fills and its ids turn into zero.
+    std::unordered_map<jfieldID, std::uint32_t> field_ids;
 
     jobject loader = nullptr;
     jmethodID loader_load_class = nullptr;
@@ -3309,12 +3312,16 @@ struct JniBridge::Impl {
 
     std::uint32_t AddField(jfieldID field, const std::string& signature, bool is_static) {
         const std::lock_guard lock(refs_mutex);
+        if (const auto found = field_ids.find(field); found != field_ids.end()) {
+            return found->second;
+        }
         const std::uint32_t count = field_count.load(std::memory_order_relaxed);
         if (count >= kMaxFields) {
             return 0;
         }
         field_slots[count].store(new FieldRef{field, signature, is_static},
                                  std::memory_order_relaxed);
+        field_ids.emplace(field, count + 1);
         field_count.store(count + 1, std::memory_order_release);
         return count + 1;
     }
