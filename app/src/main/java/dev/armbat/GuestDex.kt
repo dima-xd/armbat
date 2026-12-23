@@ -92,7 +92,7 @@ import java.util.zip.ZipFile
 object GuestDex {
 
     /** Bump when the rewrite rules or the cache layout change. */
-    private const val CACHE_VERSION = 42
+    private const val CACHE_VERSION = 43
 
     private const val CACHE_MARKER = ".ok"
     private const val DEX_CLASS_LOADER_CLASS = "Ldalvik/system/DexClassLoader;"
@@ -171,6 +171,10 @@ object GuestDex {
     private val PLAY_SERVICES_AVAILABILITY_CLASS =
         playServicesClass("GoogleApi", "Availability;")
     private const val GUEST_PLAY_SERVICES = "Ldev/armbat/GuestPlayServices;"
+
+    private const val TOAST_CLASS = "Landroid/widget/Toast;"
+    private const val USER_MANAGER_CLASS = "Landroid/os/UserManager;"
+    private const val GUEST_PACKAGE_CALLS = "Ldev/armbat/GuestPackageCalls;"
 
     private const val DISPLAY_CLASS = "Landroid/view/Display;"
     private const val GUEST_DISPLAY = "Ldev/armbat/GuestDisplay;"
@@ -404,6 +408,8 @@ object GuestDex {
                     ADS_SDK_CLASS,
                     PLAY_SERVICES_UTIL_CLASS,
                     PLAY_SERVICES_AVAILABILITY_CLASS,
+                    TOAST_CLASS,
+                    USER_MANAGER_CLASS,
                     // System.load: an archive that unpacks a library at run time
                     // carries this and possibly none of the markers above.
                     SYSTEM_CLASS,
@@ -467,6 +473,7 @@ object GuestDex {
                         tlsProtocols(instruction)?.let { return it }
                         displayRotation(instruction)?.let { return it }
                         playServices(instruction)?.let { return it }
+                        packageCall(instruction)?.let { return it }
                         adNetwork(instruction)?.let { return it }
                         taskControl(instruction)?.let { return it }
                         redirect(instruction)?.let { return it }
@@ -1510,6 +1517,32 @@ object GuestDex {
             else -> return null
         }
         return asStatic(instruction, target)
+    }
+
+    /** Redirects a call that names the archive's package to [GuestPackageCalls]. */
+    internal fun packageCall(instruction: Instruction): Instruction? {
+        val reference = (instruction as? ReferenceInstruction)?.reference
+            as? MethodReference ?: return null
+        val named = when (reference.definingClass) {
+            TOAST_CLASS ->
+                (reference.name == "show" || reference.name == "cancel") &&
+                    reference.parameterTypes.isEmpty()
+            USER_MANAGER_CLASS ->
+                reference.name == "getApplicationRestrictions" && isSingleString(reference)
+            else -> false
+        }
+        if (!named) {
+            return null
+        }
+        return asStatic(
+            instruction,
+            ImmutableMethodReference(
+                GUEST_PACKAGE_CALLS,
+                reference.name,
+                listOf(reference.definingClass) + reference.parameterTypes,
+                reference.returnType,
+            ),
+        )
     }
 
     private fun rewritePath(value: String, rules: List<Pair<String, String>>): String {
