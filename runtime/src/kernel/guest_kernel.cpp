@@ -1,6 +1,7 @@
 #include "armbat/guest_kernel.h"
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <cerrno>
 #include <chrono>
@@ -4421,6 +4422,7 @@ std::int32_t GuestKernel::Dispatch(std::uint32_t number, const std::uint32_t* ar
         // 40 -- the name comes first and the union starts at 16 on both.
         constexpr std::uint32_t kFionread = 0x541B;
         constexpr std::uint32_t kFionbio = 0x5421;
+        constexpr std::uint32_t kSiocgifconf = 0x8912;
         constexpr std::uint32_t kSiocgifaddr = 0x8915;
         constexpr std::uint32_t kSiocgifbrdaddr = 0x8919;
         constexpr std::uint32_t kSiocgifnetmask = 0x891B;
@@ -4457,6 +4459,37 @@ std::int32_t GuestKernel::Dispatch(std::uint32_t number, const std::uint32_t* ar
                 return -errno;
             }
             std::memcpy(arena_.Ptr(argument), &value, sizeof(value));
+            return 0;
+        }
+        case kSiocgifconf: {
+            // struct ifconf: the size of the list in bytes, then the list. A
+            // caller without a list asks for the size it needs.
+            std::uint32_t conf[2] = {};
+            if (!arena_.IsMapped(argument, sizeof(conf))) {
+                return -EFAULT;
+            }
+            std::memcpy(conf, arena_.Ptr(argument), sizeof(conf));
+            std::array<ifreq, 64> interfaces{};
+            ifconf host{};
+            host.ifc_len = sizeof(interfaces);
+            host.ifc_req = interfaces.data();
+            if (::ioctl(fd, SIOCGIFCONF, &host) != 0) {
+                return -errno;
+            }
+            std::uint32_t count = static_cast<std::uint32_t>(host.ifc_len) / sizeof(ifreq);
+            if (const std::uint32_t list = conf[1]; list != 0) {
+                const int offered = std::max(static_cast<int>(conf[0]), 0);
+                count = std::min(count, static_cast<std::uint32_t>(offered) / kGuestIfreqSize);
+                if (count != 0 && !arena_.IsMapped(list, count * kGuestIfreqSize)) {
+                    return -EFAULT;
+                }
+                for (std::uint32_t index = 0; index < count; ++index) {
+                    std::memcpy(arena_.Ptr(list + index * kGuestIfreqSize), &interfaces[index],
+                                kGuestIfreqSize);
+                }
+            }
+            conf[0] = count * kGuestIfreqSize;
+            std::memcpy(arena_.Ptr(argument), conf, sizeof(conf[0]));
             return 0;
         }
         case kSiocgifaddr:
