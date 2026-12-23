@@ -740,14 +740,30 @@ class GuestLauncher(private val host: Activity) {
         )
 
         /**
-         * Device-protected storage is the same directory, as for an application
-         * with android:defaultToDeviceProtectedStorage: a guest never runs
-         * before the phone is unlocked. So there is nothing to move, either.
+         * Both kinds of storage are the archive's one data directory: a guest
+         * never runs before the phone is unlocked. So there is nothing to move
+         * between them, either. This context is the credential-protected one, as
+         * an application's own context is.
+         *
+         * The two credential methods are hidden in the SDK, hence no `override`;
+         * the platform calls them by their signature.
          */
-        override fun createDeviceProtectedStorageContext(): Context =
-            object : ContextWrapper(this) {
-                override fun isDeviceProtectedStorage(): Boolean = true
-            }
+        private inner class DeviceProtectedContext : ContextWrapper(this@GuestContext) {
+            override fun isDeviceProtectedStorage(): Boolean = true
+
+            @Suppress("unused")
+            fun isCredentialProtectedStorage(): Boolean = false
+        }
+
+        override fun createDeviceProtectedStorageContext(): Context = DeviceProtectedContext()
+
+        @Suppress("unused")
+        fun createCredentialProtectedStorageContext(): Context = this
+
+        override fun isDeviceProtectedStorage(): Boolean = false
+
+        @Suppress("unused")
+        fun isCredentialProtectedStorage(): Boolean = true
 
         override fun moveSharedPreferencesFrom(source: Context, name: String): Boolean = true
 
