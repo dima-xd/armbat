@@ -19,11 +19,13 @@
 
 #include "armbat/a32_machine.h"
 #include "armbat/guest_arena.h"
+#include "armbat/guest_container.h"
 #include "armbat/guest_modules.h"
 #include "armbat/hle.h"
 #include "armbat/handles.h"
 #include "armbat/image_enhance.h"
 #include "armbat/pvrtc.h"
+#include "armbat/s3tc.h"
 
 // GLES is forwarded to the host driver. The guest address space is the
 // arena and the arena is ordinary host memory, so a guest pointer is already a
@@ -574,6 +576,15 @@ bool IsWithheldCompressedFormat(unsigned format) {
     }
 }
 
+// Set for an archive whose manifest says its assets are S3TC. The container
+// decodes them then, and only then says so.
+std::atomic<bool> g_s3tc_textures{false};
+
+bool IsDecodedS3tcFormat(unsigned format) {
+    return format >= 0x83f0 && format <= 0x83f3 &&
+           g_s3tc_textures.load(std::memory_order_relaxed);
+}
+
 bool IsPvrtcFormat(unsigned format) {
     return format == kPvrtcRgb4Format || format == kPvrtcRgba4Format ||
            format == kPvrtcRgb2Format || format == kPvrtcRgba2Format;
@@ -668,6 +679,11 @@ std::vector<int> AdvertisedCompressedFormats(PendingGlError& pending) {
     out.push_back(static_cast<int>(kPvrtcRgba4Format));
     out.push_back(static_cast<int>(kPvrtcRgb2Format));
     out.push_back(static_cast<int>(kPvrtcRgba2Format));
+    for (int format = 0x83f0; format <= 0x83f3; ++format) {
+        if (IsDecodedS3tcFormat(static_cast<unsigned>(format))) {
+            out.push_back(format);
+        }
+    }
     const int raw = DriverCompressedFormatCountRaw(pending);
     if (raw > 0 && raw <= kMaxDriverFormats) {
         for (const int format : DriverCompressedFormats(pending, raw)) {
@@ -1735,8 +1751,9 @@ constexpr WithheldExtension kWithheldExtensions[] = {
     // on ES 2 or 3 that believes the name calls a function that is not there.
     // The functionality is core from ES 2 on, so nothing is lost.
     {"GL_OES_framebuffer_object", 1},
-    // DXT assets are not decoded by the container; hiding the capability lets
-    // engines select the PVRTC/ETC1 assets this container serves instead of
+    // DXT assets are decoded only for an archive that is built for them (see
+    // g_s3tc_textures); for the others, hiding the capability lets engines
+    // select the PVRTC/ETC1 assets this container serves instead of
     // requesting a cooked directory the archive may not carry.
     {"GL_EXT_texture_compression_s3tc", 0},
     {"GL_EXT_texture_compression_s3tc_srgb", 0},
@@ -1953,6 +1970,21 @@ std::vector<unsigned char> DecodePvrtcTexture(const void* data, std::size_t size
     return out;
 }
 
+std::vector<unsigned char> DecodeS3tcTexture(const void* data, std::size_t size, int width,
+                                             int height, unsigned format) {
+    std::vector<unsigned char> out;
+    const int limit = Etc1MaxDimension();
+    if (width > limit || height > limit ||
+        !DecodeS3tc(data, size, width, height, static_cast<S3tcFormat>(format - 0x83f0), out)) {
+        static std::atomic<bool> reported{false};
+        if (!reported.exchange(true)) {
+            ARMBAT_LOG_WARN("Armbat", "gles: S3TC %dx%d upload rejected (size=%zu, format=0x%x)",
+                            width, height, size, format);
+        }
+    }
+    return out;
+}
+
 // The driver's extension list, read the way the current context allows. An ES 3
 // context keeps glGetString(GL_EXTENSIONS) valid; glGetStringi is an additional
 // indexed way to enumerate the same list, so on ES 3 the indexed path is tried
@@ -2100,6 +2132,9 @@ std::vector<std::string> AdvertisedExtensions() {
     }
     if (!has_pvrtc) {
         out.emplace_back("GL_IMG_texture_compression_pvrtc");
+    }
+    if (g_s3tc_textures.load(std::memory_order_relaxed)) {
+        out.emplace_back("GL_EXT_texture_compression_s3tc");
     }
     {
         const std::lock_guard lock(cache_mutex);
@@ -2300,6 +2335,10 @@ std::string MatchPrecision(std::string source, const std::vector<UniformDecl>& d
 }
 
 }  // namespace
+
+void SetGuestS3tcTextures(bool declared) {
+    g_s3tc_textures.store(declared, std::memory_order_relaxed);
+}
 
 // Defined outside the anonymous namespace: the watchdog reads it through the
 // header, so the symbol has to stay external.
@@ -5609,7 +5648,8 @@ void RegisterGlesFunctions(HleRegistry& registry) {
         const unsigned format = static_cast<unsigned>(call.Arg(2));
         const bool is_etc1 = format == kEtc1Rgb8Oes;
         const bool is_pvrtc = IsPvrtcFormat(format);
-        if (is_etc1 || is_pvrtc) {
+        const bool is_s3tc = IsDecodedS3tcFormat(format);
+        if (is_etc1 || is_pvrtc || is_s3tc) {
             std::vector<unsigned char> staged;
             const void* source = data.bytes();
             if (!data.cpu()) {
@@ -5625,7 +5665,10 @@ void RegisterGlesFunctions(HleRegistry& registry) {
             const int height = static_cast<int>(call.Arg(4));
             const std::vector<unsigned char> pixels =
                 is_etc1 ? DecodeEtc1(source, static_cast<std::size_t>(size), width, height)
-                        : DecodePvrtcTexture(source, static_cast<std::size_t>(size), width, height,
+                : is_s3tc
+                    ? DecodeS3tcTexture(source, static_cast<std::size_t>(size), width, height,
+                                        format)
+                    : DecodePvrtcTexture(source, static_cast<std::size_t>(size), width, height,
                                              format);
             static const auto upload =
                 Gl<void (*)(unsigned int, int, int, int, int, int, unsigned int, unsigned int,
@@ -5675,7 +5718,8 @@ void RegisterGlesFunctions(HleRegistry& registry) {
         const unsigned format = static_cast<unsigned>(call.Arg(6));
         const bool is_etc1 = format == kEtc1Rgb8Oes;
         const bool is_pvrtc = IsPvrtcFormat(format);
-        if (is_etc1 || is_pvrtc) {
+        const bool is_s3tc = IsDecodedS3tcFormat(format);
+        if (is_etc1 || is_pvrtc || is_s3tc) {
             std::vector<unsigned char> staged;
             const void* source = data.bytes();
             if (!data.cpu()) {
@@ -5691,7 +5735,10 @@ void RegisterGlesFunctions(HleRegistry& registry) {
             const int height = static_cast<int>(call.Arg(5));
             const std::vector<unsigned char> pixels =
                 is_etc1 ? DecodeEtc1(source, static_cast<std::size_t>(size), width, height)
-                        : DecodePvrtcTexture(source, static_cast<std::size_t>(size), width, height,
+                : is_s3tc
+                    ? DecodeS3tcTexture(source, static_cast<std::size_t>(size), width, height,
+                                        format)
+                    : DecodePvrtcTexture(source, static_cast<std::size_t>(size), width, height,
                                              format);
             static const auto upload =
                 Gl<void (*)(unsigned int, int, int, int, int, int, unsigned int, unsigned int,

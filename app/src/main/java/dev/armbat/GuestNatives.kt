@@ -441,6 +441,13 @@ internal object GuestNatives {
     external fun network(enabled: Boolean)
 
     /**
+     * Whether the archive's textures are S3TC. The container then decodes them
+     * and offers the extension, whatever the phone's GPU supports. Call before
+     * the guest starts.
+     */
+    external fun s3tcTextures(declared: Boolean)
+
+    /**
      * How the finished frame reaches the panel: zero leaves it exactly as the
      * guest drew it, one sharpens it, two runs SMAA over it (see GuestImage).
      * Called before the guest starts, because the native side reads it when the

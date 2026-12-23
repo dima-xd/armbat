@@ -1610,6 +1610,11 @@ Java_dev_armbat_GuestNatives_network(JNIEnv* /*env*/, jclass /*self*/, jboolean 
     armbat::SetGuestNetworkEnabled(enabled == JNI_TRUE);
 }
 
+extern "C" JNIEXPORT void JNICALL
+Java_dev_armbat_GuestNatives_s3tcTextures(JNIEnv* /*env*/, jclass /*self*/, jboolean declared) {
+    armbat::SetGuestS3tcTextures(declared == JNI_TRUE);
+}
+
 // The picture the guest draws passes through a sharpening pass on its way to
 // the panel. Read here, before the guest's library is mapped and its context
 // exists, so nothing has to change under a half-drawn frame. The path is where
