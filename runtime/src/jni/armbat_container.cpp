@@ -334,6 +334,14 @@ Java_dev_armbat_GuestNatives_readMemory(JNIEnv* env, jobject /*self*/, jlong add
     return array;
 }
 
+extern "C" JNIEXPORT jstring JNICALL
+Java_dev_armbat_GuestNatives_hostPath(JNIEnv* env, jclass /*type*/, jstring path) {
+    armbat::GuestContainer* container = g_container.get();
+    return container == nullptr
+               ? path
+               : env->NewStringUTF(container->MapPath(StringOf(env, path)).c_str());
+}
+
 // Answers null when the guest's linker took the file, an empty string when the
 // file is not an ARMv7 image and the platform should answer instead, and the
 // linker's reason otherwise.

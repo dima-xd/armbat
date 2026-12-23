@@ -3,7 +3,6 @@ package dev.armbat;
 import java.io.FileInputStream;
 import java.io.IOException;
 import java.lang.reflect.InvocationTargetException;
-import java.lang.reflect.Method;
 
 /**
  * System.load for an archive, defined by the guest loader.
@@ -21,30 +20,24 @@ public final class GuestLoad {
     private GuestLoad() {}
 
     public static void load(String path) throws Throwable {
-        if (arm32(path)) {
-            try {
-                Method load = Class.forName("dev.armbat.GuestNatives")
-                        .getMethod("load", String.class);
-                load.invoke(null, path);
-            } catch (InvocationTargetException error) {
-                Throwable cause = error.getCause();
-                throw cause != null ? cause : error;
-            }
+        // The archive may name its own directory, /data/data/<package>/lib.
+        String file = (String) container("hostPath", path);
+        if (arm32(file)) {
+            container("load", file);
             return;
         }
-        System.load(stage(path));
+        // The archive's own files live on the shared storage, which is outside
+        // the process's linker namespace, so the container copies the image
+        // under its cache first.
+        System.load((String) container("stageLibrary", file));
     }
 
-    /**
-     * The path the platform's linker accepts. The archive's own files live on
-     * the shared storage, which is outside the process's linker namespace, so
-     * the container copies the image under its cache first.
-     */
-    private static String stage(String path) throws Throwable {
+    /** Calls a method of the container's GuestNatives that takes a path. */
+    private static Object container(String method, String path) throws Throwable {
         try {
-            Method stage = Class.forName("dev.armbat.GuestNatives")
-                    .getMethod("stageLibrary", String.class);
-            return (String) stage.invoke(null, path);
+            return Class.forName("dev.armbat.GuestNatives")
+                    .getMethod(method, String.class)
+                    .invoke(null, path);
         } catch (InvocationTargetException error) {
             Throwable cause = error.getCause();
             throw cause != null ? cause : error;
