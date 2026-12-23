@@ -8,16 +8,17 @@ import android.os.Bundle;
  * process.
  *
  * Manifest fields (SDK levels, theme, labels, component names) stay the
- * archive's. Runtime identity (uid, data directories, storage and installed
- * state) comes from the container, as do the source paths the runtime answers
- * for the archive.
+ * archive's. Runtime identity (uid, storage and installed state) comes from
+ * the container, as do the source paths the runtime answers for the archive
+ * and its data directory.
  */
 final class GuestApplicationInfo {
     private GuestApplicationInfo() {
     }
 
     static ApplicationInfo present(ApplicationInfo archive, ApplicationInfo installed,
-            String archivePath, String presentedLibraryDir, boolean metadataRequested) {
+            String archivePath, String presentedLibraryDir, String dataDir,
+            boolean metadataRequested) {
         ApplicationInfo info = archive != null
                 ? new ApplicationInfo(archive)
                 : new ApplicationInfo(installed);
@@ -28,7 +29,7 @@ final class GuestApplicationInfo {
         info.flags = (info.flags & ~ApplicationInfo.FLAG_DEBUGGABLE)
                 | (installed.flags & ApplicationInfo.FLAG_INSTALLED);
         info.uid = installed.uid;
-        info.dataDir = installed.dataDir;
+        info.dataDir = dataDir;
         info.deviceProtectedDataDir = installed.deviceProtectedDataDir;
         info.storageUuid = installed.storageUuid;
         info.sourceDir = archivePath;

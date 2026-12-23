@@ -18,6 +18,8 @@ import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.content.res.Resources
+import android.database.DatabaseErrorHandler
+import android.database.sqlite.SQLiteDatabase
 import android.graphics.Rect
 import android.graphics.Region
 import android.hardware.display.DisplayManager
@@ -394,6 +396,7 @@ class GuestLauncher(private val host: Activity) {
                 guestApkPath,
                 guestResources,
                 guestLibraryDir,
+                { dataDir.path },
                 baseContext.packageName,
                 GuestServicesFramework.shown(baseContext, guestPackage),
             )
@@ -578,6 +581,7 @@ class GuestLauncher(private val host: Activity) {
                 baseContext.applicationInfo,
                 guestApkPath,
                 guestPackageManager.presentedLibraryDir(),
+                dataDir.path,
                 true,
             )
         }
@@ -698,14 +702,50 @@ class GuestLauncher(private val host: Activity) {
          * this uid. The shared guest tree belongs to the media provider, so
          * the unpack would be refused. For that call the directory answers
          * private storage: the unpacked code lands where the platform takes
-         * it, and the guest's own data keeps living in the shared tree.
+         * it, and the guest's own data keeps living in the shared tree. So
+         * does the data directory, which a protector uses the same way.
          */
         @Volatile
         var unpacking = false
+            set(value) {
+                field = value
+                guestApplicationInfo.dataDir = dataDir.path
+            }
+
+        /**
+         * What the archive has outside the shared tree: the code it unpacks,
+         * which the platform only takes from a directory this uid owns, and the
+         * files whose names the shared tree rejects.
+         */
+        private val privateDirectory: File by lazy {
+            File(baseContext.filesDir, "guest/$guestPackage").apply { mkdirs() }
+        }
+
+        /**
+         * The guest's own folder on the shared storage, one for each archive:
+         * its files, cache and databases are in it, as on a device, and native
+         * code finds the same ones under /data/data/<package>.
+         */
+        override fun getDataDir(): File = if (unpacking) {
+            privateDirectory
+        } else {
+            guestDirectory(GuestStorage.dataDir(guestPackage), privateDirectory)
+        }
+
+        /** [name] in the data directory, also while [unpacking]. */
+        private fun dataDirectory(name: String): File = guestDirectory(
+            File(GuestStorage.dataDir(guestPackage), name),
+            File(privateDirectory, name),
+        )
+
+        override fun getCodeCacheDir(): File =
+            File(privateDirectory, "code_cache").apply { mkdirs() }
+
+        override fun getNoBackupFilesDir(): File = dataDirectory("no_backup")
 
         /** The private tree attachBaseContext unpacks into; see [unpacking]. */
         val unpackDirectory: File by lazy {
-            File(baseContext.filesDir, "guest/$guestPackage/files").apply { mkdirs() }
+            File(privateDirectory, "files").apply { mkdirs() }
         }
 
         /**
@@ -718,16 +758,10 @@ class GuestLauncher(private val host: Activity) {
         override fun getFilesDir(): File = if (unpacking) {
             unpackDirectory
         } else {
-            guestDirectory(
-                File(GuestStorage.dataDir(guestPackage), "files"),
-                baseContext.filesDir,
-            )
+            dataDirectory("files")
         }
 
-        override fun getCacheDir(): File = guestDirectory(
-            File(GuestStorage.dataDir(guestPackage), "cache"),
-            baseContext.cacheDir,
-        )
+        override fun getCacheDir(): File = dataDirectory("cache")
 
         /**
          * The external files directory is the `files` folder of the guest's own
@@ -826,7 +860,7 @@ class GuestLauncher(private val host: Activity) {
          * same path.
          */
         private val fallbackFilesDir: File by lazy {
-            File(baseContext.filesDir, "guest/$guestPackage/files").apply { mkdirs() }
+            File(privateDirectory, "files").apply { mkdirs() }
         }
 
         private fun needsPrivateFileFallback(name: String): Boolean {
@@ -867,10 +901,50 @@ class GuestLauncher(private val host: Activity) {
             require(!name.contains(File.separatorChar)) {
                 "File $name contains a path separator"
             }
-            val dir = File(GuestStorage.dataDir(guestPackage), "app_$name")
-            dir.mkdirs()
-            return dir
+            return dataDirectory("app_$name")
         }
+
+        /**
+         * Databases belong to the archive too. In one folder for all, two games
+         * that carry different versions of Google Analytics open the same file,
+         * and the older one ends with "Can't downgrade database".
+         */
+        override fun getDatabasePath(name: String): File {
+            if (name.startsWith(File.separatorChar)) {
+                return super.getDatabasePath(name)
+            }
+            require(!name.contains(File.separatorChar)) {
+                "File $name contains a path separator"
+            }
+            if (needsPrivateFileFallback(name)) {
+                return File(fallbackFilesDir, name)
+            }
+            return File(dataDirectory("databases"), name)
+        }
+
+        override fun openOrCreateDatabase(
+            name: String,
+            mode: Int,
+            factory: SQLiteDatabase.CursorFactory?,
+        ): SQLiteDatabase = openOrCreateDatabase(name, mode, factory, null)
+
+        override fun openOrCreateDatabase(
+            name: String,
+            mode: Int,
+            factory: SQLiteDatabase.CursorFactory?,
+            errorHandler: DatabaseErrorHandler?,
+        ): SQLiteDatabase = super.openOrCreateDatabase(
+            getDatabasePath(name).path,
+            legacyMode(mode),
+            factory,
+            errorHandler,
+        )
+
+        override fun deleteDatabase(name: String): Boolean =
+            runCatching { super.deleteDatabase(getDatabasePath(name).path) }.getOrDefault(false)
+
+        override fun databaseList(): Array<String> =
+            dataDirectory("databases").list() ?: emptyArray()
 
         /**
          * Preferences belong to the archive, as they do on a device.
