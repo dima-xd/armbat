@@ -31,6 +31,11 @@
     <string name="wallpaper_custom">自定义图片</string>
     <string name="wallpaper_set">设置壁纸</string>
     <string name="wallpaper_pick_image">选择图片</string>
+    <string name="touch_sound">触摸音效</string>
+    <string name="touch_sound_off">关闭</string>
+    <string name="touch_sound_bubble">气泡</string>
+    <string name="touch_sound_custom">自选文件</string>
+    <string name="touch_sound_unusable">无法使用此文件。请选择不超过 1 MB 的短音效。</string>
     <string name="version_label">版本</string>
     <string name="about_description">在 64 位 Android 上运行 32 位 ARM 应用。</string>
     <string name="section_links">链接</string>

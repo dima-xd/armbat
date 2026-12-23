@@ -29,6 +29,11 @@
     <string name="wallpaper_custom">Imagen personalizada</string>
     <string name="wallpaper_set">ESTABLECER FONDO</string>
     <string name="wallpaper_pick_image">Elegir imagen</string>
+    <string name="touch_sound">Sonido al tocar</string>
+    <string name="touch_sound_off">Desactivado</string>
+    <string name="touch_sound_bubble">Burbuja</string>
+    <string name="touch_sound_custom">Tu propio archivo</string>
+    <string name="touch_sound_unusable">Este archivo no se puede usar. Elige un sonido corto de hasta 1 MB.</string>
     <string name="version_label">Versión</string>
     <string name="about_description">Ejecuta aplicaciones ARM de 32 bits en Android de 64 bits.</string>
     <string name="section_links">ENLACES</string>
