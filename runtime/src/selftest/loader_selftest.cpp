@@ -95,8 +95,8 @@ SuiteReport RunLoaderSelftest() {
     RegisterExtraFunctions(hle);
     RegisterGlesFunctions(hle);
 
-    // The OES framebuffer object names are resolved by the GLES 1.x dispatch
-    // path. Check that both statically imported symbols and eglGetProcAddress-
+    // The OES framebuffer object and blend names are resolved by the GLES 1.x
+    // dispatch path. Check that both statically imported symbols and eglGetProcAddress-
     // style lookups can resolve the complete OES surface.
     static constexpr const char* kFramebufferOesFunctions[] = {
         "glIsRenderbufferOES",
@@ -113,6 +113,12 @@ SuiteReport RunLoaderSelftest() {
         "glFramebufferTexture2DOES",
         "glFramebufferRenderbufferOES",
         "glGetFramebufferAttachmentParameterivOES",
+        "glGenerateMipmapOES",
+    };
+    static constexpr const char* kBlendOesFunctions[] = {
+        "glBlendFuncSeparateOES",
+        "glBlendEquationOES",
+        "glBlendEquationSeparateOES",
     };
     bool framebuffer_oes_resolves = true;
     std::string missing_framebuffer_oes;
@@ -127,10 +133,23 @@ SuiteReport RunLoaderSelftest() {
     }
     const std::string framebuffer_oes_detail =
         framebuffer_oes_resolves
-            ? "all 14 GL_OES_framebuffer_object entry points resolve"
+            ? "all 15 GL_OES_framebuffer_object entry points resolve"
             : "missing: " + missing_framebuffer_oes;
     report.Check("gles.framebuffer_oes_exports", framebuffer_oes_resolves,
                  framebuffer_oes_detail);
+    std::string missing_blend_oes;
+    for (const char* name : kBlendOesFunctions) {
+        if (hle.Resolve(name) == 0) {
+            missing_blend_oes += missing_blend_oes.empty() ? name : std::string(", ") + name;
+        }
+    }
+    report.Check("gles.blend_oes_exports", missing_blend_oes.empty(),
+                 missing_blend_oes.empty() ? "all GLES 1.x blend extension entry points resolve"
+                                           : "missing: " + missing_blend_oes);
+    const std::string missing_host = MissingHostExtensionCalls();
+    report.Check("gles.extension_host_calls", missing_host.empty(),
+                 missing_host.empty() ? "the host has the blend and mipmap functions of both contexts"
+                                      : "missing on the host: " + missing_host);
 
     hle.Add("__armbat_probe_missing", [](HleCall& call) { call.Return(0); });
 

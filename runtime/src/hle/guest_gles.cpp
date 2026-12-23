@@ -600,6 +600,20 @@ constexpr int kMaxCompressedFormats = 64;
 // host call write past whatever was allocated.
 constexpr int kMaxDriverFormats = 1024;
 
+// Calls that GLES 1.x has as extensions and later versions in the core. The two
+// names are not interchangeable: in a 1.x context the core entry point is an
+// empty slot that ends the process, and in a later one the OES name is an
+// invalid operation.
+struct ExtensionCall {
+    const char* oes;
+    const char* core;
+};
+constexpr ExtensionCall kGenerateMipmap = {"glGenerateMipmapOES", "glGenerateMipmap"};
+constexpr ExtensionCall kBlendFuncSeparate = {"glBlendFuncSeparateOES", "glBlendFuncSeparate"};
+constexpr ExtensionCall kBlendEquation = {"glBlendEquationOES", "glBlendEquation"};
+constexpr ExtensionCall kBlendEquationSeparate = {"glBlendEquationSeparateOES",
+                                                  "glBlendEquationSeparate"};
+
 // A driver error the container caused itself, held until the guest asks. Objects
 // of this live in GlesState, one per context, because the host error state is per
 // context as well.
@@ -630,6 +644,31 @@ void StashHostError(PendingGlError& pending) {
     unsigned int expected = 0;
     pending.value.compare_exchange_strong(expected, error);
 }
+
+// The host's entry point for `call` in the current context. When the driver has
+// none, the guest gets the GL error of a call that is not supported.
+template <typename Function>
+class HostExtension {
+public:
+    explicit HostExtension(const ExtensionCall& call)
+        : legacy_(Gl1<Function>(call.oes)), core_(Gl<Function>(call.core)) {}
+
+    template <typename... Arguments>
+    void operator()(PendingGlError& pending, Arguments... arguments) const {
+        const Function function = CurrentContextVersion() == 1 ? legacy_ : core_;
+        if (function != nullptr) {
+            function(arguments...);
+            return;
+        }
+        StashHostError(pending);
+        unsigned int expected = 0;
+        pending.value.compare_exchange_strong(expected, 0x0502u /* GL_INVALID_OPERATION */);
+    }
+
+private:
+    Function legacy_;
+    Function core_;
+};
 
 // The driver's own count, left exactly as the driver reports it: the list below
 // is read into a buffer sized from it, so the host call never writes more
@@ -2504,6 +2543,20 @@ void MatchUniformPrecision(unsigned int program, void (*link)(unsigned int)) {
     }
 }
 
+std::string MissingHostExtensionCalls() {
+    std::string missing;
+    for (const ExtensionCall& call :
+         {kGenerateMipmap, kBlendFuncSeparate, kBlendEquation, kBlendEquationSeparate}) {
+        if (Gl1Symbol(call.oes) == nullptr) {
+            missing += std::string(missing.empty() ? "" : ", ") + call.oes;
+        }
+        if (GlSymbol(call.core) == nullptr) {
+            missing += std::string(missing.empty() ? "" : ", ") + call.core;
+        }
+    }
+    return missing;
+}
+
 void RegisterGlesFunctions(HleRegistry& registry) {
     auto state = std::make_shared<GlesState>();
 
@@ -3435,6 +3488,28 @@ void RegisterGlesFunctions(HleRegistry& registry) {
             return;
         }
         function(call.Arg(0), call.Arg(1), out);
+    });
+    registry.Add("glGenerateMipmapOES", [state](HleCall& call) {
+        static const HostExtension<void (*)(unsigned int)> function(kGenerateMipmap);
+        function(state->pending_error, call.Arg(0));
+    });
+
+    // Blend state beyond glBlendFunc is an extension on GLES 1.x, so its names
+    // differ from the ES 2 ones.
+    registry.Add("glBlendFuncSeparateOES", [state](HleCall& call) {
+        static const HostExtension<void (*)(unsigned int, unsigned int, unsigned int,
+                                            unsigned int)>
+            function(kBlendFuncSeparate);
+        function(state->pending_error, call.Arg(0), call.Arg(1), call.Arg(2), call.Arg(3));
+    });
+    registry.Add("glBlendEquationOES", [state](HleCall& call) {
+        static const HostExtension<void (*)(unsigned int)> function(kBlendEquation);
+        function(state->pending_error, call.Arg(0));
+    });
+    registry.Add("glBlendEquationSeparateOES", [state](HleCall& call) {
+        static const HostExtension<void (*)(unsigned int, unsigned int)> function(
+            kBlendEquationSeparate);
+        function(state->pending_error, call.Arg(0), call.Arg(1));
     });
 
     registry.Add("glIsBuffer", [](HleCall& call) {
