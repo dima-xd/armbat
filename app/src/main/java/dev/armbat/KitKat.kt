@@ -105,8 +105,13 @@ internal fun Modifier.kitKatClickable(
         interactionSource = source,
         indication = null,
         enabled = enabled,
-        onClick = onClick,
+        onClick = withTouchSound(onClick),
     )
+}
+
+internal fun withTouchSound(onClick: () -> Unit): () -> Unit = {
+    TouchSound.play()
+    onClick()
 }
 
 /** Stock Holo dark horizontal progress bar (track + blue primary fill). */

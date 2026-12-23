@@ -29,6 +29,11 @@
     <string name="wallpaper_custom">Своё изображение</string>
     <string name="wallpaper_set">УСТАНОВИТЬ ОБОИ</string>
     <string name="wallpaper_pick_image">Выбрать изображение</string>
+    <string name="touch_sound">Звук касания</string>
+    <string name="touch_sound_off">Выключен</string>
+    <string name="touch_sound_bubble">Пузырёк</string>
+    <string name="touch_sound_custom">Свой файл</string>
+    <string name="touch_sound_unusable">Этот файл не подходит. Выберите короткий звук размером до 1 МБ.</string>
     <string name="version_label">Версия</string>
     <string name="about_description">Запускает 32-битные ARM-приложения на 64-битном Android.</string>
     <string name="section_links">ССЫЛКИ</string>

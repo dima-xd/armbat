@@ -242,7 +242,10 @@ private fun LauncherTile(
         Modifier
             .fillMaxSize()
             .onGloballyPositioned { bounds = it.boundsInWindow() }
-            .combinedClickable(onClick = onLaunch, onLongClick = { onMenu(bounds) }),
+            .combinedClickable(
+                onClick = withTouchSound(onLaunch),
+                onLongClick = { onMenu(bounds) },
+            ),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
     ) {
@@ -749,7 +752,7 @@ private fun HoloButton(
                 interactionSource = source,
                 indication = null,
                 enabled = enabled,
-                onClick = onClick,
+                onClick = withTouchSound(onClick),
             )
             .padding(horizontal = 16.dp),
         contentAlignment = Alignment.Center,
@@ -1228,8 +1231,11 @@ fun SettingsScreen(
     onAbout: () -> Unit,
     onTheme: () -> Unit,
     onWallpaper: () -> Unit,
+    touchSound: TouchSound.Mode,
+    onTouchSound: (TouchSound.Mode) -> Unit,
     onBack: () -> Unit,
 ) {
+    var touchSoundOpen by remember { mutableStateOf(false) }
     var languageOpen by remember { mutableStateOf(false) }
     var logLevelOpen by remember { mutableStateOf(false) }
     var resolutionOpen by remember { mutableStateOf(false) }
@@ -1279,6 +1285,12 @@ fun SettingsScreen(
                     title = stringResource(R.string.wallpaper),
                     summary = wallpaperName,
                     onClick = onWallpaper,
+                )
+                HoloDivider()
+                SettingsRow(
+                    title = stringResource(R.string.touch_sound),
+                    summary = stringResource(touchSoundLabel(touchSound)),
+                    onClick = { touchSoundOpen = true },
                 )
 
                 SectionLabel(stringResource(R.string.section_display))
@@ -1396,6 +1408,19 @@ fun SettingsScreen(
                     onImageMode(it)
                 },
                 onDismiss = { imageModeOpen = false },
+            )
+        }
+
+        if (touchSoundOpen) {
+            ChoiceDialog(
+                title = stringResource(R.string.touch_sound),
+                options = TouchSound.Mode.entries.map { it to stringResource(touchSoundLabel(it)) },
+                selected = touchSound,
+                onPick = {
+                    touchSoundOpen = false
+                    onTouchSound(it)
+                },
+                onDismiss = { touchSoundOpen = false },
             )
         }
 
@@ -1714,6 +1739,13 @@ private fun ImageModeDialog(
         onPick = onPick,
         onDismiss = onDismiss,
     )
+}
+
+private fun touchSoundLabel(mode: TouchSound.Mode): Int = when (mode) {
+    TouchSound.Mode.OFF -> R.string.touch_sound_off
+    TouchSound.Mode.KITKAT -> R.string.touch_sound_kitkat
+    TouchSound.Mode.BUBBLE -> R.string.touch_sound_bubble
+    TouchSound.Mode.CUSTOM -> R.string.touch_sound_custom
 }
 
 /** The sizes offered for every archive that has no entry of its own. */

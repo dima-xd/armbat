@@ -336,7 +336,7 @@ private fun WallpaperTile(
             .clickable(
                 interactionSource = interaction,
                 indication = null,
-                onClick = onClick,
+                onClick = withTouchSound(onClick),
             ),
     ) {
         content()

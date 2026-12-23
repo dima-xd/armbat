@@ -29,6 +29,11 @@
     <string name="wallpaper_custom">कस्टम छवि</string>
     <string name="wallpaper_set">वॉलपेपर सेट करें</string>
     <string name="wallpaper_pick_image">छवि चुनें</string>
+    <string name="touch_sound">टच ध्वनि</string>
+    <string name="touch_sound_off">बंद</string>
+    <string name="touch_sound_bubble">बुलबुला</string>
+    <string name="touch_sound_custom">आपकी अपनी फ़ाइल</string>
+    <string name="touch_sound_unusable">यह फ़ाइल इस्तेमाल नहीं हो सकती। 1 MB तक की छोटी ध्वनि चुनें।</string>
     <string name="version_label">संस्करण</string>
     <string name="about_description">64-बिट Android पर 32-बिट ARM ऐप्स चलाता है।</string>
     <string name="section_links">लिंक</string>
