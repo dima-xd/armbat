@@ -260,6 +260,18 @@ final class GuestPackageManager extends PackageManager {
         return archive != null && packageName != null && packageName.equals(archive.packageName);
     }
 
+    /** Whether a uid is the archive's, which runs under this process's. */
+    private boolean isArchiveUid(int uid) {
+        return archive != null && uid == android.os.Process.myUid();
+    }
+
+    /**
+     * The states the archive gave its own components. The platform refuses
+     * them for a package it does not know; here they last for the session.
+     */
+    private final java.util.Map<android.content.ComponentName, Integer> componentStates =
+            new java.util.concurrent.ConcurrentHashMap<>();
+
     /**
      * The archive as the installed package it believes it is: its own manifest
      * entry, its paths, and the identity of the process that runs it.
@@ -737,6 +749,9 @@ final class GuestPackageManager extends PackageManager {
 
     @Override
     public int getApplicationEnabledSetting(java.lang.String arg0) {
+        if (isArchivePackage(arg0)) {
+            return COMPONENT_ENABLED_STATE_DEFAULT;
+        }
         return base.getApplicationEnabledSetting(arg0);
     }
 
@@ -799,6 +814,9 @@ final class GuestPackageManager extends PackageManager {
 
     @Override
     public android.graphics.drawable.Drawable getApplicationIcon(java.lang.String arg0) throws android.content.pm.PackageManager.NameNotFoundException {
+        if (isArchivePackage(arg0)) {
+            return loadItemIcon(archive, archive);
+        }
         return base.getApplicationIcon(arg0);
     }
 
@@ -824,6 +842,9 @@ final class GuestPackageManager extends PackageManager {
 
     @Override
     public int getComponentEnabledSetting(android.content.ComponentName arg0) {
+        if (isArchivePackage(arg0.getPackageName())) {
+            return componentStates.getOrDefault(arg0, COMPONENT_ENABLED_STATE_DEFAULT);
+        }
         return base.getComponentEnabledSetting(arg0);
     }
 
@@ -879,7 +900,22 @@ final class GuestPackageManager extends PackageManager {
 
     @Override
     public android.content.Intent getLaunchIntentForPackage(java.lang.String arg0) {
-        return base.getLaunchIntentForPackage(arg0);
+        if (!isArchivePackage(arg0)) {
+            return base.getLaunchIntentForPackage(arg0);
+        }
+        // As the platform builds it, from the archive's own activities.
+        for (String category : new String[] {
+                android.content.Intent.CATEGORY_INFO, android.content.Intent.CATEGORY_LAUNCHER}) {
+            android.content.Intent intent =
+                    new android.content.Intent(android.content.Intent.ACTION_MAIN)
+                            .addCategory(category).setPackage(arg0);
+            java.util.List<android.content.pm.ResolveInfo> found = queryIntentActivities(intent, 0);
+            if (!found.isEmpty()) {
+                return intent.setFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+                        .setClassName(arg0, found.get(0).activityInfo.name);
+            }
+        }
+        return null;
     }
 
     @Override
@@ -889,17 +925,20 @@ final class GuestPackageManager extends PackageManager {
 
     @Override
     public java.lang.String getNameForUid(int arg0) {
+        if (isArchiveUid(arg0)) {
+            return archive.packageName;
+        }
         return base.getNameForUid(arg0);
     }
 
     @Override
     public int[] getPackageGids(java.lang.String arg0) throws android.content.pm.PackageManager.NameNotFoundException {
-        return base.getPackageGids(arg0);
+        return base.getPackageGids(isArchivePackage(arg0) ? hostPackage : arg0);
     }
 
     @Override
     public int[] getPackageGids(java.lang.String arg0, int arg1) throws android.content.pm.PackageManager.NameNotFoundException {
-        return base.getPackageGids(arg0, arg1);
+        return base.getPackageGids(isArchivePackage(arg0) ? hostPackage : arg0, arg1);
     }
 
     @Override
@@ -914,11 +953,14 @@ final class GuestPackageManager extends PackageManager {
 
     @Override
     public int getPackageUid(java.lang.String arg0, int arg1) throws android.content.pm.PackageManager.NameNotFoundException {
-        return base.getPackageUid(arg0, arg1);
+        return base.getPackageUid(isArchivePackage(arg0) ? hostPackage : arg0, arg1);
     }
 
     @Override
     public java.lang.String[] getPackagesForUid(int arg0) {
+        if (isArchiveUid(arg0)) {
+            return new String[] {archive.packageName};
+        }
         return base.getPackagesForUid(arg0);
     }
 
@@ -1291,6 +1333,10 @@ final class GuestPackageManager extends PackageManager {
 
     @Override
     public void setComponentEnabledSetting(android.content.ComponentName arg0, int arg1, int arg2) {
+        if (isArchivePackage(arg0.getPackageName())) {
+            componentStates.put(arg0, arg1);
+            return;
+        }
         base.setComponentEnabledSetting(arg0, arg1, arg2);
     }
 
