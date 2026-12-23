@@ -2113,26 +2113,33 @@ void RegisterAndroidFunctions(HleRegistry& registry) {
     registry.Add("eglGetConfigs", [](HleCall& call) {
         using Function = int (*)(void*, void**, int, int*);
         const auto function = reinterpret_cast<Function>(EglSymbol("eglGetConfigs"));
-        // Without a list only the number of configurations is asked for.
-        const bool listed = call.Arg(1) != 0;
-        const int count = std::clamp(static_cast<int>(call.Arg(2)), 0, 4096);
-        std::vector<void*> configs(static_cast<std::size_t>(count) + 1, nullptr);
+        void* display = LookupHostHandle(call.Arg(0));
+        const std::uint32_t list = call.Arg(1);
+        const int size = static_cast<int>(call.Arg(2));
+        const std::uint32_t num_config = call.Arg(3);
+        const std::size_t slots = static_cast<std::size_t>(std::max(size, 0));
+        const bool valid =
+            num_config != 0 && call.Mapped(num_config, sizeof(std::int32_t)) != nullptr &&
+            (list == 0 || call.Mapped(list, slots * sizeof(std::uint32_t)) != nullptr);
         int found = 0;
-        const int result = function != nullptr
-                               ? function(LookupHostHandle(call.Arg(0)),
-                                          listed ? configs.data() : nullptr, count, &found)
-                               : 0;
-        if (result != 0) {
-            std::vector<std::uint32_t> handles;
-            for (int i = 0; listed && i < std::min(found, count); ++i) {
-                handles.push_back(RegisterHostHandle(configs[static_cast<std::size_t>(i)]));
+        int result = 0;
+        if (function != nullptr && valid) {
+            // One spare slot, as a null list would ask the host for the total.
+            std::vector<void*> configs(slots + 1, nullptr);
+            result = function(display, list != 0 ? configs.data() : nullptr, size, &found);
+            found = result != 0 ? found : 0;
+            for (int i = 0; list != 0 && i < std::min(found, size); ++i) {
+                const std::uint32_t handle =
+                    RegisterHostHandle(configs[static_cast<std::size_t>(i)]);
+                call.CopyOut(list + static_cast<std::uint32_t>(i) * sizeof(handle), &handle,
+                             sizeof(handle));
             }
-            if (!handles.empty()) {
-                call.CopyOut(call.Arg(1), handles.data(), handles.size() * sizeof(std::uint32_t));
-            }
-            if (call.Arg(3) != 0) {
-                call.CopyOut(call.Arg(3), &found, sizeof(found));
-            }
+        } else if (function != nullptr) {
+            // Leaves EGL_BAD_PARAMETER behind for the guest's eglGetError.
+            function(display, nullptr, 0, nullptr);
+        }
+        if (num_config != 0) {
+            call.CopyOut(num_config, &found, sizeof(found));
         }
         call.Return(static_cast<std::uint32_t>(result));
     });
