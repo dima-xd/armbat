@@ -189,6 +189,22 @@ object ApkResources {
         }.onFailure { ArmbatLog.w(TAG, "guest compatibility info: $it") }
     }
 
+    /**
+     * Sets the density of a bitmap that was not given one, which a canvas on it
+     * takes over: an archive's sprite is scaled when that canvas has another.
+     *
+     * Both fields are the process's. The platform sets them from the phone's
+     * density when it binds the application and before it reports a changed
+     * configuration (ConfigurationController.updateDefaultDensity).
+     */
+    fun setDefaultDensity(densityDpi: Int) {
+        runCatching {
+            hiddenField(DisplayMetrics::class.java, "DENSITY_DEVICE").setInt(null, densityDpi)
+            Bitmap::class.java.getDeclaredMethod("setDefaultDensity", Integer.TYPE)
+                .invoke(null, densityDpi)
+        }.onFailure { ArmbatLog.w(TAG, "guest bitmap density: $it") }
+    }
+
     private fun hiddenField(type: Class<*>, name: String): java.lang.reflect.Field {
         val field = type.getDeclaredField(name)
         field.isAccessible = true
