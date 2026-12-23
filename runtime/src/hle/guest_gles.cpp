@@ -780,8 +780,9 @@ struct GlesState {
         unsigned int target = 0;
         bool writable = false;
     };
-    // Keyed by buffer object.
-    std::unordered_map<unsigned int, Mapping> mappings;
+    // The three tables below are keyed by BufferKey: a buffer's name means
+    // something in its share group only.
+    std::unordered_map<std::uint64_t, Mapping> mappings;
     // Largest index value an element buffer holds, per index width: a draw with
     // client arrays has no other way to know how far the arrays are read.
     struct IndexMax {
@@ -789,13 +790,15 @@ struct GlesState {
         std::uint32_t shorts = 0;
         std::uint32_t words = 0;
     };
-    std::unordered_map<unsigned int, IndexMax> index_max;
+    std::unordered_map<std::uint64_t, IndexMax> index_max;
     // The bytes of every element buffer, kept because a draw bounds the client
     // vertex arrays by the largest index *it* reads, and only the slice names
     // that. The largest value the buffer ever held is a different number: a
     // buffer reused for a smaller batch still carries the old indices past the
     // slice, and a bound taken from them refuses draws that are perfectly fine.
-    std::unordered_map<unsigned int, std::vector<std::byte>> element_data;
+    std::unordered_map<std::uint64_t, std::vector<std::byte>> element_data;
+    // The share group each context was last seen in.
+    std::unordered_map<void*, std::uint32_t> share_groups;
 };
 
 // Pixel store state, copied out under the state lock so a call site can compute
@@ -872,6 +875,80 @@ std::uint32_t BoundPixelBuffer(unsigned int target) {
     const bool known =
         version >= 3 || (version == 2 && ContextHasExtension("GL_NV_pixel_buffer_object"));
     return known ? BoundBuffer(target) : 0;
+}
+
+// Drops what is kept for share groups whose contexts are all gone: a game that
+// loses its context on every pause would add a copy of its element buffers each
+// time. The caller holds the state mutex.
+void ForgetLostGroups(GlesState& state) {
+    static void* library = dlopen("libEGL.so", RTLD_NOW | RTLD_LOCAL);
+    if (library == nullptr) {
+        return;
+    }
+    static const auto get_display =
+        reinterpret_cast<void* (*)(void)>(::dlsym(library, "eglGetCurrentDisplay"));
+    static const auto query_context =
+        reinterpret_cast<int (*)(void*, void*, int, int*)>(::dlsym(library, "eglQueryContext"));
+    static const auto get_error =
+        reinterpret_cast<int (*)(void)>(::dlsym(library, "eglGetError"));
+    if (get_display == nullptr || query_context == nullptr || get_error == nullptr) {
+        return;
+    }
+    void* const display = get_display();
+    std::erase_if(state.share_groups, [&](const auto& entry) {
+        int version = 0;
+        return query_context(display, entry.first, 0x3098 /* EGL_CONTEXT_CLIENT_VERSION */,
+                             &version) == 0;
+    });
+    get_error();  // a lost context leaves EGL_BAD_CONTEXT, which is not the guest's
+    const auto lost = [&](const auto& entry) {
+        const auto group = static_cast<std::uint32_t>(entry.first >> 32);
+        return std::none_of(state.share_groups.begin(), state.share_groups.end(),
+                            [&](const auto& seen) { return seen.second == group; });
+    };
+    std::erase_if(state.index_max, lost);
+    std::erase_if(state.element_data, lost);
+}
+
+// The share group of the current context, 0 without one. EGL has no query for
+// it, and the guest's Java half creates contexts the container never sees. So
+// each group gets a buffer of the container's own, under a name no generator
+// reaches, and its size is the group's number. The caller holds the state mutex.
+std::uint32_t ShareGroup(GlesState& state) {
+    constexpr unsigned int kMarker = 0x41524d42;
+    constexpr unsigned int kArrayBuffer = 0x8892;
+    constexpr unsigned int kBufferSize = 0x8764;
+    static const auto bind = Gl<void (*)(unsigned int, unsigned int)>("glBindBuffer");
+    static const auto get_parameter =
+        Gl<void (*)(unsigned int, unsigned int, int*)>("glGetBufferParameteriv");
+    static const auto set_data =
+        Gl<void (*)(unsigned int, std::intptr_t, const void*, unsigned int)>("glBufferData");
+    static std::atomic<int> last_group{0};
+    void* const context = CurrentEglContext();
+    if (context == nullptr || bind == nullptr || get_parameter == nullptr ||
+        set_data == nullptr) {
+        return 0;
+    }
+    const std::uint32_t bound = BoundBuffer(kArrayBuffer);
+    bind(kArrayBuffer, kMarker);
+    int group = 0;
+    get_parameter(kArrayBuffer, kBufferSize, &group);
+    const bool first_seen = group == 0;
+    if (first_seen) {
+        set_data(kArrayBuffer, ++last_group, nullptr, 0x88e4 /* GL_STATIC_DRAW */);
+        get_parameter(kArrayBuffer, kBufferSize, &group);
+        StashHostError(state.pending_error);
+    }
+    bind(kArrayBuffer, bound);
+    state.share_groups[context] = static_cast<std::uint32_t>(group);
+    if (first_seen) {
+        ForgetLostGroups(state);
+    }
+    return static_cast<std::uint32_t>(group);
+}
+
+std::uint64_t BufferKey(std::uint32_t group, std::uint32_t name) {
+    return static_cast<std::uint64_t>(group) << 32 | name;
 }
 
 // Largest upload the container copies through the data area. Staging is the
@@ -1001,7 +1078,7 @@ void UpdateIndexMax(const std::shared_ptr<GlesState>& state, unsigned int target
     }
     const GlesState::IndexMax scan = ScanIndexMax(data, length);
     const std::lock_guard lock(state->mutex);
-    GlesState::IndexMax& cell = state->index_max[name];
+    GlesState::IndexMax& cell = state->index_max[BufferKey(ShareGroup(*state), name)];
     if (replace) {
         cell = scan;
         return;
@@ -1027,7 +1104,7 @@ void UpdateElementData(const std::shared_ptr<GlesState>& state, unsigned int tar
         return;
     }
     const std::lock_guard lock(state->mutex);
-    std::vector<std::byte>& shadow = state->element_data[name];
+    std::vector<std::byte>& shadow = state->element_data[BufferKey(ShareGroup(*state), name)];
     if (replace) {
         shadow.assign(length, std::byte{0});
     } else if (shadow.size() < offset + length) {
@@ -1048,7 +1125,7 @@ bool ScanElementSlice(const std::shared_ptr<GlesState>& state, unsigned int buff
     }
     const std::size_t length = static_cast<std::size_t>(count) * index_size;
     const std::lock_guard lock(state->mutex);
-    const auto found = state->element_data.find(buffer);
+    const auto found = state->element_data.find(BufferKey(ShareGroup(*state), buffer));
     if (found == state->element_data.end()) {
         return false;
     }
@@ -1184,11 +1261,8 @@ std::vector<ClientArray> ClientArrays() {
         get_integer == nullptr) {
         return arrays;
     }
-    static const int count = [] {
-        int value = 0;
-        get_integer(0x8869 /* GL_MAX_VERTEX_ATTRIBS */, &value);
-        return value;
-    }();
+    int count = 0;
+    get_integer(0x8869 /* GL_MAX_VERTEX_ATTRIBS */, &count);
     for (int i = 0; i < count; ++i) {
         const auto index = static_cast<unsigned int>(i);
         int enabled = 0;
@@ -1358,16 +1432,16 @@ bool ScanClientIndices(HleCall& call, std::uint32_t address, int count, unsigned
 // and, when the engine unmapped without rebinding, the only range still open on
 // the target. The caller holds the state mutex.
 bool FindMapping(GlesState& state, unsigned int target, GlesState::Mapping* mapping,
-                 unsigned int* owner) {
-    const std::uint32_t buffer = BoundBuffer(target);
-    const auto found = state.mappings.find(buffer);
+                 std::uint64_t* owner) {
+    const std::uint32_t group = ShareGroup(state);
+    const auto found = state.mappings.find(BufferKey(group, BoundBuffer(target)));
     if (found != state.mappings.end()) {
         *mapping = found->second;
         *owner = found->first;
         return true;
     }
     for (const auto& entry : state.mappings) {
-        if (entry.second.target == target) {
+        if (entry.second.target == target && entry.first >> 32 == group) {
             *mapping = entry.second;
             *owner = entry.first;
             return true;
@@ -2924,11 +2998,12 @@ void RegisterGlesFunctions(HleRegistry& registry) {
             // buffer that reuses the name would inherit it and the index bounds.
             const auto* values = reinterpret_cast<const unsigned int*>(names.bytes);
             const std::lock_guard lock(state->mutex);
+            const std::uint32_t group = ShareGroup(*state);
             for (int i = 0; i < count; ++i) {
-                const unsigned int name = values[i];
-                if (name == 0) {
+                if (values[i] == 0) {
                     continue;  // the driver ignores it, and it is what unbound means
                 }
+                const std::uint64_t name = BufferKey(group, values[i]);
                 if (const auto found = state->mappings.find(name); found != state->mappings.end()) {
                     released.push_back(found->second.cell);
                     state->mappings.erase(found);
@@ -3058,7 +3133,8 @@ void RegisterGlesFunctions(HleRegistry& registry) {
         {
             const std::lock_guard lock(state->mutex);
             const std::uint32_t owner = BoundBuffer(target);
-            GlesState::Mapping& mapping = state->mappings[owner];
+            GlesState::Mapping& mapping =
+                state->mappings[BufferKey(ShareGroup(*state), owner)];
             replaced = mapping.cell;
             mapping.cell = cell;
             mapping.offset = offset;
@@ -3074,7 +3150,7 @@ void RegisterGlesFunctions(HleRegistry& registry) {
     };
     const auto unmap_buffer = [&registry, state](unsigned int target) {
         GlesState::Mapping mapping;
-        unsigned int owner = 0;
+        std::uint64_t owner = 0;
         bool mapped = false;
         {
             const std::lock_guard lock(state->mutex);
@@ -3151,7 +3227,7 @@ void RegisterGlesFunctions(HleRegistry& registry) {
             return;
         }
         GlesState::Mapping mapping;
-        unsigned int owner = 0;
+        std::uint64_t owner = 0;
         bool mapped = false;
         {
             const std::lock_guard lock(state->mutex);
@@ -4259,7 +4335,8 @@ void RegisterGlesFunctions(HleRegistry& registry) {
                     bool known = false;
                     {
                         const std::lock_guard lock(state->mutex);
-                        const auto found = state->index_max.find(buffer);
+                        const auto found =
+                            state->index_max.find(BufferKey(ShareGroup(*state), buffer));
                         if (found != state->index_max.end()) {
                             bounds = found->second;
                             known = true;

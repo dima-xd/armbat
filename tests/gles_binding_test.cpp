@@ -71,7 +71,7 @@ public:
         return kData + offset;
     }
 
-    const void* Host(std::uint32_t address) const { return arena_.Ptr(address); }
+    void* Host(std::uint32_t address) { return arena_.Ptr(address); }
 
     std::uint32_t Name(const char* generator) {
         Call(generator, {1, kData});
@@ -144,6 +144,8 @@ int main() {
     const EGLSurface surface = eglCreatePbufferSurface(display, config, surface_attributes);
     const EGLContext first = eglCreateContext(display, config, EGL_NO_CONTEXT, context_attributes);
     const EGLContext second = eglCreateContext(display, config, first, context_attributes);
+    const EGLContext stranger =
+        eglCreateContext(display, config, EGL_NO_CONTEXT, context_attributes);
     const EGLint fixed_config_attributes[] = {EGL_SURFACE_TYPE, EGL_PBUFFER_BIT,
                                               EGL_RENDERABLE_TYPE, EGL_OPENGL_ES_BIT, EGL_RED_SIZE,
                                               8, EGL_GREEN_SIZE, 8, EGL_BLUE_SIZE, 8, EGL_ALPHA_SIZE,
@@ -156,6 +158,7 @@ int main() {
     const EGLContext fixed =
         eglCreateContext(display, fixed_config, EGL_NO_CONTEXT, fixed_attributes);
     if (surface == EGL_NO_SURFACE || first == EGL_NO_CONTEXT || second == EGL_NO_CONTEXT ||
+        stranger == EGL_NO_CONTEXT ||
         fixed_surface == EGL_NO_SURFACE || fixed == EGL_NO_CONTEXT ||
         !eglMakeCurrent(display, surface, surface, first)) {
         printf("no GLES 3 and GLES 1 contexts\n");
@@ -307,6 +310,85 @@ int main() {
     glBindFramebuffer(GL_FRAMEBUFFER, 0);
     Check(read.value[0] == 255 && read.value[1] == 0 && glGetError() == GL_NO_ERROR,
           "with them bound again the upload comes from the buffer");
+
+    printf("an element buffer of the same name in a context that shares nothing\n");
+    // Its last corner is far past the mapping of the client array.
+    const Indices far{{0, 0, 0, 0, 1, 60000}};
+    const std::uint32_t far_indices = guest.Put(0x400, far);
+    const std::uint32_t shared = guest.Name("glGenBuffers");
+    const auto enter = [&](EGLContext context) {
+        eglMakeCurrent(display, surface, surface, context);
+        guest.Call("glBindBuffer", {GL_ELEMENT_ARRAY_BUFFER, shared});
+    };
+    const auto fill = [&](std::uint32_t source) {
+        guest.Call("glBufferData",
+                   {GL_ELEMENT_ARRAY_BUFFER, sizeof(Indices), source, GL_STATIC_DRAW});
+    };
+    const auto drawn_by_index = [&] {
+        Clear();
+        guest.Call("glDrawElements", {GL_TRIANGLES, 3, GL_UNSIGNED_SHORT, 6});
+        return Drawn();
+    };
+    const auto refused_by_index = [&] {
+        const std::uint64_t before = armbat::GraphicsRejectedBuffers();
+        return !drawn_by_index() && armbat::GraphicsRejectedBuffers() == before + 1;
+    };
+    eglMakeCurrent(display, surface, surface, stranger);
+    glUseProgram(Program());
+    for (const EGLContext context : {stranger, first}) {
+        enter(context);
+        guest.Call("glBindBuffer", {GL_ARRAY_BUFFER, 0});
+        guest.Call("glVertexAttribPointer", {0, 3, GL_FLOAT, 0, 0, triangle});
+        guest.Call("glEnableVertexAttribArray", {0});
+    }
+    fill(far_indices);
+    enter(stranger);
+    fill(indices);
+    Check(drawn_by_index(), "the draw goes by its own indices");
+    enter(first);
+    Check(refused_by_index(), "and so does the other context's, which is refused");
+    enter(second);
+    fill(indices);
+    enter(first);
+    Check(drawn_by_index(), "new indices from a context that shares it count");
+    enter(second);
+    fill(far_indices);
+    enter(stranger);
+    guest.Put(0, shared);
+    guest.Call("glDeleteBuffers", {1, kData});
+    enter(first);
+    Check(refused_by_index(), "deleting the other one's buffer changes nothing");
+
+    enter(stranger);
+    fill(far_indices);
+    const auto map = [&] {
+        return guest.Call("glMapBufferRange",
+                          {GL_ELEMENT_ARRAY_BUFFER, 0, sizeof(Indices), GL_MAP_WRITE_BIT});
+    };
+    enter(first);
+    const std::uint32_t own = map();
+    enter(stranger);
+    const std::uint32_t other = map();
+    Check(own != 0 && other != 0 && own != other, "both are mapped at once");
+    if (own != 0 && other != 0) {
+        memcpy(guest.Host(other), &far, sizeof(far));
+        memcpy(guest.Host(own), guest.Host(indices), sizeof(Indices));
+    }
+    enter(first);
+    guest.Call("glUnmapBuffer", {GL_ELEMENT_ARRAY_BUFFER});
+    Indices written;
+    if (const void* const bytes = glMapBufferRange(GL_ELEMENT_ARRAY_BUFFER, 0, sizeof(Indices),
+                                                   GL_MAP_READ_BIT)) {
+        memcpy(&written, bytes, sizeof(written));
+        glUnmapBuffer(GL_ELEMENT_ARRAY_BUFFER);
+    }
+    Check(memcmp(&written, guest.Host(indices), sizeof(written)) == 0,
+          "and each takes what was written to its own range");
+    enter(stranger);
+    Check(guest.Call("glUnmapBuffer", {GL_ELEMENT_ARRAY_BUFFER}) == 1, "the other stays mapped");
+    Check(glGetError() == GL_NO_ERROR, "no GL error is left for the guest");
+    enter(first);
+    Check(glGetError() == GL_NO_ERROR, "in neither context");
 
     printf("a GLES 1 draw with two texture units\n");
     eglMakeCurrent(display, fixed_surface, fixed_surface, fixed);
