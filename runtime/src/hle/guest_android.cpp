@@ -1453,6 +1453,13 @@ void RegisterAndroidFunctions(HleRegistry& registry) {
         call.CopyOut(dir.cell + static_cast<std::uint32_t>(length), &terminator, 1);
         call.Return(dir.cell);
     });
+    registry.Add("AAssetDir_rewind", [](HleCall& call) {
+        const std::lock_guard table(g_asset_mutex);
+        const std::size_t index = DirSlot(call.Arg(0));
+        if (index < g_asset_dirs.size() && g_asset_dirs[index].dir != nullptr) {
+            AAssetDir_rewind(g_asset_dirs[index].dir);
+        }
+    });
     registry.Add("AAssetDir_close", [&registry](HleCall& call) {
         const std::lock_guard table(g_asset_mutex);
         const std::size_t index = DirSlot(call.Arg(0));
