@@ -86,6 +86,7 @@ public:
         std::uint32_t sp = 0;
         std::uint32_t tls = 0;
         std::uint32_t clear_tid = 0;
+        std::uint64_t blocked_signals = 0;  // the parent's, which a clone inherits
         bool thumb = false;
         // State the kernel attached to this clone (see AttachCloneToken). It
         // travels with the start because the child runs on a host thread of its
@@ -140,6 +141,11 @@ public:
     bool ProcessExited() const { return exited_.load(std::memory_order_relaxed); }
     int ExitCode() const { return exit_code_.load(std::memory_order_relaxed); }
     int ExitSignal() const { return exit_signal_.load(std::memory_order_relaxed); }
+
+    // Records that the process is over by a signal nothing handles, which `caller`
+    // raised or takes now, and logs where that thread stands. `target` is the
+    // thread it was sent to.
+    void EndOnSignal(A32Machine& caller, int signal, std::uint32_t target);
 
     // The guest's address-space manager. A subsystem outside the kernel that
     // has to hand the guest a buffer of its own -- a whole APK asset, which is

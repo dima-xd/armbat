@@ -24,6 +24,7 @@ add_library(armbat_core STATIC
     src/kernel/guest_kernel.cpp
     src/kernel/read_window.cpp
     src/kernel/guest_signal.cpp
+    src/kernel/guest_timer.cpp
     src/kernel/guest_memory.cpp
     src/kernel/guest_modules.cpp
     src/loader/dynamic_loader.cpp
@@ -533,6 +534,22 @@ add_custom_command(
 )
 armbat_embed_binary("${_guest_test_apk_armeabi}" "${_guest_test_apk_armeabi_header}"
     guest_apk_armeabi kTestApk)
+
+# The C tests that armbat-guest-tests runs inside a container.
+set(_guest_tests_so "${_guest_lib_dir}/libguesttests.so")
+set(_guest_tests_apk "${_guest_lib_dir}/guest-tests.apk")
+armbat_guest_module("${_guest_tests_so}" libguesttest.so
+    "${PROJECT_SOURCE_DIR}/tests/guest/timers.c"
+    "${CMAKE_C_COMPILER}" "${ARMBAT_GUEST_LINKED_FLAGS}")
+add_custom_command(
+    OUTPUT "${_guest_tests_apk}"
+    COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/tools/make_test_apk.py"
+            --library "${_guest_tests_so}" --output "${_guest_tests_apk}"
+    DEPENDS "${_guest_tests_so}" "${PROJECT_SOURCE_DIR}/tools/make_test_apk.py"
+    COMMENT "Building the APK with the guest tests"
+    VERBATIM
+)
+add_custom_target(guest_tests_apk DEPENDS "${_guest_tests_apk}")
 
 add_custom_target(guest_libs DEPENDS
     "${_guest_lib_header}"

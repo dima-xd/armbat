@@ -7,6 +7,7 @@
 namespace armbat {
 
 class A32Machine;
+struct GuestSignalInfo;
 // Diagnostics: where every live guest thread is, as "tid pc=0x........ hle=name".
 // A thread that never makes another import looks identical to a spinning one in
 // the call trail; this shows the program counter and the host call it is in.
@@ -58,6 +59,14 @@ A32Machine* FindLiveGuestThread(std::uint32_t tid);
 // Queues `signal` on every machine this host tid owns. A thread can own two --
 // the container's machine and one attached for a borrowed context -- and only
 // one of them is running it, so a pending bit set on the other is never read.
-void RequestSignalForThread(std::uint32_t tid, int signal);
+void RequestSignalForThread(std::uint32_t tid, const GuestSignalInfo& signal);
+
+// Whether the machine that runs this host tid now blocks `signal`.
+bool GuestThreadBlocks(std::uint32_t tid, int signal);
+
+// The thread a signal sent to the whole process runs on: one that is in guest
+// code and does not block it, `preferred` if it can be. With none the signal
+// waits on `preferred`.
+std::uint32_t GuestThreadFor(std::uint32_t preferred, int signal);
 
 }  // namespace armbat

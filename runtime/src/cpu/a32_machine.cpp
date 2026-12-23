@@ -8,6 +8,8 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
+#include <csignal>
 #include <cstdio>
 #include <cstring>
 #include <mutex>
@@ -41,6 +43,7 @@ using Dynarmic::HaltReason;
 constexpr VAddr kSentinelLr = 0xFFFFFFF0u;
 constexpr std::uint32_t kUserModeCpsr = 0x00000010u;
 constexpr std::uint32_t kThumbBit = 0x00000020u;
+constexpr std::uint32_t kFirstRealTimeSignal = 32;
 
 // Which machine is running guest code on this thread. A Java method the guest
 // called can reach native code again, and that callback belongs to the machine
@@ -1078,7 +1081,9 @@ struct A32Machine::Impl {
     A32Machine* owner = nullptr;
     // The base JIT, for halting this machine from another thread.
     Dynarmic::A32::Jit* base_jit = nullptr;
-    // Signals queued by other threads, one bit per signal number.
+    // Signals queued by other threads, and one bit per signal number among them.
+    std::mutex signals_mutex;
+    std::vector<GuestSignalInfo> queued_signals;
     std::atomic<std::uint64_t> pending_signals{0};
     // Number of guest handlers currently on the stack on this machine. Kept
     // separate from the pending bits because a handler takes its bit before it
@@ -1458,11 +1463,34 @@ bool A32Machine::NestedHandlerFailed() const {
     return impl_->nested_handler_failed;
 }
 
-void A32Machine::RequestSignal(std::uint32_t signal) {
-    if (signal == 0 || signal > 64) {
+void A32Machine::RequestSignal(const GuestSignalInfo& signal) {
+    if (signal.signal == 0 || signal.signal > 64) {
         return;
     }
-    impl_->pending_signals.fetch_or(1ull << (signal - 1), std::memory_order_release);
+    {
+        const std::lock_guard lock(impl_->signals_mutex);
+        auto& queued = impl_->queued_signals;
+        // As the kernel queues them: a timer has one entry, which counts the
+        // expirations; of the other signals only the real-time ones queue more
+        // than once.
+        const auto same = std::find_if(queued.begin(), queued.end(), [&](const auto& other) {
+            if (other.signal != signal.signal) {
+                return false;
+            }
+            return signal.code == SI_TIMER
+                       ? other.code == SI_TIMER && other.timer == signal.timer
+                       : signal.signal < kFirstRealTimeSignal;
+        });
+        if (same == queued.end()) {
+            queued.push_back(signal);
+        } else {
+            same->ends_process |= signal.ends_process;
+            if (signal.code == SI_TIMER) {
+                same->overrun += signal.overrun + 1;
+            }
+        }
+        impl_->pending_signals.fetch_or(1ull << (signal.signal - 1), std::memory_order_release);
+    }
     // A collector suspends a thread, and the thread may be sitting in
     // rt_sigsuspend waiting to be resumed. Bumping the ticket before the host
     // signal is sent is what makes that wait return: the hook below wakes the
@@ -1520,34 +1548,58 @@ std::uint32_t A32Machine::SignalTicket() const {
     return impl_->signal_ticket.load(std::memory_order_acquire);
 }
 
-void A32Machine::WaitForSignal(std::uint32_t ticket) {
+bool A32Machine::WaitForSignal(std::uint32_t ticket, std::int64_t timeout_nanoseconds) {
+    const auto started = std::chrono::steady_clock::now();
     // Spurious returns are expected -- the host signal that interrupts the wait
-    // is not the guest's signal -- so the loop only ends when the ticket moved.
+    // is not the guest's signal -- so the loop only ends when the ticket moved
+    // or the time is up.
     for (;;) {
         const std::uint32_t current = impl_->signal_ticket.load(std::memory_order_acquire);
         if (current != ticket) {
-            return;
+            return true;
         }
-        ::syscall(SYS_futex, &impl_->signal_ticket, FUTEX_WAIT, current, nullptr, nullptr, 0);
+        timespec left{};
+        if (timeout_nanoseconds >= 0) {
+            const std::int64_t nanoseconds =
+                timeout_nanoseconds - std::chrono::nanoseconds(
+                                          std::chrono::steady_clock::now() - started)
+                                          .count();
+            if (nanoseconds <= 0) {
+                return false;
+            }
+            left.tv_sec = static_cast<time_t>(nanoseconds / 1000000000LL);
+            left.tv_nsec = static_cast<long>(nanoseconds % 1000000000LL);
+        }
+        ::syscall(SYS_futex, &impl_->signal_ticket, FUTEX_WAIT, current,
+                  timeout_nanoseconds < 0 ? nullptr : &left, nullptr, 0);
     }
 }
 
-std::uint32_t A32Machine::TakePendingSignal() {
-    const std::uint64_t blocked = impl_->blocked_signals.load(std::memory_order_acquire);
-    std::uint64_t mask = impl_->pending_signals.load(std::memory_order_acquire);
-    while (mask != 0) {
-        const std::uint64_t deliverable = mask & ~blocked;
-        if (deliverable == 0) {
-            return 0;
-        }
-        const std::uint32_t signal = static_cast<std::uint32_t>(__builtin_ctzll(deliverable)) + 1;
-        if (impl_->pending_signals.compare_exchange_weak(mask, mask & ~(1ull << (signal - 1)),
-                                                         std::memory_order_acq_rel,
-                                                         std::memory_order_acquire)) {
-            return signal;
+GuestSignalInfo A32Machine::TakePendingSignal(std::uint64_t set) {
+    if ((impl_->pending_signals.load(std::memory_order_acquire) & set) == 0) {
+        return {};
+    }
+    const std::lock_guard lock(impl_->signals_mutex);
+    auto& queued = impl_->queued_signals;
+    // Among signals of one number the oldest goes first.
+    auto taken = queued.end();
+    for (auto it = queued.begin(); it != queued.end(); ++it) {
+        if ((set & (1ull << (it->signal - 1))) != 0 &&
+            (taken == queued.end() || it->signal < taken->signal)) {
+            taken = it;
         }
     }
-    return 0;
+    if (taken == queued.end()) {
+        return {};
+    }
+    const GuestSignalInfo signal = *taken;
+    queued.erase(taken);
+    std::uint64_t pending = 0;
+    for (const GuestSignalInfo& other : queued) {
+        pending |= 1ull << (other.signal - 1);
+    }
+    impl_->pending_signals.store(pending, std::memory_order_release);
+    return signal;
 }
 
 void A32Machine::SetSafePointHandler(SafePointHandler handler) {
@@ -1599,7 +1651,11 @@ void A32Machine::ResetForThread() {
     }
     impl_->fault = {};
     impl_->halt_reason = HaltReason{};
-    impl_->pending_signals.store(0, std::memory_order_relaxed);
+    {
+        const std::lock_guard signals_lock(impl_->signals_mutex);
+        impl_->queued_signals.clear();
+        impl_->pending_signals.store(0, std::memory_order_relaxed);
+    }
     impl_->signal_deliveries.store(0, std::memory_order_relaxed);
     impl_->blocked_signals.store(0, std::memory_order_relaxed);
     impl_->signal_ticket.store(0, std::memory_order_relaxed);

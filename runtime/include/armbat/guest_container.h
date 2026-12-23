@@ -14,6 +14,7 @@ class GuestHeap;
 class HleRegistry;
 class DynamicLoader;
 class JniBridge;
+struct GuestSignalInfo;
 
 // Routes a thread-directed guest signal to the thread that can answer it.
 // A platform thread borrows a parked lender's TLS and stack to run guest code;
@@ -21,12 +22,16 @@ class JniBridge;
 // borrower is outside guest code it belongs to the parked lender, whose own guest
 // thread can still run the handler. Returns the host tid to wake, or 0 when no
 // live machine owns the target.
-std::uint32_t RouteGuestSignal(std::uint32_t tid, int signal);
+std::uint32_t RouteGuestSignal(std::uint32_t tid, const GuestSignalInfo& signal);
+
+// Whether the thread a signal for `tid` goes to blocks it. The signal then waits
+// there, also when its default action would end the process.
+bool GuestSignalBlocked(std::uint32_t tid, int signal);
 
 // Takes one deliverable signal from a machine and marks its handler as in flight.
-// Zero when none is queued. The two functions hold the context routing lock so a
+// Signal 0 when none is queued. The two functions hold the context routing lock so a
 // borrower cannot enter the guest between taking the bit and starting the handler.
-std::uint32_t TakeGuestSignalForDelivery(A32Machine& machine);
+GuestSignalInfo TakeGuestSignalForDelivery(A32Machine& machine);
 void FinishGuestSignalDelivery(A32Machine& machine);
 
 // One guest world for one application: the arena, the machine and the HLE

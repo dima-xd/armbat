@@ -20,6 +20,7 @@
 #include "armbat/guest_container.h"
 #include "armbat/guest_modules.h"
 #include "armbat/guest_pthread.h"
+#include "armbat/guest_timer.h"
 #include "armbat/trace.h"
 
 namespace armbat {
@@ -59,10 +60,6 @@ constexpr std::uint32_t kSaRestart = 0x10000000u;
 constexpr std::uint32_t kSaNodefer = 0x40000000u;
 constexpr std::uint32_t kSigDfl = 0;
 constexpr std::uint32_t kSigIgn = 1;
-// si_code for a thread-directed signal sent with tkill; the guest's handlers
-// only compare it against SI_USER/SI_TKILL.
-constexpr std::uint32_t kSiTkill = static_cast<std::uint32_t>(-6);
-
 // sa_mask: signals the handler blocks while it runs. libmono's Boehm suspend
 // handler is installed with every signal in it, which is what keeps the restart
 // signal queued instead of running it inside the suspend handler.
@@ -253,10 +250,13 @@ bool GuestSignalsRestart(std::uint64_t deliverable) {
     return true;
 }
 
-bool SendGuestSignal(std::uint32_t tid, int signal) {
-    if (signal <= 0 || signal >= 65) {
-        return false;
-    }
+std::array<std::uint32_t, 32> GuestSiginfo(const GuestSignalInfo& signal) {
+    // siginfo_t on ARM32: int si_signo, si_errno, si_code, then the union.
+    return {signal.signal, 0,           static_cast<std::uint32_t>(signal.code),
+            signal.timer,  signal.overrun, signal.value};
+}
+
+bool SendGuestSignal(std::uint32_t tid, const GuestSignalInfo& signal) {
     // A guest thread running on a borrowed context carries the lender's
     // identity: bionic answers pthread_self() with the lender's pthread, and the
     // tid cached in it is what raise(), pthread_kill() and a collector's
@@ -273,14 +273,15 @@ bool SendGuestSignal(std::uint32_t tid, int signal) {
     return ::syscall(__NR_tgkill, ::getpid(), static_cast<int>(target), kWakeupSignal) == 0;
 }
 
-void DeliverGuestSignals(A32Machine& machine) {
+int DeliverGuestSignals(A32Machine& machine) {
     if (!g_ready.load(std::memory_order_acquire) || g_arena == nullptr) {
-        return;
+        return 0;
     }
     for (;;) {
-        const std::uint32_t signal = TakeGuestSignalForDelivery(machine);
+        const GuestSignalInfo taken = TakeGuestSignalForDelivery(machine);
+        const std::uint32_t signal = taken.signal;
         if (signal == 0) {
-            return;
+            return 0;
         }
         Action action;
         {
@@ -288,10 +289,13 @@ void DeliverGuestSignals(A32Machine& machine) {
             action = g_actions[signal];
         }
         if (action.handler == kSigDfl || action.handler == kSigIgn) {
-            // SIG_DFL termination is not emulated: the container never had
-            // signal semantics, and killing the whole guest for a signal it
-            // ignored would be a regression, not a feature.
+            // A signal that had a handler when it was sent does not end the
+            // process: the container can deliver it later than a device would,
+            // after the guest took the handler away.
             FinishGuestSignalDelivery(machine);
+            if (action.handler == kSigDfl && taken.ends_process) {
+                return static_cast<int>(signal);
+            }
             continue;
         }
 
@@ -299,15 +303,13 @@ void DeliverGuestSignals(A32Machine& machine) {
         if (frame == 0) {
             // Every frame is with a handler that is still running. Leaving the
             // signal pending offers it again at the next safe point.
-            machine.RequestSignal(signal);
+            machine.RequestSignal(taken);
             FinishGuestSignalDelivery(machine);
-            return;
+            return 0;
         }
-        // siginfo_t on ARM32: int si_signo, si_errno, si_code, then the union.
-        std::uint32_t info[32] = {};
-        info[0] = signal;
-        info[2] = kSiTkill;
-        std::memcpy(g_arena->Ptr(frame), info, sizeof(info));
+        NoteGuestTimerSignal(taken);
+        const auto info = GuestSiginfo(taken);
+        std::memcpy(g_arena->Ptr(frame), info.data(), sizeof(info));
         // The handler gets the context the thread was interrupted with. It used
         // to be zeroed: a handler that only read si_signo was fine, and a
         // collector's suspend handler -- which walks the stack the context names
