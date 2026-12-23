@@ -3397,6 +3397,30 @@ void RegisterGlesFunctions(HleRegistry& registry) {
         }
         function(call.Arg(0), call.Arg(1), out);
     });
+    registry.Add("glGenerateMipmapOES", [](HleCall& call) {
+        static const auto function = Gl1<void (*)(unsigned int)>("glGenerateMipmapOES");
+        if (function != nullptr) function(call.Arg(0));
+    });
+
+    // Blend state beyond glBlendFunc is an extension on GLES 1.x, so its names
+    // differ from the ES 2 ones.
+    registry.Add("glBlendFuncSeparateOES", [](HleCall& call) {
+        static const auto function =
+            Gl1<void (*)(unsigned int, unsigned int, unsigned int, unsigned int)>(
+                "glBlendFuncSeparateOES");
+        if (function != nullptr) {
+            function(call.Arg(0), call.Arg(1), call.Arg(2), call.Arg(3));
+        }
+    });
+    registry.Add("glBlendEquationOES", [](HleCall& call) {
+        static const auto function = Gl1<void (*)(unsigned int)>("glBlendEquationOES");
+        if (function != nullptr) function(call.Arg(0));
+    });
+    registry.Add("glBlendEquationSeparateOES", [](HleCall& call) {
+        static const auto function =
+            Gl1<void (*)(unsigned int, unsigned int)>("glBlendEquationSeparateOES");
+        if (function != nullptr) function(call.Arg(0), call.Arg(1));
+    });
 
     registry.Add("glIsBuffer", [](HleCall& call) {
         static const auto function = Gl<unsigned char (*)(unsigned int)>("glIsBuffer");
