@@ -17,6 +17,9 @@ Compiled into the application (the APK and libarmbat_jni.so):
                                               copied byte for byte from the
                                               Android 7.0 (API 24) armeabi-v7a
                                               system image
+  AOSP Effect_Tick_48k.ogg      Apache-2.0    app/src/main/res/raw/touch_kitkat.ogg,
+                                              copied byte for byte from
+                                              frameworks/base of Android 4.4.4
   OpenSSL 1.0.1j                OpenSSL,      runtime/sysroot: libcrypto and
                                 SSLeay        libssl from the Android 5.1
                                               (API 22) armeabi-v7a system image

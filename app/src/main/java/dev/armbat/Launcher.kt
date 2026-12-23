@@ -1743,6 +1743,7 @@ private fun ImageModeDialog(
 
 private fun touchSoundLabel(mode: TouchSound.Mode): Int = when (mode) {
     TouchSound.Mode.OFF -> R.string.touch_sound_off
+    TouchSound.Mode.KITKAT -> R.string.touch_sound_kitkat
     TouchSound.Mode.BUBBLE -> R.string.touch_sound_bubble
     TouchSound.Mode.CUSTOM -> R.string.touch_sound_custom
 }
