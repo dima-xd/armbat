@@ -43,6 +43,7 @@ using Dynarmic::HaltReason;
 constexpr VAddr kSentinelLr = 0xFFFFFFF0u;
 constexpr std::uint32_t kUserModeCpsr = 0x00000010u;
 constexpr std::uint32_t kThumbBit = 0x00000020u;
+constexpr std::uint32_t kFirstRealTimeSignal = 32;
 
 // Which machine is running guest code on this thread. A Java method the guest
 // called can reach native code again, and that callback belongs to the machine
@@ -1469,9 +1470,16 @@ void A32Machine::RequestSignal(const GuestSignalInfo& signal) {
     {
         const std::lock_guard lock(impl_->signals_mutex);
         auto& queued = impl_->queued_signals;
+        // As the kernel queues them: a timer has one entry, which counts the
+        // expirations; of the other signals only the real-time ones queue more
+        // than once.
         const auto same = std::find_if(queued.begin(), queued.end(), [&](const auto& other) {
-            return other.signal == signal.signal && other.code == signal.code &&
-                   other.timer == signal.timer;
+            if (other.signal != signal.signal) {
+                return false;
+            }
+            return signal.code == SI_TIMER
+                       ? other.code == SI_TIMER && other.timer == signal.timer
+                       : signal.signal < kFirstRealTimeSignal;
         });
         if (same == queued.end()) {
             queued.push_back(signal);
