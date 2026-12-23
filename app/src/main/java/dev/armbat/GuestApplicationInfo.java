@@ -30,7 +30,7 @@ final class GuestApplicationInfo {
                 | (installed.flags & ApplicationInfo.FLAG_INSTALLED);
         info.uid = installed.uid;
         info.dataDir = dataDir;
-        info.deviceProtectedDataDir = installed.deviceProtectedDataDir;
+        info.deviceProtectedDataDir = dataDir;
         info.storageUuid = installed.storageUuid;
         info.sourceDir = archivePath;
         info.publicSourceDir = archivePath;

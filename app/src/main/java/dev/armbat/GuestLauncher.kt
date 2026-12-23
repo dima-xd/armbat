@@ -710,6 +710,7 @@ class GuestLauncher(private val host: Activity) {
             set(value) {
                 field = value
                 guestApplicationInfo.dataDir = dataDir.path
+                guestApplicationInfo.deviceProtectedDataDir = dataDir.path
             }
 
         /**
@@ -737,6 +738,20 @@ class GuestLauncher(private val host: Activity) {
             File(GuestStorage.dataDir(guestPackage), name),
             File(privateDirectory, name),
         )
+
+        /**
+         * Device-protected storage is the same directory, as for an application
+         * with android:defaultToDeviceProtectedStorage: a guest never runs
+         * before the phone is unlocked. So there is nothing to move, either.
+         */
+        override fun createDeviceProtectedStorageContext(): Context =
+            object : ContextWrapper(this) {
+                override fun isDeviceProtectedStorage(): Boolean = true
+            }
+
+        override fun moveSharedPreferencesFrom(source: Context, name: String): Boolean = true
+
+        override fun moveDatabaseFrom(source: Context, name: String): Boolean = true
 
         override fun getCodeCacheDir(): File =
             File(privateDirectory, "code_cache").apply { mkdirs() }
@@ -904,6 +919,11 @@ class GuestLauncher(private val host: Activity) {
             return dataDirectory("app_$name")
         }
 
+        /** As [fallbackFilesDir], for a database with such a name. */
+        private val fallbackDatabasesDir: File by lazy {
+            File(privateDirectory, "databases").apply { mkdirs() }
+        }
+
         /**
          * Databases belong to the archive too. In one folder for all, two games
          * that carry different versions of Google Analytics open the same file,
@@ -917,7 +937,7 @@ class GuestLauncher(private val host: Activity) {
                 "File $name contains a path separator"
             }
             if (needsPrivateFileFallback(name)) {
-                return File(fallbackFilesDir, name)
+                return File(fallbackDatabasesDir, name)
             }
             return File(dataDirectory("databases"), name)
         }
@@ -944,7 +964,10 @@ class GuestLauncher(private val host: Activity) {
             runCatching { super.deleteDatabase(getDatabasePath(name).path) }.getOrDefault(false)
 
         override fun databaseList(): Array<String> =
-            dataDirectory("databases").list() ?: emptyArray()
+            ((dataDirectory("databases").list() ?: emptyArray()) +
+                (fallbackDatabasesDir.list() ?: emptyArray()))
+                .distinct()
+                .toTypedArray()
 
         /**
          * Preferences belong to the archive, as they do on a device.
