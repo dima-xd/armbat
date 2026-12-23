@@ -5,6 +5,8 @@ import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
 import android.os.Bundle;
 
+import java.util.function.Supplier;
+
 /**
  * The package manager a guest sees.
  *
@@ -42,6 +44,7 @@ final class GuestPackageManager extends PackageManager {
      * lives under the container's data directory.
      */
     private final String nativeLibraryDir;
+    private final Supplier<String> dataDir;
     private final String hostPackage;
     private final String[] requestedPermissions;
     private volatile android.content.pm.Signature[] archiveSignatureCache;
@@ -57,13 +60,15 @@ final class GuestPackageManager extends PackageManager {
     @SuppressWarnings("deprecation")
     GuestPackageManager(PackageManager base, ApplicationInfo archive, String archivePath,
                         android.content.res.Resources archiveResources, String nativeLibraryDir,
-                        String hostPackage, boolean servicesFrameworkShown) {
+                        Supplier<String> dataDir, String hostPackage,
+                        boolean servicesFrameworkShown) {
         this.base = base;
         this.servicesFrameworkShown = servicesFrameworkShown;
         this.archive = archive;
         this.archivePath = archivePath;
         this.archiveResources = archiveResources;
         this.nativeLibraryDir = nativeLibraryDir;
+        this.dataDir = dataDir;
         this.hostPackage = hostPackage;
         // The permissions the guest's own manifest asks for. The container
         // carries a pool of them, because an archive cannot be installed and the
@@ -280,7 +285,7 @@ final class GuestPackageManager extends PackageManager {
             throws NameNotFoundException {
         ApplicationInfo installed = base.getApplicationInfo(hostPackage, flags);
         return GuestApplicationInfo.present(archive, installed, archivePath,
-                nativeLibraryDir, (flags & PackageManager.GET_META_DATA) != 0);
+                nativeLibraryDir, dataDir.get(), (flags & PackageManager.GET_META_DATA) != 0);
     }
 
     /**
