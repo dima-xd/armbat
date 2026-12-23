@@ -2099,6 +2099,7 @@ class GuestLauncher(private val host: Activity) {
         // the container, so the choice has to be in place before the kernel is
         // built, not when the first request arrives.
         GuestNatives.network(GuestNetwork.bind(host, prepared.packageName))
+        GuestNatives.s3tcTextures(S3TC_EXTENSION in ApkManifest.glTextures(prepared.apkPath))
         // How the finished frame is treated on its way to the panel. The mode
         // is read here and nowhere else: the guest's context is created later,
         // and the native side takes it before that happens. The path is where
@@ -4756,6 +4757,7 @@ class GuestLauncher(private val host: Activity) {
         const val SMALLER_SCREENS = ApplicationInfo.FLAG_SUPPORTS_SMALL_SCREENS or
             ApplicationInfo.FLAG_SUPPORTS_NORMAL_SCREENS or
             ApplicationInfo.FLAG_SUPPORTS_LARGE_SCREENS
+        const val S3TC_EXTENSION = "GL_EXT_texture_compression_s3tc"
         // The densities the platform recognises. A virtual screen takes the one
         // nearest its reference, so a guest sees a real device's configuration.
         val DENSITY_BUCKETS = intArrayOf(120, 160, 240, 320, 480, 640)

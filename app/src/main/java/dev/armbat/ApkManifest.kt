@@ -99,6 +99,24 @@ internal object ApkManifest {
             }
         }.getOrDefault(emptyMap())
 
+    /**
+     * The texture compression formats the archive at [path] is built for, as
+     * its <supports-gl-texture> elements name them. A store offered each edition
+     * of a game to the devices with that extension.
+     */
+    fun glTextures(path: String): Set<String> =
+        runCatching {
+            ZipFile(path).use { zip ->
+                val entry = zip.getEntry(FILE) ?: return@runCatching emptySet<String>()
+                glTextures(zip.getInputStream(entry).use { it.readBytes() })
+            }
+        }.getOrDefault(emptySet())
+
+    internal fun glTextures(manifest: ByteArray): Set<String> =
+        LinkedHashSet<String>().also { found ->
+            runCatching { components(Bin(manifest), null, false, found) }
+        }
+
     /** The filters of each component [manifest] declares, by kind and expanded class name. */
     internal fun filters(
         manifest: ByteArray,
@@ -110,7 +128,12 @@ internal object ApkManifest {
                 .mapValues { (_, declared) -> declared.associate { it.name to it.filters } }
         }.getOrDefault(emptyMap())
 
-    private fun components(bin: Bin, values: Values?, useRoundIcon: Boolean): List<Candidate>? {
+    private fun components(
+        bin: Bin,
+        values: Values?,
+        useRoundIcon: Boolean,
+        glTextures: MutableSet<String>? = null,
+    ): List<Candidate>? {
         require(bin.u16(0) == CHUNK_XML)
         val end = minOf(bin.size, bin.u32(4))
         var strings: List<String>? = null
@@ -139,6 +162,9 @@ internal object ApkManifest {
                         skipped++
                     } else when (name) {
                         "manifest" -> packageName = attributes["package"]?.text
+
+                        "supports-gl-texture" ->
+                            attributes["name"]?.text?.let { glTextures?.add(it) }
 
                         "activity", "activity-alias" -> {
                             current = Candidate(

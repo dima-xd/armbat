@@ -44,6 +44,9 @@ void FinishGuestSignalDelivery(A32Machine& machine);
 // when it is built and answers the guest's sockets accordingly.
 void SetGuestNetworkEnabled(bool enabled);
 
+// Whether the archive declares itself an S3TC edition. Call before it starts.
+void SetGuestS3tcTextures(bool declared);
+
 class GuestContainer {
 public:
     GuestContainer();

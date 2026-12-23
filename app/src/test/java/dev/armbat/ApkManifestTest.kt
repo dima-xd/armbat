@@ -148,6 +148,26 @@ class ApkManifestTest {
     }
 
     @Test
+    fun readsTextureFormats() {
+        val manifest = document(
+            element(
+                "manifest",
+                element(
+                    "supports-gl-texture",
+                    mapOf("name" to "GL_EXT_texture_compression_s3tc"),
+                ),
+                element("application"),
+            ),
+        )
+
+        assertEquals(
+            setOf("GL_EXT_texture_compression_s3tc"),
+            ApkManifest.glTextures(manifest),
+        )
+        assertEquals(emptySet<String>(), ApkManifest.glTextures(residentEvilShaped(utf8 = false)))
+    }
+
+    @Test
     fun malformedManifestAnswersNothing() {
         assertNull(ApkManifest.launcherActivity(byteArrayOf(1, 2, 3)))
         assertEquals(emptyMap<ApkManifest.Kind, Any>(), ApkManifest.filters(byteArrayOf(1, 2, 3), null))
