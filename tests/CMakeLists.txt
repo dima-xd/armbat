@@ -36,6 +36,12 @@ add_executable(gles_precision_test gles_precision_test.cpp)
 target_link_libraries(gles_precision_test PRIVATE armbat_core armbat_warnings EGL GLESv2)
 target_compile_features(gles_precision_test PRIVATE cxx_std_20)
 
+# Which buffer and which arrays a guest's draw reads, against the device's own
+# GLES driver: with vertex array objects, two contexts and arrays left enabled.
+add_executable(gles_binding_test gles_binding_test.cpp)
+target_link_libraries(gles_binding_test PRIVATE armbat_core armbat_warnings EGL GLESv3)
+target_compile_features(gles_binding_test PRIVATE cxx_std_20)
+
 # How many references a guest deleted inside one native call the JNI bridge
 # keeps alive until the call returns: bounded, oldest released first, each once.
 add_executable(deferred_releases_test deferred_releases_test.cpp)
