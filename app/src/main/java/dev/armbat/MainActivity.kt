@@ -836,7 +836,11 @@ class MainActivity : ComponentActivity() {
             // the user picked, and an archive that names a path of its own there
             // is kept exactly as it is.
             val place: (String) -> String =
-                if (zipTarget == GuestData.Target.ROOT) GuestData::shared else { name -> name }
+                if (zipTarget == GuestData.Target.ROOT) {
+                    { name -> GuestStorage.place(GuestData.shared(name)) }
+                } else {
+                    { name -> name }
+                }
             val result = withContext(Dispatchers.IO) {
                 runCatching {
                     val input = context.contentResolver.openInputStream(uri)

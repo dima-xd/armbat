@@ -107,6 +107,7 @@ own `/sdcard`.
     shared_prefs/                  SharedPreferences
     external/files/                Context.getExternalFilesDir()
     external/cache/                Context.getExternalCacheDir()
+  android/external/<package>/      external/ of a game that builds the path itself
   android/obb/<package>/           expansion files, main.*.obb and patch.*.obb
 ```
 
@@ -118,7 +119,8 @@ copied into the folder by hand is picked up as well.
 Data can be put in place before the first launch: these directories are created
 when the archive is imported, and again whenever the guest asks for one. An obb
 only has to be copied into `android/obb/<package>/`, a save into `files/` or
-`external/files/`.
+`external/files/`. If `android/external/<package>/` exists, the game uses that
+folder instead of `external/`.
 
 The dock has a second import for exactly those two files: an `.obb` or a `.zip`
 picked there is placed by the container itself, and the `.obb` is renamed to the

@@ -20,6 +20,7 @@ import androidx.core.net.toUri
  *
  *     armbat/<name>.apk
  *     armbat/android/data/<package>/{files,cache,databases,shared_prefs}
+ *     armbat/android/data/<package>/external/{files,cache}
  *     armbat/android/obb/<package>
  *
  * The shared storage is only reachable with "all files access": since Android
@@ -53,7 +54,24 @@ object GuestStorage {
      * The guest's Java, dex and native path mappings all land here for
      * Android/data/<package>, so every half agrees on the folder.
      */
-    fun externalDir(packageName: String): File = File(dataDir(packageName), "external")
+    fun externalDir(packageName: String): File =
+        if (hasOwnExternalDir(packageName)) {
+            ownExternalDir(packageName)
+        } else {
+            File(dataDir(packageName), "external")
+        }
+
+    /**
+     * Where the external tree is instead for a game that builds its path itself
+     * from Environment.getExternalStorageDirectory(): the package has to come
+     * last, because only the "Android/data" before it is a constant the
+     * container can redirect. See [placeExternal].
+     */
+    private fun ownExternalDir(packageName: String): File =
+        File(root(), "android/external/$packageName")
+
+    fun hasOwnExternalDir(packageName: String): Boolean =
+        packageName.isNotEmpty() && ownExternalDir(packageName).isDirectory
 
     /**
      * The external files directory of a guest: the `files` folder inside the
@@ -100,6 +118,76 @@ object GuestStorage {
             File(external, name).mkdirs()
         }
         obbDir(packageName).mkdirs()
+    }
+
+    /**
+     * Decides once per game where its external tree is, before its first start.
+     * [composes] tells whether the archive builds the path itself.
+     */
+    internal fun placeExternal(packageName: String, composes: () -> Boolean) {
+        if (packageName.isEmpty() || !isAvailable()) {
+            return
+        }
+        val data = dataDir(packageName)
+        val marker = File(data, ".external-placed")
+        if (marker.exists()) {
+            return
+        }
+        val own = ownExternalDir(packageName)
+        if (own.exists() || moveExternal(data, own, composes)) {
+            ArmbatLog.i("Armbat", "external files: $own")
+        }
+        ensure(packageName)
+        runCatching { marker.createNewFile() }
+    }
+
+    /**
+     * Makes [own] the external tree of a game that builds the path itself.
+     *
+     * A game that has files in the old tree keeps it: it may have saved the
+     * absolute path, and N.O.V.A. 3 asks for its download again when that path
+     * is gone.
+     *
+     * The composed path reached the private files until now, and nothing tells
+     * which of the two trees a file there was meant for, so they are copied. A
+     * game with a whole data pack there finds it today and is left alone.
+     */
+    internal fun moveExternal(data: File, own: File, composes: () -> Boolean): Boolean {
+        val files = File(data, "files")
+        if (File(data, "external").walkTopDown().any { it.isFile } ||
+            files.walkTopDown().filter { it.isFile }.sumOf { it.length() } > MAX_COPY ||
+            !composes()
+        ) {
+            return false
+        }
+        val part = File("${own.path}.part")
+        part.deleteRecursively()
+        val copied = runCatching {
+            File(part, "files").mkdirs()
+            if (files.isDirectory) {
+                files.copyRecursively(File(part, "files"))
+            }
+        }.isSuccess && part.renameTo(own)
+        if (!copied) {
+            part.deleteRecursively()
+        }
+        return copied
+    }
+
+    private const val MAX_COPY = 32L * 1024 * 1024
+
+    /**
+     * [relative], a path [GuestData.shared] answers, for a game whose external
+     * tree has a folder of its own.
+     */
+    fun place(relative: String): String {
+        val parts = relative.split('/')
+        if (parts.size < 5 || parts[1] != "data" || parts[3] != "external" ||
+            !hasOwnExternalDir(parts[2])
+        ) {
+            return relative
+        }
+        return (listOf("android", "external", parts[2]) + parts.drop(4)).joinToString("/")
     }
 
     /**

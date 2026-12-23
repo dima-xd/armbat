@@ -1261,6 +1261,12 @@ struct GuestContainer::Impl {
         const std::string guest_shared_root = shared_root;
         const std::string host_shared_dir =
             guest_shared_root.empty() ? std::string() : guest_shared_root + "/";
+        // Android/data/<package> on top of that root, for a guest whose external
+        // tree is not inside its data folder (see GuestStorage.placeExternal).
+        const std::string composed_external =
+            guest_package.empty() || guest_external_root.compare(0, data_root.size(), data_root) == 0
+                ? std::string()
+                : host_shared_dir + "Android/data/" + guest_package;
         // <data dir>/lib in every spelling, built once: the mapper runs for
         // every path the guest names. The first two are the container's, the
         // next two the archive's own, and the last is what GuestDex turns the
@@ -1271,7 +1277,8 @@ struct GuestContainer::Impl {
         kernel->SetPathMapper([this, host_data_dir, data_alias, lib_links, cache_dir,
                                cpu_info_path, proc_stat_path, cpu_topology_path, guest_package,
                                guest_obb_root, guest_external_root, guest_shared_root,
-                               host_shared_dir](const std::string& path) -> std::string {
+                               host_shared_dir,
+                               composed_external](const std::string& path) -> std::string {
             // A library name resolved through the guest's class loader lands in
             // the container's stand-in directory, whose files are 64-bit: a
             // guest that resolves a name itself and hands the path to its own
@@ -1384,10 +1391,18 @@ struct GuestContainer::Impl {
             //
             // A path that already points inside the tree is left alone: the
             // framework hands its Java half absolute host paths, and mapping
-            // those again would nest the guest's tree inside itself.
+            // those again would nest the guest's tree inside itself. The one
+            // exception is a path the guest composed on top of the root.
             if (!guest_shared_root.empty()) {
-                if (path == guest_shared_root ||
-                    path.compare(0, host_shared_dir.size(), host_shared_dir) == 0) {
+                if (path == guest_shared_root) {
+                    return path;
+                }
+                if (path.compare(0, host_shared_dir.size(), host_shared_dir) == 0) {
+                    const std::size_t length = composed_external.size();
+                    if (length != 0 && path.compare(0, length, composed_external) == 0 &&
+                        (path.size() == length || path[length] == '/')) {
+                        return guest_external_root + path.substr(length);
+                    }
                     return path;
                 }
                 if (path == "/sdcard") {

@@ -2002,10 +2002,6 @@ class GuestLauncher(private val host: Activity) {
         val archivePackage = host.packageManager.getPackageArchiveInfo(apkPath, 0)
             ?.packageName.orEmpty()
         GuestStorage.ensure(archivePackage)
-        // A rebuilt archive may carry its initial external files inside its own
-        // assets; the guest expects them on its first run, before anything it
-        // ships starts. The container's tree is where they belong now.
-        GuestBundles.restore(apkPath, archivePackage)
         ArmbatLog.i(TAG, "guest package: $archivePackage")
         ArmbatLog.i(TAG, "guest activity: $name theme=0x${archiveTheme(activity).toString(16)}")
         // The window is rotated while the archive is being prepared, not once
@@ -2034,6 +2030,11 @@ class GuestLauncher(private val host: Activity) {
         if (dexFiles.isEmpty()) {
             throw IllegalStateException(host.getString(R.string.error_no_dex))
         }
+        // A rebuilt archive may carry its initial external files inside its own
+        // assets; the guest expects them on its first run, before anything it
+        // ships starts. The container's tree is where they belong now, and
+        // preparing the dex decides which folder that is.
+        GuestBundles.restore(apkPath, archivePackage)
         val screens = activity.applicationInfo?.flags ?: 0
         val builtForXLarge = screens and ApplicationInfo.FLAG_SUPPORTS_XLARGE_SCREENS != 0 &&
             (targetSdk < Build.VERSION_CODES.GINGERBREAD || screens and SMALLER_SCREENS == 0)
