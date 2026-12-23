@@ -1487,9 +1487,9 @@ bool ReadBackRange(unsigned int target, std::intptr_t offset, std::intptr_t leng
 // which writes into the buffer bound to the target at that moment. The engine may
 // have rebound the target since it mapped, so the binding is set to the mapped
 // buffer for the duration of the upload and put back afterwards.
-void UploadMappedRange(HleRegistry& registry, unsigned int target,
-                       const GlesState::Mapping& mapping, std::intptr_t offset,
-                       std::intptr_t length) {
+void UploadMappedRange(HleRegistry& registry, const std::shared_ptr<GlesState>& state,
+                       unsigned int target, const GlesState::Mapping& mapping,
+                       std::intptr_t offset, std::intptr_t length) {
     if (!mapping.writable || mapping.cell == 0 || length <= 0 || offset < 0) {
         return;
     }
@@ -1515,6 +1515,10 @@ void UploadMappedRange(HleRegistry& registry, unsigned int target,
         bind(target, mapping.buffer);
     }
     upload(target, mapping.offset + offset, length, bytes + offset);
+    // An index written through the pointer bounds a draw like an uploaded one.
+    UpdateIndexMax(state, target, static_cast<std::size_t>(length), false, bytes + offset);
+    UpdateElementData(state, target, static_cast<std::size_t>(mapping.offset + offset),
+                      static_cast<std::size_t>(length), false, bytes + offset);
     if (rebind) {
         bind(target, current);
     }
@@ -3163,7 +3167,7 @@ void RegisterGlesFunctions(HleRegistry& registry) {
             return 0;  // the driver answers GL_FALSE for an unmapped target
         }
         if (mapping.writable) {
-            UploadMappedRange(registry, target, mapping, 0, mapping.length);
+            UploadMappedRange(registry, state, target, mapping, 0, mapping.length);
         }
         registry.ReleaseData(mapping.cell);
         return 1;  // GL_TRUE
@@ -3241,7 +3245,7 @@ void RegisterGlesFunctions(HleRegistry& registry) {
         // unmaps when the buffer is recycled. Waiting for the unmap left the
         // driver reading the buffer's previous contents, so every dynamic draw
         // came out of zeroed vertices with nothing in the log to show it.
-        UploadMappedRange(registry, target, mapping, offset, length);
+        UploadMappedRange(registry, state, target, mapping, offset, length);
     });
 
     // ---- GL_OES_framebuffer_object (GLES 1.x extension) -------------------

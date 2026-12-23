@@ -360,7 +360,7 @@ int main() {
     Check(refused_by_index(), "deleting the other one's buffer changes nothing");
 
     enter(stranger);
-    fill(far_indices);
+    fill(indices);
     const auto map = [&] {
         return guest.Call("glMapBufferRange",
                           {GL_ELEMENT_ARRAY_BUFFER, 0, sizeof(Indices), GL_MAP_WRITE_BIT});
@@ -384,8 +384,22 @@ int main() {
     }
     Check(memcmp(&written, guest.Host(indices), sizeof(written)) == 0,
           "and each takes what was written to its own range");
+    Check(drawn_by_index(), "a draw goes by the indices written there");
     enter(stranger);
     Check(guest.Call("glUnmapBuffer", {GL_ELEMENT_ARRAY_BUFFER}) == 1, "the other stays mapped");
+    Check(refused_by_index(), "and is refused by those written to the other");
+    enter(first);
+    const std::uint32_t corners = guest.Call(
+        "glMapBufferRange", {GL_ELEMENT_ARRAY_BUFFER, 6, 6,
+                             GL_MAP_WRITE_BIT | GL_MAP_FLUSH_EXPLICIT_BIT});
+    Check(corners != 0, "a part of it is mapped");
+    if (corners != 0) {
+        memcpy(guest.Host(corners), &far.values[3], 6);
+    }
+    guest.Call("glFlushMappedBufferRange", {GL_ELEMENT_ARRAY_BUFFER, 0, 6});
+    Check(refused_by_index(), "and what is flushed there counts before the unmap");
+    guest.Call("glUnmapBuffer", {GL_ELEMENT_ARRAY_BUFFER});
+    enter(stranger);
     Check(glGetError() == GL_NO_ERROR, "no GL error is left for the guest");
     enter(first);
     Check(glGetError() == GL_NO_ERROR, "in neither context");
