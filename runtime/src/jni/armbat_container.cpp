@@ -1636,6 +1636,11 @@ Java_dev_armbat_GuestPresent_nativePresent(JNIEnv* /*env*/, jobject /*self*/) {
     armbat::image::PresentNow();
 }
 
+extern "C" JNIEXPORT void JNICALL
+Java_dev_armbat_GuestPresent_nativeContextCreated(JNIEnv* /*env*/, jobject /*self*/) {
+    armbat::image::JavaContextCreated();
+}
+
 // Guest dex that asks for a direct buffer gets its bytes from the guest arena.
 // The bridge mirrors a host buffer into the arena, and a mirror only travels
 // back when the guest asks for the address again; an archive that hands the

@@ -91,6 +91,10 @@ void Present(void* display, void* surface);
 // empty dispatch slots.
 void PresentNow();
 
+// A GLSurfaceView has just made its new context current. EGL can hand out the
+// address of one that is gone, and what was built there went with it.
+void JavaContextCreated();
+
 // The context is gone. The objects went with it, so forget them silently.
 void Forget();
 
