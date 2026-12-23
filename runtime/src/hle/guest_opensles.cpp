@@ -79,6 +79,7 @@ constexpr const char* kKeyOutputMix = "outputmix";
 constexpr const char* kKeySeek = "seek";
 constexpr const char* kKeyPrefetchStatus = "prefetchstatus";
 constexpr const char* kKeyMuteSolo = "mutesolo";
+constexpr const char* kKeyPlaybackRate = "playbackrate";
 
 // An interface the container can wrap: the guest's name for it, the platform's
 // own SLInterfaceID, and the vtable layout. Anything absent from this table is
@@ -105,6 +106,7 @@ const InterfaceInfo kInterfaces[] = {
     {"SL_IID_SEEK", SL_IID_SEEK, kKeySeek},
     {"SL_IID_PREFETCHSTATUS", SL_IID_PREFETCHSTATUS, kKeyPrefetchStatus},
     {"SL_IID_MUTESOLO", SL_IID_MUTESOLO, kKeyMuteSolo},
+    {"SL_IID_PLAYBACKRATE", SL_IID_PLAYBACKRATE, kKeyPlaybackRate},
 };
 
 template <typename T, std::size_t N>
@@ -246,6 +248,15 @@ const Slot kMuteSoloSlots[] = {
     {4, "sl.mutesolo.GetNumChannels"},
 };
 
+const Slot kPlaybackRateSlots[] = {
+    {0, "sl.playbackrate.SetRate"},
+    {1, "sl.playbackrate.GetRate"},
+    {2, "sl.playbackrate.SetPropertyConstraints"},
+    {3, "sl.playbackrate.GetProperties"},
+    {4, "sl.playbackrate.GetCapabilitiesOfRate"},
+    {5, "sl.playbackrate.GetRateRange"},
+};
+
 const SlotTable kSlotTables[] = {
     {kKeyObject, kObjectSlots, Count(kObjectSlots)},
     {kKeyEngine, kEngineSlots, Count(kEngineSlots)},
@@ -259,6 +270,7 @@ const SlotTable kSlotTables[] = {
     {kKeySeek, kSeekSlots, Count(kSeekSlots)},
     {kKeyPrefetchStatus, kPrefetchStatusSlots, Count(kPrefetchStatusSlots)},
     {kKeyMuteSolo, kMuteSoloSlots, Count(kMuteSoloSlots)},
+    {kKeyPlaybackRate, kPlaybackRateSlots, Count(kPlaybackRateSlots)},
 };
 
 enum class Kind : std::uint32_t { Engine, OutputMix, Player, Recorder };
@@ -2067,6 +2079,86 @@ void MuteSoloGetNumChannels(HleCall& call) {
     call.Return(result);
 }
 
+// ---- playback rate -------------------------------------------------------
+
+SLpermille RateArg(HleCall& call, unsigned index) {
+    return static_cast<SLpermille>(static_cast<std::int16_t>(call.Arg(index)));
+}
+
+void RateSetRate(HleCall& call) {
+    const auto rate = InterfaceOf<SLPlaybackRateItf>(call.Arg(0), kKeyPlaybackRate);
+    if (rate == nullptr) {
+        call.Return(SL_RESULT_PARAMETER_INVALID);
+        return;
+    }
+    call.Return((*rate)->SetRate(rate, RateArg(call, 1)));
+}
+
+void RateGetRate(HleCall& call) {
+    const auto rate = InterfaceOf<SLPlaybackRateItf>(call.Arg(0), kKeyPlaybackRate);
+    SLpermille value = 0;
+    if (rate == nullptr || call.Arg(1) == 0) {
+        call.Return(SL_RESULT_PARAMETER_INVALID);
+        return;
+    }
+    const SLresult result = (*rate)->GetRate(rate, &value);
+    if (result == SL_RESULT_SUCCESS) {
+        WriteI16(call, call.Arg(1), value);
+    }
+    call.Return(result);
+}
+
+void RateSetPropertyConstraints(HleCall& call) {
+    const auto rate = InterfaceOf<SLPlaybackRateItf>(call.Arg(0), kKeyPlaybackRate);
+    if (rate == nullptr) {
+        call.Return(SL_RESULT_PARAMETER_INVALID);
+        return;
+    }
+    call.Return((*rate)->SetPropertyConstraints(rate, call.Arg(1)));
+}
+
+void RateGetProperties(HleCall& call) {
+    const auto rate = InterfaceOf<SLPlaybackRateItf>(call.Arg(0), kKeyPlaybackRate);
+    std::uint32_t* properties = OutU32(call, call.Arg(1));
+    if (rate == nullptr || properties == nullptr) {
+        call.Return(SL_RESULT_PARAMETER_INVALID);
+        return;
+    }
+    call.Return((*rate)->GetProperties(rate, properties));
+}
+
+void RateGetCapabilitiesOfRate(HleCall& call) {
+    const auto rate = InterfaceOf<SLPlaybackRateItf>(call.Arg(0), kKeyPlaybackRate);
+    std::uint32_t* capabilities = OutU32(call, call.Arg(2));
+    if (rate == nullptr || capabilities == nullptr) {
+        call.Return(SL_RESULT_PARAMETER_INVALID);
+        return;
+    }
+    call.Return((*rate)->GetCapabilitiesOfRate(rate, RateArg(call, 1), capabilities));
+}
+
+void RateGetRateRange(HleCall& call) {
+    const auto rate = InterfaceOf<SLPlaybackRateItf>(call.Arg(0), kKeyPlaybackRate);
+    if (rate == nullptr || call.Arg(2) == 0 || call.Arg(3) == 0 || call.Arg(4) == 0 ||
+        call.Arg(5) == 0) {
+        call.Return(SL_RESULT_PARAMETER_INVALID);
+        return;
+    }
+    SLpermille lowest = 0;
+    SLpermille highest = 0;
+    SLpermille step = 0;
+    SLuint32 capabilities = 0;
+    const SLresult result = (*rate)->GetRateRange(rate, static_cast<SLuint8>(call.Arg(1)), &lowest,
+                                                  &highest, &step, &capabilities);
+    if (result == SL_RESULT_SUCCESS) {
+        WriteI16(call, call.Arg(2), lowest);
+        WriteI16(call, call.Arg(3), highest);
+        WriteI16(call, call.Arg(4), step);
+        WriteU32(call, call.Arg(5), capabilities);
+    }
+    call.Return(result);
+}
+
 // ---- Android configuration ----------------------------------------------
 //
 // The configuration keys are strings and the values are plain integers, or a
@@ -2379,6 +2471,13 @@ void RegisterOpenslesFunctions(HleRegistry& registry) {
     registry.Add("sl.mutesolo.SetChannelSolo", SetChannel<&SLMuteSoloItf_::SetChannelSolo>);
     registry.Add("sl.mutesolo.GetChannelSolo", GetChannel<&SLMuteSoloItf_::GetChannelSolo>);
     registry.Add("sl.mutesolo.GetNumChannels", MuteSoloGetNumChannels);
+
+    registry.Add("sl.playbackrate.SetRate", RateSetRate);
+    registry.Add("sl.playbackrate.GetRate", RateGetRate);
+    registry.Add("sl.playbackrate.SetPropertyConstraints", RateSetPropertyConstraints);
+    registry.Add("sl.playbackrate.GetProperties", RateGetProperties);
+    registry.Add("sl.playbackrate.GetCapabilitiesOfRate", RateGetCapabilitiesOfRate);
+    registry.Add("sl.playbackrate.GetRateRange", RateGetRateRange);
 
     registry.Add("sl.configuration.SetConfiguration", ConfigSetConfiguration);
     registry.Add("sl.configuration.GetConfiguration", ConfigGetConfiguration);
