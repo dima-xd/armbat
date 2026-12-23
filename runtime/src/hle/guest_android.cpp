@@ -2110,6 +2110,39 @@ void RegisterAndroidFunctions(HleRegistry& registry) {
         Log(line);
         call.Return(static_cast<std::uint32_t>(result));
     });
+    registry.Add("eglGetConfigs", [](HleCall& call) {
+        using Function = int (*)(void*, void**, int, int*);
+        const auto function = reinterpret_cast<Function>(EglSymbol("eglGetConfigs"));
+        void* display = LookupHostHandle(call.Arg(0));
+        const std::uint32_t list = call.Arg(1);
+        const int size = static_cast<int>(call.Arg(2));
+        const std::uint32_t num_config = call.Arg(3);
+        const std::size_t slots = static_cast<std::size_t>(std::max(size, 0));
+        const bool valid =
+            num_config != 0 && call.Mapped(num_config, sizeof(std::int32_t)) != nullptr &&
+            (list == 0 || call.Mapped(list, slots * sizeof(std::uint32_t)) != nullptr);
+        int found = 0;
+        int result = 0;
+        if (function != nullptr && valid) {
+            // One spare slot, as a null list would ask the host for the total.
+            std::vector<void*> configs(slots + 1, nullptr);
+            result = function(display, list != 0 ? configs.data() : nullptr, size, &found);
+            found = result != 0 ? found : 0;
+            for (int i = 0; list != 0 && i < std::min(found, size); ++i) {
+                const std::uint32_t handle =
+                    RegisterHostHandle(configs[static_cast<std::size_t>(i)]);
+                call.CopyOut(list + static_cast<std::uint32_t>(i) * sizeof(handle), &handle,
+                             sizeof(handle));
+            }
+        } else if (function != nullptr) {
+            // Leaves EGL_BAD_PARAMETER behind for the guest's eglGetError.
+            function(display, nullptr, 0, nullptr);
+        }
+        if (num_config != 0) {
+            call.CopyOut(num_config, &found, sizeof(found));
+        }
+        call.Return(static_cast<std::uint32_t>(result));
+    });
     registry.Add("eglGetConfigAttrib", [](HleCall& call) {
         using Function = int (*)(void*, void*, int, int*);
         const auto function = reinterpret_cast<Function>(EglSymbol("eglGetConfigAttrib"));
