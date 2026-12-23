@@ -618,7 +618,12 @@ SuiteReport RunJitSelftest() {
             A32Machine test(arena, config);
             test.SetSp(sp);
             test.LoadCode(base, code, size);
-            const std::uint32_t result = test.Call(entry, {});
+            // These functions return: LR leads to the SVC that ends a call.
+            constexpr std::uint32_t kHaltInstruction = 0xEFFFFFFFu;
+            const std::uint32_t trap = base + 0x100;
+            test.LoadCode(trap, &kHaltInstruction, sizeof(kHaltInstruction));
+            test.SetReturnTrap(trap);
+            const std::uint32_t result = test.CallFunction(entry, {});
             const std::string label = std::string("interworking.") + name +
                                       (block_linking ? ".link" : ".nolink");
             report.Check(label.c_str(),
