@@ -33,6 +33,7 @@ constexpr std::uint32_t kUnmapped = 0x30000000;
 constexpr GLenum kVertexArray = 0x8074;
 constexpr GLenum kTexCoordArray = 0x8078;
 constexpr GLenum kClientActiveTexture = 0x84e1;
+constexpr GLenum kWriteOnlyOes = 0x88b9;  // GL_WRITE_ONLY_OES
 constexpr std::uint32_t kOne = 0x3f800000;  // 1.0f
 
 int failures = 0;
@@ -424,6 +425,25 @@ int main() {
     guest.Call("glFlushMappedBufferRange", {GL_ELEMENT_ARRAY_BUFFER, 0, 6});
     Check(refused_by_index(), "and what is flushed there counts before the unmap");
     guest.Call("glUnmapBuffer", {GL_ELEMENT_ARRAY_BUFFER});
+
+    // A mapping that only writes keeps what the guest leaves alone.
+    fill(far_indices);
+    const auto write_corners = [&](std::uint32_t address) {
+        if (address != 0) {
+            memcpy(guest.Host(address), &far.values[1], 2 * sizeof(far.values[0]));
+        }
+        guest.Call("glUnmapBuffer", {GL_ELEMENT_ARRAY_BUFFER});
+        Indices now{};
+        if (const void* const bytes = glMapBufferRange(
+                GL_ELEMENT_ARRAY_BUFFER, 0, sizeof(Indices), GL_MAP_READ_BIT)) {
+            memcpy(&now, bytes, sizeof(now));
+            glUnmapBuffer(GL_ELEMENT_ARRAY_BUFFER);
+        }
+        return address != 0 && memcmp(&now, &far, sizeof(now)) == 0;
+    };
+    Check(write_corners(map()), "a write to a part of a mapping leaves the rest");
+    Check(write_corners(guest.Call("glMapBufferOES", {GL_ELEMENT_ARRAY_BUFFER, kWriteOnlyOes})),
+          "also through the OES name");
     enter(stranger);
     Check(glGetError() == GL_NO_ERROR, "no GL error is left for the guest");
     enter(first);

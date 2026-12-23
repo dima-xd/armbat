@@ -3205,7 +3205,7 @@ void RegisterGlesFunctions(HleRegistry& registry) {
         function(call.Arg(0), call.Arg(1), out);
     });
     const auto map_buffer = [&registry, state](unsigned int target, std::intptr_t offset,
-                                               std::intptr_t length, bool read, bool writable) {
+                                               std::intptr_t length, bool keep, bool writable) {
         if (offset < 0 || length <= 0 ||
             static_cast<std::uint64_t>(offset) + static_cast<std::uint64_t>(length) >
                 0x7fffffffull ||
@@ -3222,7 +3222,8 @@ void RegisterGlesFunctions(HleRegistry& registry) {
             return 0u;
         }
         std::memset(staging, 0, static_cast<std::size_t>(length));
-        if (read) {
+        if (keep) {
+            StashHostError(state->pending_error);
             ReadBackRange(target, offset, length, staging);
         }
         std::uint32_t replaced = 0;
@@ -3266,8 +3267,10 @@ void RegisterGlesFunctions(HleRegistry& registry) {
     };
     // glMapBufferRange and glMapBufferOES hand the guest a pointer into the
     // driver's buffer. That memory is host memory the guest cannot address, so
-    // the range is mapped through a staging cell instead: filled from the driver
-    // when the guest asked for the old contents, uploaded back on unmap.
+    // the range is mapped through a staging cell instead: filled from the driver,
+    // uploaded back on unmap. The whole cell goes back, so it has to hold the old
+    // contents even for a guest that only writes: what it leaves alone stays, as
+    // in the driver's own mapping, unless it invalidates the range.
     // Answering null here lost everything an engine wrote through the pointer --
     // dynamic geometry never reached the GPU while every call counter looked
     // healthy.
@@ -3276,9 +3279,10 @@ void RegisterGlesFunctions(HleRegistry& registry) {
         const std::intptr_t offset = static_cast<std::int32_t>(call.Arg(1));
         const std::intptr_t length = static_cast<std::int32_t>(call.Arg(2));
         const unsigned int access = call.Arg(3);
-        const bool read = (access & 0x0001u) != 0;       // GL_MAP_READ_BIT
         const bool writable = (access & 0x0002u) != 0;   // GL_MAP_WRITE_BIT
-        call.Return(map_buffer(target, offset, length, read, writable));
+        // GL_MAP_INVALIDATE_RANGE_BIT and GL_MAP_INVALIDATE_BUFFER_BIT
+        const bool keep = (access & (0x0004u | 0x0008u)) == 0;
+        call.Return(map_buffer(target, offset, length, keep, writable));
     });
     registry.Add("glUnmapBuffer", [unmap_buffer](HleCall& call) {
         call.Return(unmap_buffer(call.Arg(0)));
@@ -3310,7 +3314,7 @@ void RegisterGlesFunctions(HleRegistry& registry) {
             call.Return(0);
             return;
         }
-        call.Return(map_buffer(target, 0, size, access != kWriteOnlyOes, access != kReadOnlyOes));
+        call.Return(map_buffer(target, 0, size, true, access != kReadOnlyOes));
     });
     registry.Add("glUnmapBufferOES", [unmap_buffer](HleCall& call) {
         call.Return(unmap_buffer(call.Arg(0)));
