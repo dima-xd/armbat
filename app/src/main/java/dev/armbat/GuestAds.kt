@@ -64,6 +64,9 @@ object GuestAds {
         "tapjoyads.com",
         "smaato.net",
         "millennialmedia.com",
+        // SEGA's ads for its other games. The SDK crashes when the answer has
+        // no entry for the running game.
+        "grid.hardlightgames.com",
     )
 
     /** Hosts already reported, so a retry loop does not flood the log. */
