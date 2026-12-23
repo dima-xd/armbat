@@ -29,7 +29,7 @@ public final class GuestLoad {
         // The archive's own files live on the shared storage, which is outside
         // the process's linker namespace, so the container copies the image
         // under its cache first.
-        System.load((String) container("stageLibrary", path));
+        System.load((String) container("stageLibrary", file));
     }
 
     /** Calls a method of the container's GuestNatives that takes a path. */
