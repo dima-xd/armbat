@@ -21,11 +21,13 @@
 #include <deque>
 #include <functional>
 #include <limits>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <set>
 #include <string>
 #include <string_view>
+#include <tuple>
 #include <type_traits>
 #include <unordered_map>
 #include <vector>
@@ -944,8 +946,10 @@ struct JniBridge::Impl {
     // fresh index per call turns a cached method into an unknown one.
     std::unordered_map<jmethodID, std::uint32_t> method_ids;
     // Same contract for fields: a lookup repeated on every touch event must not
-    // mint a new slot, or the table fills and its ids turn into zero.
-    std::unordered_map<jfieldID, std::uint32_t> field_ids;
+    // mint a new slot, or the table fills and its ids turn into zero. A jfieldID
+    // is only unique within its class: on Android 17 an int and an object field
+    // of two classes share one, so the type is part of the key.
+    std::map<std::tuple<jfieldID, std::string, bool>, std::uint32_t> field_ids;
 
     jobject loader = nullptr;
     jmethodID loader_load_class = nullptr;
@@ -3312,7 +3316,8 @@ struct JniBridge::Impl {
 
     std::uint32_t AddField(jfieldID field, const std::string& signature, bool is_static) {
         const std::lock_guard lock(refs_mutex);
-        if (const auto found = field_ids.find(field); found != field_ids.end()) {
+        const auto key = std::make_tuple(field, signature, is_static);
+        if (const auto found = field_ids.find(key); found != field_ids.end()) {
             return found->second;
         }
         const std::uint32_t count = field_count.load(std::memory_order_relaxed);
@@ -3321,7 +3326,7 @@ struct JniBridge::Impl {
         }
         field_slots[count].store(new FieldRef{field, signature, is_static},
                                  std::memory_order_relaxed);
-        field_ids.emplace(field, count + 1);
+        field_ids.emplace(key, count + 1);
         field_count.store(count + 1, std::memory_order_release);
         return count + 1;
     }
