@@ -1,11 +1,12 @@
 package dev.armbat
 
 import android.content.Context
-import android.content.ContextWrapper
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.os.UserManager
 import android.widget.Toast
-import java.lang.reflect.Field
+import java.util.WeakHashMap
 
 /**
  * Framework calls that name the archive's package to a system service.
@@ -15,45 +16,48 @@ import java.lang.reflect.Field
  */
 object GuestPackageCalls {
 
+    /** The container's toast for each of the archive's, used on the main thread only. */
+    private val containerToasts = WeakHashMap<Toast, Toast>()
+    private val mainThread = Handler(Looper.getMainLooper())
+
     /**
      * The replacement for `Toast.show()`.
      *
      * A toast with its own view is a window of this process, which the framework
      * labels with the package of the toast's context. The window manager refuses
-     * that with "Package X not in UID", uncaught on the main thread. The system
-     * draws a text toast, so that one has no window here.
+     * that with "Package X not in UID", uncaught on the main thread, so a toast
+     * of the container shows the view instead. The system draws a text toast, so
+     * that one has no window here.
      */
     @JvmStatic
     @Suppress("DEPRECATION")
     fun show(toast: Toast) {
-        if (toast.view != null) {
-            runCatching { nameContainer(toast) }
-                .onFailure { ArmbatLog.w("Armbat", "toast owner: $it") }
-        }
-        toast.show()
-    }
-
-    /** Has the toast's ToastPresenter label its window with the container's package. */
-    private fun nameContainer(toast: Toast) {
-        val handler = field(Toast::class.java, "mTN").get(toast)!!
-        val presenter = field(handler.javaClass, "mPresenter").get(handler)!!
-        // Since 14 it keeps the name, before that it asks the context.
-        val name = runCatching { field(presenter.javaClass, "mContextPackageName") }.getOrNull()
-        if (name != null) {
-            name.set(presenter, BuildConfig.APPLICATION_ID)
+        val container = GuestPendingIntents.host
+        if (toast.view == null || container == null) {
+            toast.show()
             return
         }
-        val context = field(presenter.javaClass, "mContext")
-        context.set(
-            presenter,
-            object : ContextWrapper(context.get(presenter) as Context) {
-                override fun getPackageName(): String = BuildConfig.APPLICATION_ID
-            },
-        )
+        onMainThread { containerToast(toast, container).show() }
     }
 
-    private fun field(owner: Class<*>, name: String): Field =
-        owner.getDeclaredField(name).apply { isAccessible = true }
+    /** The replacement for `Toast.cancel()`. */
+    @JvmStatic
+    fun cancel(toast: Toast) = onMainThread { (containerToasts[toast] ?: toast).cancel() }
+
+    @Suppress("DEPRECATION")
+    private fun containerToast(toast: Toast, container: Context): Toast =
+        containerToasts.getOrPut(toast) { Toast(container) }.apply {
+            view = toast.view
+            duration = toast.duration
+            setGravity(toast.gravity, toast.xOffset, toast.yOffset)
+            setMargin(toast.horizontalMargin, toast.verticalMargin)
+        }
+
+    // A toast needs a Looper where it is made, and may be shown from a thread
+    // that has none.
+    private fun onMainThread(action: () -> Unit) {
+        if (Looper.myLooper() == Looper.getMainLooper()) action() else mainThread.post(action)
+    }
 
     /**
      * The replacement for `UserManager.getApplicationRestrictions(String)`.

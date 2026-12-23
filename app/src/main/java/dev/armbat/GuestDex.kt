@@ -1524,7 +1524,9 @@ object GuestDex {
         val reference = (instruction as? ReferenceInstruction)?.reference
             as? MethodReference ?: return null
         val named = when (reference.definingClass) {
-            TOAST_CLASS -> reference.name == "show" && reference.parameterTypes.isEmpty()
+            TOAST_CLASS ->
+                (reference.name == "show" || reference.name == "cancel") &&
+                    reference.parameterTypes.isEmpty()
             USER_MANAGER_CLASS ->
                 reference.name == "getApplicationRestrictions" && isSingleString(reference)
             else -> false

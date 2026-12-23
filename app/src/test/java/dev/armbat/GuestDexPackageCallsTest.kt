@@ -30,14 +30,18 @@ class GuestDexPackageCallsTest {
 
     @Test
     fun passesTheReceiverFirst() {
-        assertEquals(
-            "INVOKE_STATIC Ldev/armbat/GuestPackageCalls;->show(Landroid/widget/Toast;)V",
-            describe(
-                GuestDex.packageCall(
-                    call(Opcode.INVOKE_VIRTUAL, "Landroid/widget/Toast;", "show", emptyList(), "V"),
+        for (name in listOf("show", "cancel")) {
+            assertEquals(
+                "INVOKE_STATIC Ldev/armbat/GuestPackageCalls;->$name(Landroid/widget/Toast;)V",
+                describe(
+                    GuestDex.packageCall(
+                        call(
+                            Opcode.INVOKE_VIRTUAL, "Landroid/widget/Toast;", name, emptyList(), "V",
+                        ),
+                    ),
                 ),
-            ),
-        )
+            )
+        }
         assertEquals(
             "INVOKE_STATIC Ldev/armbat/GuestPackageCalls;->getApplicationRestrictions(" +
                 "Landroid/os/UserManager;Ljava/lang/String;)Landroid/os/Bundle;",
