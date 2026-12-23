@@ -1,6 +1,7 @@
 #include <SLES/OpenSLES.h>
 #include <SLES/OpenSLES_Android.h>
 #include <android/log.h>
+#include <strings.h>
 
 #include "armbat/log.h"
 
@@ -75,6 +76,9 @@ constexpr const char* kKeyBufferQueue = "bufferqueue";
 constexpr const char* kKeyAndroidBufferQueue = "androidbufferqueue";
 constexpr const char* kKeyConfiguration = "configuration";
 constexpr const char* kKeyOutputMix = "outputmix";
+constexpr const char* kKeySeek = "seek";
+constexpr const char* kKeyPrefetchStatus = "prefetchstatus";
+constexpr const char* kKeyMuteSolo = "mutesolo";
 
 // An interface the container can wrap: the guest's name for it, the platform's
 // own SLInterfaceID, and the vtable layout. Anything absent from this table is
@@ -98,6 +102,9 @@ const InterfaceInfo kInterfaces[] = {
      kKeyAndroidBufferQueue},
     {"SL_IID_ANDROIDCONFIGURATION", SL_IID_ANDROIDCONFIGURATION, kKeyConfiguration},
     {"SL_IID_OUTPUTMIX", SL_IID_OUTPUTMIX, kKeyOutputMix},
+    {"SL_IID_SEEK", SL_IID_SEEK, kKeySeek},
+    {"SL_IID_PREFETCHSTATUS", SL_IID_PREFETCHSTATUS, kKeyPrefetchStatus},
+    {"SL_IID_MUTESOLO", SL_IID_MUTESOLO, kKeyMuteSolo},
 };
 
 template <typename T, std::size_t N>
@@ -215,6 +222,30 @@ const Slot kOutputMixSlots[] = {
     {2, "sl.outputmix.ReRoute"},
 };
 
+const Slot kSeekSlots[] = {
+    {0, "sl.seek.SetPosition"},
+    {1, "sl.seek.SetLoop"},
+    {2, "sl.seek.GetLoop"},
+};
+
+const Slot kPrefetchStatusSlots[] = {
+    {0, "sl.prefetchstatus.GetPrefetchStatus"},
+    {1, "sl.prefetchstatus.GetFillLevel"},
+    {2, "sl.prefetchstatus.RegisterCallback"},
+    {3, "sl.prefetchstatus.SetCallbackEventsMask"},
+    {4, "sl.prefetchstatus.GetCallbackEventsMask"},
+    {5, "sl.prefetchstatus.SetFillUpdatePeriod"},
+    {6, "sl.prefetchstatus.GetFillUpdatePeriod"},
+};
+
+const Slot kMuteSoloSlots[] = {
+    {0, "sl.mutesolo.SetChannelMute"},
+    {1, "sl.mutesolo.GetChannelMute"},
+    {2, "sl.mutesolo.SetChannelSolo"},
+    {3, "sl.mutesolo.GetChannelSolo"},
+    {4, "sl.mutesolo.GetNumChannels"},
+};
+
 const SlotTable kSlotTables[] = {
     {kKeyObject, kObjectSlots, Count(kObjectSlots)},
     {kKeyEngine, kEngineSlots, Count(kEngineSlots)},
@@ -225,6 +256,9 @@ const SlotTable kSlotTables[] = {
     {kKeyAndroidBufferQueue, kQueueSlots, Count(kQueueSlots)},
     {kKeyConfiguration, kConfigurationSlots, Count(kConfigurationSlots)},
     {kKeyOutputMix, kOutputMixSlots, Count(kOutputMixSlots)},
+    {kKeySeek, kSeekSlots, Count(kSeekSlots)},
+    {kKeyPrefetchStatus, kPrefetchStatusSlots, Count(kPrefetchStatusSlots)},
+    {kKeyMuteSolo, kMuteSoloSlots, Count(kMuteSoloSlots)},
 };
 
 enum class Kind : std::uint32_t { Engine, OutputMix, Player, Recorder };
@@ -658,6 +692,16 @@ void PlayCallback(SLPlayItf caller, void* context, SLuint32 event) {
     }
 }
 
+void PrefetchCallback(SLPrefetchStatusItf caller, void* context, SLuint32 event) {
+    (void)caller;
+    CallbackRequest request;
+    if (ClaimCallback(ContextBlock(context), &request)) {
+        request.event = event;
+        request.has_event = true;
+        PostCallback(request);
+    }
+}
+
 void RecordCallback(SLRecordItf caller, void* context, SLuint32 event) {
     (void)caller;
     CallbackRequest request;
@@ -943,9 +987,24 @@ struct TranslatedData {
     SLDataLocator_Address address{};
     SLDataLocator_IODevice device{};
     SLDataLocator_OutputMix mix{};
+    SLDataLocator_AndroidFD file{};
+    SLDataLocator_URI uri{};
     SLDataFormat_PCM pcm{};
     SLAndroidDataFormat_PCM_EX pcm_ex{};
+    SLDataFormat_MIME mime{};
+    std::string uri_text;
+    std::string mime_text;
 };
+
+// A URI names a file, with or without file://, or a stream. The platform opens a
+// file by the name it is given, so it has to be the host's.
+std::string TranslateUri(const std::string& uri) {
+    constexpr std::size_t kFileScheme = 7;
+    if (strncasecmp(uri.c_str(), "file://", kFileScheme) == 0) {
+        return GuestHostFile(uri.substr(kFileScheme));
+    }
+    return uri.find("://") != std::string::npos ? uri : GuestHostFile(uri);
+}
 
 bool TranslateFormat(HleCall& call, std::uint32_t guest, TranslatedData* data, void** out) {
     std::uint32_t type = 0;
@@ -964,6 +1023,22 @@ bool TranslateFormat(HleCall& call, std::uint32_t guest, TranslatedData* data, v
             return false;
         }
         *out = &data->pcm_ex;
+        return true;
+    }
+    if (type == SL_DATAFORMAT_MIME) {
+        std::uint32_t mime = 0;
+        std::uint32_t container = 0;
+        if (!call.CopyIn(guest + 4, &mime, sizeof(mime)) ||
+            !call.CopyIn(guest + 8, &container, sizeof(container)) ||
+            (mime != 0 && !call.ReadCString(mime, data->mime_text, 256))) {
+            return false;
+        }
+        data->mime.formatType = type;
+        // Without a type the platform looks at the content itself.
+        data->mime.mimeType =
+            mime == 0 ? nullptr : reinterpret_cast<SLchar*>(data->mime_text.data());
+        data->mime.containerType = container;
+        *out = &data->mime;
         return true;
     }
     return false;
@@ -1064,6 +1139,28 @@ bool TranslateData(HleCall& call, std::uint32_t guest, bool is_sink, TranslatedD
             *locator = &data->mix;
             break;
         }
+        case SL_DATALOCATOR_ANDROIDFD: {
+            // No pointers in it, and a guest descriptor is the host's own.
+            static_assert(sizeof(data->file) == 24);
+            if (!call.CopyIn(locator_address, &data->file, sizeof(data->file))) {
+                return false;
+            }
+            *locator = &data->file;
+            break;
+        }
+        case SL_DATALOCATOR_URI: {
+            std::uint32_t uri = 0;
+            std::string text;
+            if (!call.CopyIn(locator_address + 4, &uri, sizeof(uri)) || uri == 0 ||
+                !call.ReadCString(uri, text, 4096)) {
+                return false;
+            }
+            data->uri_text = TranslateUri(text);
+            data->uri.locatorType = type;
+            data->uri.URI = reinterpret_cast<SLchar*>(data->uri_text.data());
+            *locator = &data->uri;
+            break;
+        }
         default:
             return false;
     }
@@ -1151,7 +1248,9 @@ void EngineCreateAudioPlayer(HleCall& call) {
         call.Return(result);
         return;
     }
-    if (LogAllowed("opensles-player", 1)) {
+    if (source.pLocator == &source_data.file || source.pLocator == &source_data.uri) {
+        LogOnce("opensles-media-player", "opensles: platform player for a media file");
+    } else if (LogAllowed("opensles-player", 1)) {
         // The leading fields of SLDataFormat_PCM and SLAndroidDataFormat_PCM_EX
         // agree, so either one reads as the same format here.
         const auto* pcm = static_cast<const SLDataFormat_PCM*>(source.pFormat);
@@ -1807,6 +1906,167 @@ void VolumeGetStereoPosition(HleCall& call) {
     call.Return(result);
 }
 
+// ---- seek ----------------------------------------------------------------
+
+void SeekSetPosition(HleCall& call) {
+    const SLSeekItf seek = InterfaceOf<SLSeekItf>(call.Arg(0), kKeySeek);
+    if (seek == nullptr) {
+        call.Return(SL_RESULT_PARAMETER_INVALID);
+        return;
+    }
+    call.Return((*seek)->SetPosition(seek, call.Arg(1), call.Arg(2)));
+}
+
+void SeekSetLoop(HleCall& call) {
+    const SLSeekItf seek = InterfaceOf<SLSeekItf>(call.Arg(0), kKeySeek);
+    if (seek == nullptr) {
+        call.Return(SL_RESULT_PARAMETER_INVALID);
+        return;
+    }
+    call.Return((*seek)->SetLoop(seek, call.Arg(1) != 0 ? SL_BOOLEAN_TRUE : SL_BOOLEAN_FALSE,
+                                 call.Arg(2), call.Arg(3)));
+}
+
+void SeekGetLoop(HleCall& call) {
+    const SLSeekItf seek = InterfaceOf<SLSeekItf>(call.Arg(0), kKeySeek);
+    std::uint32_t* enabled = OutU32(call, call.Arg(1));
+    std::uint32_t* start = OutU32(call, call.Arg(2));
+    std::uint32_t* end = OutU32(call, call.Arg(3));
+    if (seek == nullptr || enabled == nullptr || start == nullptr || end == nullptr) {
+        call.Return(SL_RESULT_PARAMETER_INVALID);
+        return;
+    }
+    call.Return((*seek)->GetLoop(seek, enabled, start, end));
+}
+
+// ---- prefetch status -----------------------------------------------------
+
+void PrefetchGetStatus(HleCall& call) {
+    const auto prefetch = InterfaceOf<SLPrefetchStatusItf>(call.Arg(0), kKeyPrefetchStatus);
+    std::uint32_t* status = OutU32(call, call.Arg(1));
+    if (prefetch == nullptr || status == nullptr) {
+        call.Return(SL_RESULT_PARAMETER_INVALID);
+        return;
+    }
+    call.Return((*prefetch)->GetPrefetchStatus(prefetch, status));
+}
+
+void PrefetchGetFillLevel(HleCall& call) {
+    const auto prefetch = InterfaceOf<SLPrefetchStatusItf>(call.Arg(0), kKeyPrefetchStatus);
+    SLpermille level = 0;
+    if (prefetch == nullptr || call.Arg(1) == 0) {
+        call.Return(SL_RESULT_PARAMETER_INVALID);
+        return;
+    }
+    const SLresult result = (*prefetch)->GetFillLevel(prefetch, &level);
+    if (result == SL_RESULT_SUCCESS) {
+        WriteI16(call, call.Arg(1), level);
+    }
+    call.Return(result);
+}
+
+void PrefetchRegisterCallback(HleCall& call) {
+    const std::uint32_t self = call.Arg(0);
+    const auto prefetch = InterfaceOf<SLPrefetchStatusItf>(self, kKeyPrefetchStatus);
+    if (prefetch == nullptr) {
+        call.Return(SL_RESULT_PARAMETER_INVALID);
+        return;
+    }
+    if (call.Arg(1) == 0) {
+        call.Return(ClearCallback(self) ? SL_RESULT_SUCCESS : SL_RESULT_PARAMETER_INVALID);
+        return;
+    }
+    if (!SetCallback(self, call.Arg(1), call.Arg(2))) {
+        call.Return(SL_RESULT_PARAMETER_INVALID);
+        return;
+    }
+    call.Return((*prefetch)->RegisterCallback(prefetch, &PrefetchCallback, BlockContext(self)));
+}
+
+void PrefetchSetCallbackEventsMask(HleCall& call) {
+    const auto prefetch = InterfaceOf<SLPrefetchStatusItf>(call.Arg(0), kKeyPrefetchStatus);
+    if (prefetch == nullptr) {
+        call.Return(SL_RESULT_PARAMETER_INVALID);
+        return;
+    }
+    call.Return((*prefetch)->SetCallbackEventsMask(prefetch, call.Arg(1)));
+}
+
+void PrefetchGetCallbackEventsMask(HleCall& call) {
+    const auto prefetch = InterfaceOf<SLPrefetchStatusItf>(call.Arg(0), kKeyPrefetchStatus);
+    std::uint32_t* mask = OutU32(call, call.Arg(1));
+    if (prefetch == nullptr || mask == nullptr) {
+        call.Return(SL_RESULT_PARAMETER_INVALID);
+        return;
+    }
+    call.Return((*prefetch)->GetCallbackEventsMask(prefetch, mask));
+}
+
+void PrefetchSetFillUpdatePeriod(HleCall& call) {
+    const auto prefetch = InterfaceOf<SLPrefetchStatusItf>(call.Arg(0), kKeyPrefetchStatus);
+    if (prefetch == nullptr) {
+        call.Return(SL_RESULT_PARAMETER_INVALID);
+        return;
+    }
+    call.Return((*prefetch)->SetFillUpdatePeriod(
+        prefetch, static_cast<SLpermille>(static_cast<std::int16_t>(call.Arg(1)))));
+}
+
+void PrefetchGetFillUpdatePeriod(HleCall& call) {
+    const auto prefetch = InterfaceOf<SLPrefetchStatusItf>(call.Arg(0), kKeyPrefetchStatus);
+    SLpermille period = 0;
+    if (prefetch == nullptr || call.Arg(1) == 0) {
+        call.Return(SL_RESULT_PARAMETER_INVALID);
+        return;
+    }
+    const SLresult result = (*prefetch)->GetFillUpdatePeriod(prefetch, &period);
+    if (result == SL_RESULT_SUCCESS) {
+        WriteI16(call, call.Arg(1), period);
+    }
+    call.Return(result);
+}
+
+// ---- mute and solo -------------------------------------------------------
+
+using ChannelSetter = SLresult (*SLMuteSoloItf_::*)(SLMuteSoloItf, SLuint8, SLboolean);
+using ChannelGetter = SLresult (*SLMuteSoloItf_::*)(SLMuteSoloItf, SLuint8, SLboolean*);
+
+template <ChannelSetter Method>
+void SetChannel(HleCall& call) {
+    const SLMuteSoloItf channels = InterfaceOf<SLMuteSoloItf>(call.Arg(0), kKeyMuteSolo);
+    if (channels == nullptr) {
+        call.Return(SL_RESULT_PARAMETER_INVALID);
+        return;
+    }
+    call.Return(((*channels)->*Method)(channels, static_cast<SLuint8>(call.Arg(1)),
+                                       call.Arg(2) != 0 ? SL_BOOLEAN_TRUE : SL_BOOLEAN_FALSE));
+}
+
+template <ChannelGetter Method>
+void GetChannel(HleCall& call) {
+    const SLMuteSoloItf channels = InterfaceOf<SLMuteSoloItf>(call.Arg(0), kKeyMuteSolo);
+    std::uint32_t* on = OutU32(call, call.Arg(2));
+    if (channels == nullptr || on == nullptr) {
+        call.Return(SL_RESULT_PARAMETER_INVALID);
+        return;
+    }
+    call.Return(((*channels)->*Method)(channels, static_cast<SLuint8>(call.Arg(1)), on));
+}
+
+void MuteSoloGetNumChannels(HleCall& call) {
+    const SLMuteSoloItf channels = InterfaceOf<SLMuteSoloItf>(call.Arg(0), kKeyMuteSolo);
+    SLuint8 count = 0;
+    if (channels == nullptr || call.Arg(1) == 0) {
+        call.Return(SL_RESULT_PARAMETER_INVALID);
+        return;
+    }
+    const SLresult result = (*channels)->GetNumChannels(channels, &count);
+    if (result == SL_RESULT_SUCCESS) {
+        call.CopyOut(call.Arg(1), &count, sizeof(count));
+    }
+    call.Return(result);
+}
+
 // ---- Android configuration ----------------------------------------------
 //
 // The configuration keys are strings and the values are plain integers, or a
@@ -2101,6 +2361,24 @@ void RegisterOpenslesFunctions(HleRegistry& registry) {
     registry.Add("sl.volume.IsEnabledStereoPosition", VolumeIsEnabledStereoPosition);
     registry.Add("sl.volume.SetStereoPosition", VolumeSetStereoPosition);
     registry.Add("sl.volume.GetStereoPosition", VolumeGetStereoPosition);
+
+    registry.Add("sl.seek.SetPosition", SeekSetPosition);
+    registry.Add("sl.seek.SetLoop", SeekSetLoop);
+    registry.Add("sl.seek.GetLoop", SeekGetLoop);
+
+    registry.Add("sl.prefetchstatus.GetPrefetchStatus", PrefetchGetStatus);
+    registry.Add("sl.prefetchstatus.GetFillLevel", PrefetchGetFillLevel);
+    registry.Add("sl.prefetchstatus.RegisterCallback", PrefetchRegisterCallback);
+    registry.Add("sl.prefetchstatus.SetCallbackEventsMask", PrefetchSetCallbackEventsMask);
+    registry.Add("sl.prefetchstatus.GetCallbackEventsMask", PrefetchGetCallbackEventsMask);
+    registry.Add("sl.prefetchstatus.SetFillUpdatePeriod", PrefetchSetFillUpdatePeriod);
+    registry.Add("sl.prefetchstatus.GetFillUpdatePeriod", PrefetchGetFillUpdatePeriod);
+
+    registry.Add("sl.mutesolo.SetChannelMute", SetChannel<&SLMuteSoloItf_::SetChannelMute>);
+    registry.Add("sl.mutesolo.GetChannelMute", GetChannel<&SLMuteSoloItf_::GetChannelMute>);
+    registry.Add("sl.mutesolo.SetChannelSolo", SetChannel<&SLMuteSoloItf_::SetChannelSolo>);
+    registry.Add("sl.mutesolo.GetChannelSolo", GetChannel<&SLMuteSoloItf_::GetChannelSolo>);
+    registry.Add("sl.mutesolo.GetNumChannels", MuteSoloGetNumChannels);
 
     registry.Add("sl.configuration.SetConfiguration", ConfigSetConfiguration);
     registry.Add("sl.configuration.GetConfiguration", ConfigGetConfiguration);

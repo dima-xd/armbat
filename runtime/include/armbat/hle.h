@@ -247,6 +247,9 @@ void SetGuestMemory(GuestMemory* memory);
 // The guest kernel owns the descriptors returned by AAsset_openFileDescriptor.
 void SetGuestKernel(GuestKernel* kernel);
 
+// The host file behind a path the guest hands to a platform library.
+std::string GuestHostFile(const std::string& guest_path);
+
 // The asset-table handle for the Java AssetManager behind a guest object handle,
 // converted once per handle; 0 if it cannot be converted. AAssetManager_fromJava
 // answers with it, and so does ANativeActivity.assetManager.
