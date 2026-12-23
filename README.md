@@ -279,10 +279,14 @@ installs the official Android 7.0 `armeabi-v7a` system image
 checks that it is revision 7 (package `armeabi-v7a-24_r07.zip`, SHA-1
 `3454546b4eed2d6c3dd06d47757d6da9f4176033`), and extracts `linker`, `libc`,
 `libm`, `libdl`, `libc++`, `libstdc++`, `libz` and `libcutils` with `debugfs`.
+`libcrypto` and `libssl` come from the Android 5.1 image the same way
+(`system-images;android-22;default;armeabi-v7a`, package
+`armeabi-v7a-22_r02.zip`, SHA-1 `2114ec015dbf3a16cbcb4f63e8a84a1b206a07a1`).
 `runtime/sysroot/CHECKSUMS.txt` pins every extracted file, so the script fails
 if Google ships a different image. The F-Droid recipe runs the same script in
-`prebuild`; a local build runs it once. All of it is AOSP bionic under
-Apache-2.0; see `NOTICE`.
+`prebuild`; a local build runs it once. `libcrypto` and `libssl` are OpenSSL
+1.0.1j under the OpenSSL and SSLeay licenses, the rest is AOSP under Apache-2.0;
+see `NOTICE`.
 
 Building these libraries from AOSP sources for `armeabi-v7a` API 24 is the
 planned next step. Until then the pinned official image is the source of truth,
@@ -312,5 +316,6 @@ Armbat is licensed under the GNU General Public License, version 3 or later
 
 Bundled components keep their own terms: Dynarmic is 0BSD, Boost comes from
 `Vita3K/ext-boost` (BSL-1.0), and the generated `runtime/sysroot` is AOSP bionic
-(Apache-2.0), copied byte for byte from the Android 7.0 `armeabi-v7a` system
-image. The remaining submodules are pinned to commits; `NOTICE` lists them.
+(Apache-2.0) and OpenSSL (OpenSSL and SSLeay licenses), copied byte for byte
+from the Android 7.0 and 5.1 `armeabi-v7a` system images. The remaining
+submodules are pinned to commits; `NOTICE` lists them.

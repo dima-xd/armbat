@@ -214,7 +214,9 @@ bool BionicBoot::BuildStack(std::uint32_t top, const std::string& exec_path, std
         "ANDROID_ROOT=/system",
         "ANDROID_DATA=/data",
         "ANDROID_ASSETS=/system/app",
-        "LD_LIBRARY_PATH=/system/lib:/armbat/app-libs",
+        // The application's directory first, as on a device: a game that brings
+        // its own libcrypto.so must not get the platform's.
+        "LD_LIBRARY_PATH=/armbat/app-libs:/system/lib",
         "PATH=/system/bin",
     };
     std::vector<std::uint32_t> env_addresses;

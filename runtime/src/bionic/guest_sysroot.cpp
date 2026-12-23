@@ -29,11 +29,13 @@
 #include "shim_libopensles.h"
 #include "shim_libtsec_wrapper.h"
 #include "sysroot_libc.h"
+#include "sysroot_libcrypto.h"
 #include "sysroot_libcxx.h"
 #include "sysroot_libcutils.h"
 #include "sysroot_libdl.h"
 #include "sysroot_libm.h"
 #include "sysroot_linker.h"
+#include "sysroot_libssl.h"
 #include "sysroot_libstdcpp.h"
 #include "sysroot_libz.h"
 
@@ -68,6 +70,13 @@ const Image kImages[] = {
      sysroot_libcxx::kLibcxxSize},
     {"libcutils.so", "/system/lib/libcutils.so", sysroot_libcutils::kLibcutilsImage,
      sysroot_libcutils::kLibcutilsSize},
+    // Never part of the NDK, but older games link against the platform's copy
+    // (ZombieSmash, E. Warriors 2). Android 5.1's OpenSSL: the BoringSSL of
+    // later releases lacks functions they import.
+    {"libcrypto.so", "/system/lib/libcrypto.so", sysroot_libcrypto::kLibcryptoImage,
+     sysroot_libcrypto::kLibcryptoSize},
+    {"libssl.so", "/system/lib/libssl.so", sysroot_libssl::kLibsslImage,
+     sysroot_libssl::kLibsslSize},
     {"libEGL.so", "/system/lib/libEGL.so", shims::kEglImage, shims::kEglSize},
     {"libGLESv1_CM.so", "/system/lib/libGLESv1_CM.so", shims::kGlesv1Image, shims::kGlesv1Size},
     {"libGLESv2.so", "/system/lib/libGLESv2.so", shims::kGlesv2Image, shims::kGlesv2Size},

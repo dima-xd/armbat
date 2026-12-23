@@ -12,6 +12,12 @@ armeabi-v7a emulator system image:
   lib/libz.so
   lib/libc++.so
   lib/libcutils.so
+  lib/libcrypto.so
+  lib/libssl.so
+
+libcrypto.so and libssl.so are OpenSSL 1.0.1j from the Android 5.1 (API 22)
+image, under the OpenSSL and SSLeay licenses; their full text is in the NOTICE
+at the top of this repository. The rest of this notice is about the other files.
 
 Copyright (C) 2005-2016 The Android Open Source Project
 

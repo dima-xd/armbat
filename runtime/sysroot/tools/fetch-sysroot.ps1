@@ -1,11 +1,11 @@
 <#
 .SYNOPSIS
-Downloads the Android 7.0 armeabi-v7a system image and rebuilds the bionic
-sysroot from it.
+Downloads the Android 7.0 and 5.1 armeabi-v7a system images and rebuilds the
+bionic sysroot from them.
 
 .DESCRIPTION
 The actual extraction lives in fetch-sysroot.sh so the Windows and Linux paths
-cannot drift. This wrapper finds the SDK, makes sure the image is installed,
+cannot drift. This wrapper finds the SDK, makes sure the images are installed,
 then runs the shell script through WSL (which supplies debugfs from e2fsprogs).
 
 .EXAMPLE
@@ -21,8 +21,7 @@ $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 $repo = Split-Path -Parent (Split-Path -Parent $root)
 
-$ImagePackage = 'system-images;android-24;default;armeabi-v7a'
-$ImageRelative = 'system-images\android-24\default\armeabi-v7a'
+$ImageApis = 24, 22
 
 function Find-Sdk {
     param([string]$Explicit)
@@ -41,15 +40,17 @@ function Find-Sdk {
 }
 
 $Sdk = Find-Sdk -Explicit $Sdk
-$image = Join-Path $Sdk "$ImageRelative\system.img"
 
-if (-not (Test-Path $image)) {
+foreach ($api in $ImageApis) {
+    $image = Join-Path $Sdk "system-images\android-$api\default\armeabi-v7a\system.img"
+    if (Test-Path $image) { continue }
     $sdkManager = Join-Path $Sdk 'cmdline-tools\latest\bin\sdkmanager.bat'
     if (-not (Test-Path $sdkManager)) {
         throw "Missing $image and no sdkmanager at $sdkManager."
     }
-    Write-Host "Installing $ImagePackage ..."
-    & $sdkManager $ImagePackage
+    $package = "system-images;android-$api;default;armeabi-v7a"
+    Write-Host "Installing $package ..."
+    & $sdkManager $package
     if ($LASTEXITCODE -ne 0) { throw 'sdkmanager failed.' }
 }
 

@@ -2645,6 +2645,23 @@ std::string GuestContainer::LoadApk(const std::string& apk_path, const std::stri
         ARMBAT_LOG_INFO("Armbat", "stdio: legacy stream layout compatibility loaded");
     }
 
+    // Every archive's libraries go into this one directory. On a device it only
+    // holds the application's own, so what the last archive left has to go: the
+    // linker looks here first and would take its libcrypto.so for the platform's.
+    {
+        const std::vector<std::string> own = apk.NativeLibraries();
+        std::vector<std::filesystem::path> stale;
+        std::error_code code;
+        for (std::filesystem::directory_iterator it(impl_->app_lib_dir, code), end;
+             !code && it != end; it.increment(code)) {
+            if (std::find(own.begin(), own.end(), it->path().filename().string()) == own.end()) {
+                stale.push_back(it->path());
+            }
+        }
+        for (const std::filesystem::path& path : stale) {
+            std::filesystem::remove(path, code);
+        }
+    }
     std::vector<GuestApk::ExtractedNative> extracted;
     std::string extract_error;
     if (!apk.ExtractNativeLibraries(impl_->app_lib_dir, &extracted, &extract_error)) {
