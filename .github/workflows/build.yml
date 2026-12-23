@@ -95,7 +95,7 @@ jobs:
 
       - name: Guest bionic sysroot
         # The sysroot is not checked in: it is extracted from the pinned
-        # official Android 7.0 system image, the same image F-Droid fetches.
+        # official Android 7.0 and 5.1 system images, the same F-Droid fetches.
         run: bash runtime/sysroot/tools/fetch-sysroot.sh
 
       - name: Compiler cache

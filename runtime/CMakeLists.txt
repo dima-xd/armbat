@@ -379,6 +379,8 @@ set(_sysroot_embeds
     # DT_NEEDED; libcutils itself needs libc++, so the two travel together.
     "libcxx:lib/libc++.so:sysroot_libcxx:kLibcxx"
     "libcutils:lib/libcutils.so:sysroot_libcutils:kLibcutils"
+    "libcrypto:lib/libcrypto.so:sysroot_libcrypto:kLibcrypto"
+    "libssl:lib/libssl.so:sysroot_libssl:kLibssl"
 )
 
 set(_sysroot_header_list "")
