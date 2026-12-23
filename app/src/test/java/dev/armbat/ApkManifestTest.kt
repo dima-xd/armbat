@@ -44,6 +44,39 @@ class ApkManifestTest {
     }
 
     @Test
+    fun skipsComponentInsideActivity() {
+        // As in Shark Dash: the receiver comes before the activity's own filter.
+        val manifest = document(
+            element(
+                "manifest",
+                element(
+                    "application",
+                    element(
+                        "activity",
+                        mapOf("name" to "com.example.Game"),
+                        element(
+                            "receiver",
+                            mapOf("name" to "com.example.Network"),
+                            element("intent-filter", element("action", mapOf("name" to "CHANGE"))),
+                        ),
+                        launcherFilter(),
+                    ),
+                    element(
+                        "activity",
+                        mapOf("name" to "com.example.Splash"),
+                        element("intent-filter", element("action", main())),
+                    ),
+                ),
+            ),
+        )
+
+        assertEquals("com.example.Game", ApkManifest.launcherActivity(manifest))
+        val filters = ApkManifest.filters(manifest, null)
+        assertEquals(setOf(ApkManifest.Kind.ACTIVITY), filters.keys)
+        assertEquals(1, filters.getValue(ApkManifest.Kind.ACTIVITY)["com.example.Game"]?.size)
+    }
+
+    @Test
     fun skipsDisabledLauncher() {
         val manifest = document(
             element(
