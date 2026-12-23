@@ -1197,30 +1197,35 @@ class GuestLauncher(private val host: Activity) {
         override fun registerReceiver(
             receiver: BroadcastReceiver?,
             filter: IntentFilter?,
+            broadcastPermission: String?,
+            scheduler: Handler?,
+            flags: Int,
         ): Intent? {
-            if (Build.VERSION.SDK_INT < 33) {
-                return super.registerReceiver(receiver, filter)
-            }
-            return try {
-                super.registerReceiver(receiver, filter, RECEIVER_EXPORTED)
-            } catch (error: SecurityException) {
-                super.registerReceiver(receiver, filter, RECEIVER_NOT_EXPORTED)
-            }
+            // Without a receiver it only looks up a sticky broadcast, which needs no flag.
+            val complete = receiver == null || Build.VERSION.SDK_INT < 33 ||
+                (flags and (RECEIVER_EXPORTED or RECEIVER_NOT_EXPORTED)) != 0
+            return super.registerReceiver(
+                receiver, filter, broadcastPermission, scheduler,
+                if (complete) flags else flags or RECEIVER_EXPORTED,
+            )
         }
+
+        override fun registerReceiver(receiver: BroadcastReceiver?, filter: IntentFilter?): Intent? =
+            registerReceiver(receiver, filter, null, null, 0)
 
         override fun registerReceiver(
             receiver: BroadcastReceiver?,
             filter: IntentFilter?,
             flags: Int,
-        ): Intent? {
-            if (Build.VERSION.SDK_INT < 33) {
-                return super.registerReceiver(receiver, filter, flags)
-            }
-            if ((flags and (RECEIVER_EXPORTED or RECEIVER_NOT_EXPORTED)) != 0) {
-                return super.registerReceiver(receiver, filter, flags)
-            }
-            return super.registerReceiver(receiver, filter, flags or RECEIVER_EXPORTED)
-        }
+        ): Intent? = registerReceiver(receiver, filter, null, null, flags)
+
+        // Google's old push library registers its retry receiver with a permission.
+        override fun registerReceiver(
+            receiver: BroadcastReceiver?,
+            filter: IntentFilter?,
+            broadcastPermission: String?,
+            scheduler: Handler?,
+        ): Intent? = registerReceiver(receiver, filter, broadcastPermission, scheduler, 0)
 
         override fun getTheme(): Resources.Theme {
             var current = guestTheme
