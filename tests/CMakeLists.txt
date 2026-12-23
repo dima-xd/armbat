@@ -42,6 +42,12 @@ add_executable(gles_binding_test gles_binding_test.cpp)
 target_link_libraries(gles_binding_test PRIVATE armbat_core armbat_warnings EGL GLESv3)
 target_compile_features(gles_binding_test PRIVATE cxx_std_20)
 
+# The S3TC decoder against texels worked out by hand, and what a guest reads back
+# from the textures it uploads, against the device's own GLES driver.
+add_executable(s3tc_test s3tc_test.cpp)
+target_link_libraries(s3tc_test PRIVATE armbat_core armbat_warnings EGL GLESv3)
+target_compile_features(s3tc_test PRIVATE cxx_std_20)
+
 # How many references a guest deleted inside one native call the JNI bridge
 # keeps alive until the call returns: bounded, oldest released first, each once.
 add_executable(deferred_releases_test deferred_releases_test.cpp)
