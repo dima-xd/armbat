@@ -257,6 +257,10 @@ void RegisterAndroidFunctions(HleRegistry& registry);
 // GLES 2.0 entry points, reached through eglGetProcAddress.
 void RegisterGlesFunctions(HleRegistry& registry);
 
+// The host functions behind the GLES 1.x blend and mipmap extensions that this
+// device's GLES libraries do not have, by name; empty when all are there.
+std::string MissingHostExtensionCalls();
+
 // Run by glLinkProgram after the guest's link, with the driver's `link`. When the
 // driver refused `program` over a uniform declared at two precisions, which the
 // drivers of an archive's era accepted, matches them and links again. Declared

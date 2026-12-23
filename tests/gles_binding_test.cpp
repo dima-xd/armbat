@@ -3,7 +3,8 @@
 // record of the guest's own calls gets wrong: the arrays and the element buffer
 // belong to the bound vertex array object, the other bindings to the current
 // context, a GLES 1.x context has no pixel buffers, and an enabled array the
-// draw does not read is no reason to refuse it.
+// draw does not read is no reason to refuse it. The OES blend calls are here for
+// the same two kinds of context: the driver has them under another name in each.
 //
 // A case that fails can end the process: the driver then reads an array past its
 // mapping.
@@ -116,6 +117,24 @@ bool Drawn() {
     return pixel[0] == 255;
 }
 
+// Sets the blend state through the OES names and reads it back from the driver.
+bool BlendsThroughOesNames(Guest& guest) {
+    guest.Call("glBlendFuncSeparateOES",
+               {GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ONE, GL_ONE_MINUS_SRC_ALPHA});
+    guest.Call("glBlendEquationOES", {GL_FUNC_SUBTRACT});
+    int alpha_equation = 0;
+    glGetIntegerv(GL_BLEND_EQUATION_ALPHA, &alpha_equation);
+    guest.Call("glBlendEquationSeparateOES", {GL_FUNC_REVERSE_SUBTRACT, GL_FUNC_ADD});
+    int state[4] = {};
+    glGetIntegerv(GL_BLEND_SRC_RGB, &state[0]);
+    glGetIntegerv(GL_BLEND_SRC_ALPHA, &state[1]);
+    glGetIntegerv(GL_BLEND_EQUATION_RGB, &state[2]);
+    glGetIntegerv(GL_BLEND_EQUATION_ALPHA, &state[3]);
+    return alpha_equation == GL_FUNC_SUBTRACT && state[0] == GL_SRC_ALPHA && state[1] == GL_ONE &&
+           state[2] == GL_FUNC_REVERSE_SUBTRACT && state[3] == GL_FUNC_ADD &&
+           glGetError() == GL_NO_ERROR;
+}
+
 struct Triangle {
     float corners[9] = {-1, -1, 0, 3, -1, 0, -1, 3, 0};
 };
@@ -174,6 +193,12 @@ int main() {
     glUseProgram(program);
     const std::uint32_t triangle = guest.Put(0x100, Triangle{});
     const std::uint32_t indices = guest.Put(0x200, Indices{});
+
+    printf("the OES blend calls\n");
+    Check(BlendsThroughOesNames(guest), "set the state of a GLES 3 context");
+    eglMakeCurrent(display, fixed_surface, fixed_surface, fixed);
+    Check(BlendsThroughOesNames(guest), "set the state of a GLES 1.x context");
+    eglMakeCurrent(display, surface, surface, first);
 
     printf("a vertex array object brings its own element buffer\n");
     const std::uint32_t object = guest.Name("glGenVertexArrays");

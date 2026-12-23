@@ -146,6 +146,10 @@ SuiteReport RunLoaderSelftest() {
     report.Check("gles.blend_oes_exports", missing_blend_oes.empty(),
                  missing_blend_oes.empty() ? "all GLES 1.x blend extension entry points resolve"
                                            : "missing: " + missing_blend_oes);
+    const std::string missing_host = MissingHostExtensionCalls();
+    report.Check("gles.extension_host_calls", missing_host.empty(),
+                 missing_host.empty() ? "the host has the blend and mipmap functions of both contexts"
+                                      : "missing on the host: " + missing_host);
 
     hle.Add("__armbat_probe_missing", [](HleCall& call) { call.Return(0); });
 
