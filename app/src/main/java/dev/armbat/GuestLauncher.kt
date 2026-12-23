@@ -1597,6 +1597,9 @@ class GuestLauncher(private val host: Activity) {
      */
     private var sparseBoundsApplied = false
 
+    /** Whether windows focus their first view as for the archive's target. */
+    private var initialFocusApplied = false
+
     /**
      * The service this launcher started, and the binding that ties the service
      * to it.
@@ -2115,6 +2118,15 @@ class GuestLauncher(private val host: Activity) {
             if (setSparseArrayBounds(checked)) {
                 sparseBoundsApplied = true
                 ArmbatLog.i(TAG, "guest sparse array bounds checked=$checked")
+            }
+            // Before Android 9 a new window focused its first focusable view,
+            // and still does for an application that targets less. The views
+            // read the target of the process, which is the container's. The
+            // keyboard dialog of old Unity games (target 14 in Punch Hero)
+            // relies on it: showSoftInput is ignored for a view without focus.
+            if (prepared.targetSdk < Build.VERSION_CODES.P && setInitialFocus(true)) {
+                initialFocusApplied = true
+                ArmbatLog.i(TAG, "guest windows focus their first view")
             }
         }
         // Guest code reads /proc/self/cmdline to learn which of its own
@@ -3625,10 +3637,24 @@ class GuestLauncher(private val host: Activity) {
                 ArmbatLog.i(TAG, "container sparse array bounds restored checked=$checked")
             }
         }
+        if (initialFocusApplied) {
+            initialFocusApplied = false
+            setInitialFocus(host.applicationInfo.targetSdkVersion < Build.VERSION_CODES.P)
+        }
         // A session that never built a world leaves the process usable.
         releaseWorld()
         endWorld()
     }
+
+    /** Sets the switch View and ViewRootImpl take from the target; false if it could not. */
+    private fun setInitialFocus(assigned: Boolean): Boolean =
+        runCatching {
+            for (name in arrayOf("android.view.ViewRootImpl", "android.view.View")) {
+                val field = Class.forName(name).getDeclaredField("sAlwaysAssignFocus")
+                field.isAccessible = true
+                field.setBoolean(null, assigned)
+            }
+        }.onFailure { ArmbatLog.w(TAG, "guest initial focus: $it") }.isSuccess
 
     /** Sets UtilConfig's switch as ActivityThread does at bind; false if it could not. */
     private fun setSparseArrayBounds(checked: Boolean): Boolean =
