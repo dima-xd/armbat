@@ -55,6 +55,7 @@ constexpr unsigned kStencilAttachment = 0x8d20;
 constexpr unsigned kDepthComponent16 = 0x81a5;
 constexpr unsigned kDepthComponent24Oes = 0x81a6;
 constexpr unsigned kStencilIndex8 = 0x8d48;
+constexpr unsigned kDepth24Stencil8Oes = 0x88f0;
 constexpr unsigned kExtensions = 0x1f03;
 constexpr unsigned kVersionString = 0x1f02;
 constexpr unsigned kFramebufferComplete = 0x8cd5;
@@ -1032,7 +1033,17 @@ bool BuildTarget(Gl& gl, Target& target, int width, int height, int depth_bits,
     // Depth keeps the guest's precision where the driver has it, because a
     // 16-bit buffer turns distant geometry in an old 3D game into z-fighting.
     int built_depth = 0;
-    if (depth_bits > 0) {
+    // Mali accepts depth and stencil together only in one renderbuffer.
+    const bool packed = depth_bits > 0 && stencil_bits > 0 &&
+        HasExtension(gl, "GL_OES_packed_depth_stencil");
+    if (packed) {
+        built_depth = 24;
+        gl.GenRenderbuffers(1, &target.depth);
+        gl.BindRenderbuffer(kRenderbuffer, target.depth);
+        gl.RenderbufferStorage(kRenderbuffer, kDepth24Stencil8Oes, width, height);
+        gl.FramebufferRenderbuffer(kFramebuffer, kDepthAttachment, kRenderbuffer, target.depth);
+        gl.FramebufferRenderbuffer(kFramebuffer, kStencilAttachment, kRenderbuffer, target.depth);
+    } else if (depth_bits > 0) {
         const bool depth24 = depth_bits > 16 && HasExtension(gl, "GL_OES_depth24");
         built_depth = depth24 ? 24 : 16;
         gl.GenRenderbuffers(1, &target.depth);
@@ -1042,7 +1053,7 @@ bool BuildTarget(Gl& gl, Target& target, int width, int height, int depth_bits,
                                height);
         gl.FramebufferRenderbuffer(kFramebuffer, kDepthAttachment, kRenderbuffer, target.depth);
     }
-    if (stencil_bits > 0) {
+    if (stencil_bits > 0 && !packed) {
         gl.GenRenderbuffers(1, &target.stencil);
         gl.BindRenderbuffer(kRenderbuffer, target.stencil);
         gl.RenderbufferStorage(kRenderbuffer, kStencilIndex8, width, height);
