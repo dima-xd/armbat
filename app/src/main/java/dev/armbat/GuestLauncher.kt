@@ -3410,6 +3410,11 @@ class GuestLauncher(private val host: Activity) {
         }
         // The activity is destroyed by the time the result is delivered, so the
         // result recorded when it called finish() is the one to hand back.
+        ArmbatLog.i(
+            TAG,
+            "guest activity result: ${finished.activity.javaClass.name} " +
+                "request=$requestCode result=${finished.resultCode}",
+        )
         deliverActivityResult(caller.activity, requestCode, finished.resultCode, finished.resultData)
     }
 
