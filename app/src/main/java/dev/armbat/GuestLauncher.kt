@@ -2226,6 +2226,8 @@ class GuestLauncher(private val host: Activity) {
             GuestImage.mode(host, prepared.packageName),
             GuestImage.record(host, prepared.packageName),
         )
+        GuestBitmaps.opaqueAs565 =
+            prepared.targetSdk in 1 until Build.VERSION_CODES.ICE_CREAM_SANDWICH
         // Since Android 10 an index past the end of a SparseArray throws, but
         // only for an application that targets 10 or later: ActivityThread
         // sets UtilConfig from the targetSdkVersion when it binds the
