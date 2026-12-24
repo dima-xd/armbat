@@ -346,11 +346,8 @@ object GuestDex {
         }
         onStage?.invoke(LaunchStage.DEX)
         val root = File(host.filesDir, "dex/${apk.nameWithoutExtension}")
-        // Decided here because the paths below depend on it, and because this
-        // runs right after an import, before anything is put into the folders.
-        locked(root) {
-            GuestStorage.placeExternal(packageName) { composesExternalPath(apk) }
-        }
+        // The paths below depend on it.
+        placeExternal(host, apk, packageName)
         // The runtime writes the description of the emulated core here for
         // native readers; Java readers get the same file (see rules).
         val cpuInfo = File(host.codeCacheDir, "cpuinfo").absolutePath
@@ -1557,6 +1554,16 @@ object GuestDex {
                 reference.returnType,
             ),
         )
+    }
+
+    /** Decides where the external files of an archive go, unless that is done. */
+    fun placeExternal(host: Context, apk: File, packageName: String) {
+        if (GuestStorage.isPlaced(packageName)) {
+            return
+        }
+        locked(File(host.filesDir, "dex/${apk.nameWithoutExtension}")) {
+            GuestStorage.placeExternal(packageName) { composesExternalPath(apk) }
+        }
     }
 
     /**

@@ -120,6 +120,22 @@ object GuestStorage {
         obbDir(packageName).mkdirs()
     }
 
+    /** Whether [placeExternal] has decided for this game. */
+    fun isPlaced(packageName: String): Boolean = File(dataDir(packageName), PLACED).exists()
+
+    /**
+     * Notes that the first files of a game come from an import. Its archive is
+     * not in the library yet, so [placeExternal] has to move them later.
+     */
+    fun markImport(packageName: String) = markImport(dataDir(packageName))
+
+    internal fun markImport(data: File) {
+        if (data.walkTopDown().none { it.isFile }) {
+            data.mkdirs()
+            runCatching { File(data, IMPORTED).createNewFile() }
+        }
+    }
+
     /**
      * Decides once per game where its external tree is, before its first start.
      * [composes] tells whether the archive builds the path itself.
@@ -129,7 +145,7 @@ object GuestStorage {
             return
         }
         val data = dataDir(packageName)
-        val marker = File(data, ".external-placed")
+        val marker = File(data, PLACED)
         if (marker.exists()) {
             return
         }
@@ -139,6 +155,7 @@ object GuestStorage {
         }
         ensure(packageName)
         runCatching { marker.createNewFile() }
+        File(data, IMPORTED).delete()
     }
 
     /**
@@ -146,7 +163,7 @@ object GuestStorage {
      *
      * A game that has files in the old tree keeps it: it may have saved the
      * absolute path, and N.O.V.A. 3 asks for its download again when that path
-     * is gone.
+     * is gone. Files from [markImport] have no such history and move along.
      *
      * The composed path reached the private files until now, and nothing tells
      * which of the two trees a file there was meant for, so they are copied. A
@@ -154,34 +171,46 @@ object GuestStorage {
      */
     internal fun moveExternal(data: File, own: File, composes: () -> Boolean): Boolean {
         val files = File(data, "files")
-        if (File(data, "external").walkTopDown().any { it.isFile } ||
+        val external = File(data, "external")
+        val imported = File(data, IMPORTED).exists()
+        if ((!imported && external.walkTopDown().any { it.isFile }) ||
             files.walkTopDown().filter { it.isFile }.sumOf { it.length() } > MAX_COPY ||
             !composes()
         ) {
             return false
         }
-        val part = File("${own.path}.part")
-        part.deleteRecursively()
-        val copied = runCatching {
-            File(part, "files").mkdirs()
-            if (files.isDirectory) {
-                files.copyRecursively(File(part, "files"))
-            }
-        }.isSuccess && part.renameTo(own)
-        if (!copied) {
+        // Imported files can be large: their folder itself becomes the new one.
+        val part = if (imported) external else File("${own.path}.part")
+        if (!imported) {
             part.deleteRecursively()
         }
-        return copied
+        val moved = runCatching {
+            own.parentFile?.mkdirs()
+            File(part, "files").mkdirs()
+            if (files.isDirectory) {
+                files.copyRecursively(File(part, "files"), overwrite = true)
+            }
+        }.isSuccess && part.renameTo(own)
+        if (!moved && !imported) {
+            part.deleteRecursively()
+        }
+        return moved
     }
+
+    private const val PLACED = ".external-placed"
+    private const val IMPORTED = ".imported"
 
     private const val MAX_COPY = 32L * 1024 * 1024
 
     /**
      * [relative], a path [GuestData.shared] answers, for a game whose external
-     * tree has a folder of its own.
+     * tree has a folder of its own. [decide] gets the game's package first.
      */
-    fun place(relative: String): String {
+    fun place(relative: String, decide: (String) -> Unit): String {
         val parts = relative.split('/')
+        if (parts.size > 3 && parts[1] == "data") {
+            decide(parts[2])
+        }
         if (parts.size < 5 || parts[1] != "data" || parts[3] != "external" ||
             !hasOwnExternalDir(parts[2])
         ) {
