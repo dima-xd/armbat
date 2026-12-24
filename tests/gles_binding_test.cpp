@@ -3,8 +3,9 @@
 // record of the guest's own calls gets wrong: the arrays and the element buffer
 // belong to the bound vertex array object, the other bindings to the current
 // context, a GLES 1.x context has no pixel buffers, and an enabled array the
-// draw does not read is no reason to refuse it. The OES blend calls are here for
-// the same two kinds of context: the driver has them under another name in each.
+// draw does not read is no reason to refuse it. A base vertex moves the part of a
+// client array the draw reads. The OES blend calls are here for the same two kinds
+// of context: the driver has them under another name in each.
 //
 // A case that fails can end the process: the driver then reads an array past its
 // mapping.
@@ -239,6 +240,26 @@ int main() {
     guest.Call("glVertexAttribPointer", {0, 3, GL_FLOAT, 0, 0, triangle});
     guest.Call("glDrawArrays", {GL_TRIANGLES, 0, 3});
     Check(Drawn(), "a client array is drawn");
+
+    printf("a base vertex\n");
+    // The indices reach the triangle only with the base added to them.
+    struct {
+        float unused[9] = {};
+        Triangle triangle;
+    } shifted;
+    const std::uint32_t shifted_corners = guest.Put(0x500, shifted);
+    guest.Call("glBindBuffer", {GL_ELEMENT_ARRAY_BUFFER, 0});
+    for (const char* name : {"glDrawElementsBaseVertex", "glDrawElementsBaseVertexEXT",
+                             "glDrawElementsBaseVertexOES"}) {
+        guest.Call("glVertexAttribPointer", {0, 3, GL_FLOAT, 0, 0, shifted_corners});
+        Clear();
+        guest.Call(name, {GL_TRIANGLES, 3, GL_UNSIGNED_SHORT, indices + 6, 3});
+        const bool added = Drawn();
+        const std::uint64_t before = armbat::GraphicsRejectedBuffers();
+        guest.Call(name, {GL_TRIANGLES, 3, GL_UNSIGNED_SHORT, indices + 6, 60000});
+        Check(added && armbat::GraphicsRejectedBuffers() == before + 1, name);
+    }
+    guest.Call("glVertexAttribPointer", {0, 3, GL_FLOAT, 0, 0, triangle});
 
     printf("an enabled array the program does not read\n");
     Clear();

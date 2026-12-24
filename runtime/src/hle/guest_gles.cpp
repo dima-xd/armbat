@@ -4412,24 +4412,22 @@ void RegisterGlesFunctions(HleRegistry& registry) {
         }
         function(call.Arg(0), first, count);
     });
-    registry.Add("glDrawElements", [&registry, state](HleCall& call) {
-        static const auto function =
-            Gl<void (*)(unsigned int, int, unsigned int, const void*)>("glDrawElements");
-        if (function == nullptr) {
-            return;
-        }
+    // The indices of a (mode, count, type, indices) draw as the driver takes them,
+    // or false for a draw that must not reach it.
+    const auto draw_indices = [&registry, state](HleCall& call, const char* name, int base_vertex,
+                                                 void** out) {
         const int count = static_cast<int>(call.Arg(1));
         if (count < 0) {
-            return;
+            return false;
         }
         const std::uint32_t buffer = BoundBuffer(0x8893 /* GL_ELEMENT_ARRAY_BUFFER */);
         const std::size_t index_size = IndexSize(call.Arg(2));
         const std::size_t length =
             index_size != 0 ? static_cast<std::size_t>(count) * index_size : 1;
         bool ok = true;
-        void* indices = OffsetOrPointer(call, call.Arg(3), buffer, length, "glDrawElements", &ok);
+        *out = OffsetOrPointer(call, call.Arg(3), buffer, length, name, &ok);
         if (!ok) {
-            return;
+            return false;
         }
         // Client-side attributes are read through the indices, so the largest
         // index the draw can reach bounds the range they have to cover. With an
@@ -4470,13 +4468,36 @@ void RegisterGlesFunctions(HleRegistry& registry) {
             } else {
                 bounded = ScanClientIndices(call, call.Arg(3), count, call.Arg(2), &max_index);
             }
-            if (bounded && !ValidateDrawArrays(call, registry.Arena(), arrays, "glDrawElements",
-                                               max_index)) {
-                return;
+            const std::int64_t last = static_cast<std::int64_t>(max_index) + base_vertex;
+            if (bounded && !ValidateDrawArrays(call, registry.Arena(), arrays, name,
+                                               last > 0 ? static_cast<std::uint64_t>(last) : 0)) {
+                return false;
             }
         }
-        function(call.Arg(0), count, call.Arg(2), indices);
+        return true;
+    };
+    registry.Add("glDrawElements", [draw_indices](HleCall& call) {
+        static const auto function =
+            Gl<void (*)(unsigned int, int, unsigned int, const void*)>("glDrawElements");
+        void* indices = nullptr;
+        if (function != nullptr && draw_indices(call, "glDrawElements", 0, &indices)) {
+            function(call.Arg(0), static_cast<int>(call.Arg(1)), call.Arg(2), indices);
+        }
     });
+    // Unity batches its UI with these where the driver offers them.
+    for (const char* name : {"glDrawElementsBaseVertex", "glDrawElementsBaseVertexEXT",
+                             "glDrawElementsBaseVertexOES"}) {
+        const auto function =
+            Gl<void (*)(unsigned int, int, unsigned int, const void*, int)>(name);
+        registry.Add(name, [draw_indices, function, name](HleCall& call) {
+            const int base_vertex = static_cast<int>(call.Arg(4));
+            void* indices = nullptr;
+            if (function != nullptr && draw_indices(call, name, base_vertex, &indices)) {
+                function(call.Arg(0), static_cast<int>(call.Arg(1)), call.Arg(2), indices,
+                         base_vertex);
+            }
+        });
+    }
 
     // ---- fixed-function pipeline (GLES 1.x) --------------------------------
     //
