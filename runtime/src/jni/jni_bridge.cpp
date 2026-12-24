@@ -5519,8 +5519,16 @@ std::uint64_t JniBridge::Impl::Dispatch(std::uint64_t* frame, std::uint64_t* sta
             // ART's own reference from the native method's frame: not ours to
             // delete. A plain object is interned: a device answers the same
             // value for it on the next call, and guests compare values.
-            args.push_back(Handle(env, reinterpret_cast<jobject>(next_pointer()), 0, false,
-                                  array_kind, /*intern=*/array_kind == 0));
+            const auto object = reinterpret_cast<jobject>(next_pointer());
+            if (env->IsSameObject(object, reinterpret_cast<jobject>(frame[1]))) {
+                // The receiver passed to itself is the one reference it already
+                // has. Before Android 4.0 the two were the same value and stayed
+                // good after the call, so old engines keep the argument.
+                args.push_back(args[1]);
+                break;
+            }
+            args.push_back(Handle(env, object, 0, false, array_kind,
+                                  /*intern=*/array_kind == 0));
             break;
         }
         case 'F':
