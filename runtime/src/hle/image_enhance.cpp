@@ -2,10 +2,12 @@
 
 #include <dlfcn.h>
 
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -497,6 +499,7 @@ struct Gl {
     bool ok = false;
     void (*BindFramebuffer)(unsigned, unsigned) = nullptr;
     void (*GenFramebuffers)(int, unsigned*) = nullptr;
+    unsigned char (*IsFramebuffer)(unsigned) = nullptr;
     void (*DeleteFramebuffers)(int, const unsigned*) = nullptr;
     void (*FramebufferTexture2D)(unsigned, unsigned, unsigned, unsigned, int) = nullptr;
     void (*FramebufferRenderbuffer)(unsigned, unsigned, unsigned, unsigned) = nullptr;
@@ -551,6 +554,7 @@ Gl LoadGl() {
     Gl gl;
     gl.BindFramebuffer = Entry<void (*)(unsigned, unsigned)>("glBindFramebuffer");
     gl.GenFramebuffers = Entry<void (*)(int, unsigned*)>("glGenFramebuffers");
+    gl.IsFramebuffer = Entry<unsigned char (*)(unsigned)>("glIsFramebuffer");
     gl.DeleteFramebuffers = Entry<void (*)(int, const unsigned*)>("glDeleteFramebuffers");
     gl.FramebufferTexture2D =
         Entry<void (*)(unsigned, unsigned, unsigned, unsigned, int)>("glFramebufferTexture2D");
@@ -758,18 +762,64 @@ thread_local bool t_presenting = false;
 // either and there is nothing to redirect the way SurfaceCreated does for a
 // native swap. The redirect still works, one step later: the first presented
 // frame tells the pass the size of the window, and from the next
-// glBindFramebuffer(0) on this thread the frame is drawn here instead. Kept by
-// context: a GLSurfaceView that comes back from a pause or from another activity
-// has a new one.
-thread_local std::unordered_map<void*, JavaWindow> t_java;
+// glBindFramebuffer(0) the frame is drawn here instead. Kept by context, for the
+// whole process: a GLSurfaceView that comes back from a pause has a new one, and
+// a context can be released on one thread and made current on another.
+std::mutex g_java_mutex;
+std::unordered_map<void*, std::shared_ptr<JavaWindow>> g_java;
 
-// The Java window of the current context, or null before it has one.
-JavaWindow* FindJavaWindow() {
-    if (t_java.empty()) {
+// Counts the changes of g_java. A thread keeps its last answer until the count
+// moves, so binding a framebuffer takes no lock.
+std::atomic<std::uint64_t> g_java_changes{0};
+
+struct JavaCache {
+    void* context = nullptr;
+    std::uint64_t changes = 0;
+    std::shared_ptr<JavaWindow> window;
+};
+thread_local JavaCache t_java;
+
+// The Java window of the current context, or null. `create` adds a missing one.
+JavaWindow* FindJavaWindow(bool create = false) {
+    const std::uint64_t changes = g_java_changes.load(std::memory_order_acquire);
+    if (changes == 0 && !create) {
         return nullptr;
     }
-    const auto found = t_java.find(EglTable().GetCurrentContext());
-    return found != t_java.end() ? &found->second : nullptr;
+    void* const context = EglTable().GetCurrentContext();
+    if (context == nullptr) {
+        return nullptr;
+    }
+    if (t_java.context == context && t_java.changes == changes &&
+        (t_java.window != nullptr || !create)) {
+        return t_java.window.get();
+    }
+    const std::lock_guard<std::mutex> lock(g_java_mutex);
+    std::shared_ptr<JavaWindow>& window = g_java[context];
+    // An archive with a surface view of its own reports no new context, so the
+    // address alone does not prove that the objects are in this one.
+    const Gl& gl = Table();
+    if (window != nullptr && (window->target.framebuffer == 0 || gl.IsFramebuffer == nullptr ||
+                              gl.IsFramebuffer(window->target.framebuffer) == 0)) {
+        window = nullptr;
+        g_java_changes.fetch_add(1, std::memory_order_release);
+    }
+    if (window == nullptr && create) {
+        window = std::make_shared<JavaWindow>();
+        g_java_changes.fetch_add(1, std::memory_order_release);
+    }
+    t_java = {context, g_java_changes.load(std::memory_order_relaxed), window};
+    if (window == nullptr) {
+        g_java.erase(context);
+    }
+    return t_java.window.get();
+}
+
+// Forgets what was built in a context that is gone.
+void DropJavaWindow(void* context) {
+    const std::lock_guard<std::mutex> lock(g_java_mutex);
+    if (g_java.erase(context) != 0) {
+        g_java_changes.fetch_add(1, std::memory_order_release);
+    }
 }
 
 // Live contexts and the version each was created with. A share group may hold
@@ -1584,7 +1634,11 @@ void PresentNow() {
     if (!gl.ok || EglTable().GetCurrentContext == nullptr) {
         return;
     }
-    JavaWindow& java = t_java[EglTable().GetCurrentContext()];
+    JavaWindow* const window = FindJavaWindow(true);
+    if (window == nullptr) {
+        return;
+    }
+    JavaWindow& java = *window;
     Target& target = java.target;
     if (target.failed) {
         // The driver refused the redirect once; asking again every frame would
@@ -1692,7 +1746,6 @@ void Forget() {
     // without a current context is undefined.
     g_state.target = Target{};
     g_state.effect = Effect{};
-    t_java.clear();
     g_state.surface = nullptr;
     g_state.current = nullptr;
     g_state.owner = std::thread::id{};
@@ -1701,7 +1754,7 @@ void Forget() {
 
 void JavaContextCreated() {
     if (EglTable().GetCurrentContext != nullptr) {
-        t_java.erase(EglTable().GetCurrentContext());
+        DropJavaWindow(EglTable().GetCurrentContext());
     }
 }
 
@@ -1723,6 +1776,7 @@ void ContextCreated(void* context, int client_version) {
 }
 
 void ContextDestroyed(void* context) {
+    DropJavaWindow(context);
     const std::lock_guard<std::mutex> lock(g_context_mutex);
     for (ContextEntry& entry : g_context_versions) {
         if (entry.context == context) {
