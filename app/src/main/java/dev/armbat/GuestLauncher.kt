@@ -2250,6 +2250,7 @@ class GuestLauncher(
         // the container, so the choice has to be in place before the kernel is
         // built, not when the first request arrives.
         GuestNatives.network(GuestNetwork.bind(host, prepared.packageName))
+        GuestFile.bind(prepared.packageName, GuestStorage.dataDir(prepared.packageName))
         GuestNatives.s3tcTextures(S3TC_EXTENSION in ApkManifest.glTextures(prepared.apkPath))
         // How the finished frame is treated on its way to the panel. The mode
         // is read here and nowhere else: the guest's context is created later,
