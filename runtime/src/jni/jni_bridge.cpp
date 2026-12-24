@@ -2630,25 +2630,12 @@ struct JniBridge::Impl {
             const std::uint32_t handle = call.Arg(1);
             const jstring text = static_cast<jstring>(Resolve(handle));
             if (text == nullptr) {
-                // The guest asked for the characters of a null string. JNI marks
-                // that as undefined, and on a device it takes the thread down:
-                // here it did exactly that, in the middle of a level load. Mono
-                // kept the dead thread in its list, the next collection stopped
-                // the world for a thread that could never answer, and the whole
-                // guest parked in futex with nothing left to restart it.
-                //
-                // A pointer is only null on failure, so the empty string is the
-                // honest answer to a caller that lost its reference: the copy it
-                // makes is empty, and it stays alive to finish its work.
+                // ART answers null and leaves isCopy alone. Unity relies on it:
+                // that is how a null string returned by Java stays null in C#.
                 ARMBAT_LOG_WARN("Armbat",
                                     "jni: GetStringUTFChars on a null string (handle=%u, at 0x%08x)",
                                     handle, current_env_lr);
-                const std::uint32_t empty = imports.AllocateData(1);
-                if (empty != 0) {
-                    *reinterpret_cast<char*>(arena.Ptr(empty)) = '\0';
-                }
-                WriteIsCopy(call);
-                call.Return(empty);
+                call.Return(0);
                 return;
             }
             const char* chars = env->GetStringUTFChars(text, nullptr);
