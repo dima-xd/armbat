@@ -42,7 +42,7 @@ object PerfOverlay {
     data class Launch(val parts: Set<Part>)
 
     fun show(context: Context, part: Part): Boolean =
-        prefs(context).getBoolean(part.key, true)
+        prefs(context).getBoolean(part.key, false)
 
     fun setShow(context: Context, part: Part, shown: Boolean) {
         prefs(context).edit().putBoolean(part.key, shown).commit()
