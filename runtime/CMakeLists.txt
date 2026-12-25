@@ -21,6 +21,7 @@ add_library(armbat_core STATIC
     src/hle/guest_pvrtc.cpp
     src/hle/guest_s3tc.cpp
     src/hle/image_enhance.cpp
+    src/hle/perf_stats.cpp
     src/hle/smaa_tables.cpp
     src/kernel/guest_kernel.cpp
     src/kernel/read_window.cpp

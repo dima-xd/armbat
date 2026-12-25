@@ -1226,6 +1226,7 @@ fun SettingsScreen(
     onResolution: (GuestScreen.Resolution) -> Unit,
     onRefreshRate: (Int) -> Unit,
     onImageMode: (Int) -> Unit,
+    onOverlaySettings: () -> Unit,
     onChannel: (String) -> Unit,
     onCheckUpdates: () -> Unit,
     onAbout: () -> Unit,
@@ -1242,6 +1243,7 @@ fun SettingsScreen(
     var refreshRateOpen by remember { mutableStateOf(false) }
     var imageModeOpen by remember { mutableStateOf(false) }
     var channelOpen by remember { mutableStateOf(false) }
+    val overlayShownCount = PerfOverlay.shown(LocalContext.current).size
 
     Box(Modifier.fillMaxSize()) {
         Column(Modifier.fillMaxSize().background(HoloBlack)) {
@@ -1317,6 +1319,16 @@ fun SettingsScreen(
                     title = stringResource(R.string.image_effect),
                     summary = imageModeLabel(imageMode),
                     onClick = { imageModeOpen = true },
+                )
+                HoloDivider()
+                SettingsRow(
+                    title = stringResource(R.string.overlay_sections),
+                    summary = stringResource(
+                        R.string.overlay_sections_count,
+                        overlayShownCount,
+                        PerfOverlay.Part.entries.size,
+                    ),
+                    onClick = onOverlaySettings,
                 )
                 SectionLabel(stringResource(R.string.section_experimental))
                 ToggleRow(
@@ -1435,6 +1447,73 @@ fun SettingsScreen(
             )
         }
     }
+}
+
+/** Chooses which sections the performance overlay draws. */
+@Composable
+fun OverlaySettingsScreen(onBack: () -> Unit) {
+    Column(Modifier.fillMaxSize().background(HoloBlack)) {
+        HoloHeader(stringResource(R.string.overlay_sections), onBack)
+        Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
+            SectionLabel(stringResource(R.string.overlay_section_label))
+            OverlayToggle(
+                part = PerfOverlay.Part.Fps,
+                title = stringResource(R.string.overlay_fps),
+                summary = stringResource(R.string.overlay_fps_summary),
+            )
+            HoloDivider()
+            OverlayToggle(
+                part = PerfOverlay.Part.FrameTime,
+                title = stringResource(R.string.overlay_frame_time),
+                summary = stringResource(R.string.overlay_frame_time_summary),
+            )
+            HoloDivider()
+            OverlayToggle(
+                part = PerfOverlay.Part.Cpu,
+                title = stringResource(R.string.overlay_cpu),
+                summary = stringResource(R.string.overlay_cpu_summary),
+            )
+            HoloDivider()
+            OverlayToggle(
+                part = PerfOverlay.Part.Ram,
+                title = stringResource(R.string.overlay_ram),
+                summary = stringResource(R.string.overlay_ram_summary),
+            )
+            HoloDivider()
+            OverlayToggle(
+                part = PerfOverlay.Part.Gpu,
+                title = stringResource(R.string.overlay_gpu),
+                summary = stringResource(R.string.overlay_gpu_summary),
+            )
+            HoloDivider()
+            OverlayToggle(
+                part = PerfOverlay.Part.Battery,
+                title = stringResource(R.string.overlay_battery),
+                summary = stringResource(R.string.overlay_battery_summary),
+            )
+            HoloDivider()
+            OverlayToggle(
+                part = PerfOverlay.Part.Display,
+                title = stringResource(R.string.overlay_display),
+                summary = stringResource(R.string.overlay_display_summary),
+            )
+        }
+    }
+}
+
+@Composable
+private fun OverlayToggle(part: PerfOverlay.Part, title: String, summary: String) {
+    val context = LocalContext.current
+    var shown by remember(part) { mutableStateOf(PerfOverlay.show(context, part)) }
+    ToggleRow(
+        title = title,
+        summary = summary,
+        checked = shown,
+        onToggle = {
+            shown = !shown
+            PerfOverlay.setShow(context, part, shown)
+        },
+    )
 }
 
 /**

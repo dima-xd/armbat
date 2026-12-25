@@ -55,20 +55,20 @@ object GuestPresent {
      */
     @JvmStatic
     fun eglSwapBuffers(egl: EGL10, display: EGLDisplay, surface: EGLSurface): Boolean {
-        present()
-        if (insideFrame.get()) {
+        if (insideFrame.get() == true) {
             return true
         }
+        present()
         return egl.eglSwapBuffers(display, surface)
     }
 
     /** `EGL14.eglSwapBuffers`, which is static already. See the EGL10 variant. */
     @JvmStatic
     fun eglSwapBuffers(display: android.opengl.EGLDisplay, surface: android.opengl.EGLSurface): Boolean {
-        present()
-        if (insideFrame.get()) {
+        if (insideFrame.get() == true) {
             return true
         }
+        present()
         return EGL14.eglSwapBuffers(display, surface)
     }
 
