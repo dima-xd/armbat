@@ -245,6 +245,12 @@ struct GuestContainer::Impl {
             *error = arena.Error() != nullptr ? arena.Error() : "cannot reserve the arena";
             return false;
         }
+        if (!arena.Reserve(GuestArena::kMirrorBase,
+                           static_cast<std::uint64_t>(GuestArena::kMirrorEnd) -
+                               GuestArena::kMirrorBase)) {
+            *error = "cannot reserve the direct mirror range";
+            return false;
+        }
         if (!arena.Map(kTrapAddr, 0x1000) || !arena.Map(kMainStackAddr, kMainStackSize) ||
             !arena.Map(kDataAddr, 0x1000)) {
             *error = "cannot map the trap page, the stack or the data page";

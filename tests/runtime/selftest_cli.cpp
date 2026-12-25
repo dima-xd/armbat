@@ -24,5 +24,8 @@ int main() {
     const armbat::SuiteReport loader = armbat::RunLoaderSelftest();
     Print(loader.Ok() ? "LOADER OK" : "LOADER FAILED", loader);
 
-    return (jit.Ok() && loader.Ok()) ? 0 : 1;
+    const armbat::SuiteReport arena = armbat::RunGuestArenaSelftest();
+    Print(arena.Ok() ? "ARENA OK" : "ARENA FAILED", arena);
+
+    return (jit.Ok() && loader.Ok() && arena.Ok()) ? 0 : 1;
 }

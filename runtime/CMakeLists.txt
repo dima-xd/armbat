@@ -186,6 +186,7 @@ add_custom_target(guest_blob DEPENDS "${_guest_blob}")
 add_library(armbat_selftest STATIC
     src/selftest/jit_selftest.cpp
     src/selftest/loader_selftest.cpp
+    src/selftest/guest_arena_selftest.cpp
     "${PROJECT_SOURCE_DIR}/tests/guest/host_baseline.c"
 )
 
