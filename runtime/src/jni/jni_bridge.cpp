@@ -1041,6 +1041,8 @@ struct JniBridge::Impl {
     }
     // Handed out by this thread and not yet written back.
     static inline thread_local std::size_t mirror_pending = 0;
+    // Set once this thread creates or adopts a mirror; stale true only costs a scan.
+    static inline thread_local bool mirror_owned = false;
     std::vector<DirectMirror> mirrors;
     ARMBAT_LOCKABLE(std::mutex, mirrors_mutex);
     // Buffers are pinned, so every one of them holds its memory until the world
@@ -2119,6 +2121,7 @@ struct JniBridge::Impl {
                 copied.moved < java_owned) {
                 NoteRefreshShort(mirror, copied.moved, java_owned);
             }
+            mirror_owned = true;
             return mirror.guest;
         }
         auto reuse = [&](DirectMirror* spent, jobject held) -> std::uint32_t {
@@ -2135,6 +2138,7 @@ struct JniBridge::Impl {
             spent->handed_out = true;
             spent->owner = thread;
             spent->written = 0;
+            mirror_owned = true;
             const std::size_t moved =
                 CopyForeign(arena.Ptr(spent->guest), host,
                             static_cast<std::size_t>(bytes_needed), true).moved;
@@ -2186,6 +2190,7 @@ struct JniBridge::Impl {
         mirrors.push_back(
             DirectMirror{kept, host, guest, bytes_needed, block, true, MirrorThread()});
         mirror_count.store(mirrors.size(), std::memory_order_release);
+        mirror_owned = true;
         ++mirror_pending;
         return guest;
     }
@@ -2318,11 +2323,17 @@ struct JniBridge::Impl {
     // newest bytes are Java's is copied: a mirror the guest was handed since the
     // last flush keeps what the guest wrote until it has been delivered.
     void RefreshDirectBuffers() {
-        if (mirror_count.load(std::memory_order_acquire) == 0) {
+        if (mirror_count.load(std::memory_order_acquire) == 0 || !mirror_owned) {
             return;
         }
+        const std::uintptr_t thread = MirrorThread();
         const std::lock_guard lock(mirrors_mutex);
         for (DirectMirror& mirror : mirrors) {
+            // Each mirror belongs to the thread whose guest code asked for it;
+            // refreshing another thread's copy only races with its owner.
+            if (mirror.owner != thread) {
+                continue;
+            }
             const std::size_t java_owned = JavaOwned(mirror);
             if (const ForeignCopy copied =
                     CopyForeign(arena.Ptr(mirror.guest), mirror.host, java_owned, true);
