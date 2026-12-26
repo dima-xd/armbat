@@ -2626,21 +2626,20 @@ class GuestLauncher(
     }
 
     /**
-     * The activity of the stack that the archive's manifest says a start has
-     * to reuse instead of instantiating anew, if any.
+     * The activity of the stack that a start has to reuse instead of
+     * instantiating anew, if any.
      *
-     * singleTop reuses only the activity already on top; singleTask and
-     * singleInstance reuse their one instance wherever it sits in the task.
+     * singleTop reuses only the activity already on top; singleTask,
+     * singleInstance and FLAG_ACTIVITY_REORDER_TO_FRONT reuse the instance
+     * wherever it sits in the task.
      */
     private fun reusableHosted(session: Session, start: Action.Start): Hosted? {
         val archive = archiveActivity(session.prepared, start.className) ?: return null
         val mode = archive.launchMode
-        val singleTask = mode == ActivityInfo.LAUNCH_SINGLE_TASK ||
-            mode == ActivityInfo.LAUNCH_SINGLE_INSTANCE
         val singleTop = mode == ActivityInfo.LAUNCH_SINGLE_TOP ||
             start.intent.flags and Intent.FLAG_ACTIVITY_SINGLE_TOP != 0
         val top = session.stack.lastOrNull { !it.finished && !it.destroyed }
-        if (!singleTask) {
+        if (!isSingleTask(mode) && !reordersToFront(mode, start.intent.flags)) {
             return if (singleTop && top != null && top.info.name == start.className) top else null
         }
         return session.stack.lastOrNull {
@@ -2649,12 +2648,18 @@ class GuestLauncher(
     }
 
     /**
-     * Brings an activity already in the task back to the front for a
-     * singleTask/singleInstance start: everything above it is finished (as the
-     * platform clears the task down to it), its window is shown again and the
-     * intent reaches it through onNewIntent() before it is started and resumed.
+     * Brings an activity already in the task back to the front: everything
+     * above it is finished (as the platform clears the task down to it), or
+     * stays in the stack below it for FLAG_ACTIVITY_REORDER_TO_FRONT. Its window
+     * is shown again and the intent reaches it through onNewIntent() before it
+     * is started and resumed.
      */
     private fun bringToFront(session: Session, target: Hosted, start: Action.Start) {
+        if (reordersToFront(target.info.launchMode, start.intent.flags)) {
+            session.stack.lastOrNull()?.takeIf { it !== target }?.let { suspendHosted(it) }
+            session.stack.remove(target)
+            session.stack.add(target)
+        }
         while (true) {
             val top = session.stack.lastOrNull() ?: break
             if (top === target) {
@@ -2665,6 +2670,13 @@ class GuestLauncher(
         }
         if (this.hosted !== target) {
             settle(target)
+        }
+        // An activity never gets an intent while it is resumed: the platform
+        // pauses it for the call. SBK15 starts itself once its engine is up and
+        // finishes its setup in the onResume() that follows.
+        if (target.resumed) {
+            lifecycle(target.activity, "onPause")
+            target.resumed = false
         }
         target.activity.setIntent(start.intent)
         lifecycle(target.activity, "onNewIntent", start.intent)
@@ -4974,3 +4986,16 @@ private fun compatibleDisplay(resources: Resources): Display? = runCatching {
  */
 internal fun guestPreferenceName(guestPackage: String, name: String): String =
     "guest.$guestPackage.$name"
+
+private fun isSingleTask(launchMode: Int): Boolean =
+    launchMode == ActivityInfo.LAUNCH_SINGLE_TASK ||
+        launchMode == ActivityInfo.LAUNCH_SINGLE_INSTANCE
+
+/**
+ * Whether a start moves the activity to the front past the ones above it.
+ * Clearing the task down to it wins, as in ActivityStarter.complyActivityFlags().
+ */
+internal fun reordersToFront(launchMode: Int, flags: Int): Boolean =
+    flags and Intent.FLAG_ACTIVITY_REORDER_TO_FRONT != 0 &&
+        flags and Intent.FLAG_ACTIVITY_CLEAR_TOP == 0 &&
+        !isSingleTask(launchMode)
