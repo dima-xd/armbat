@@ -779,6 +779,8 @@ struct A32Machine::Impl {
         user_config.check_halt_on_memory_access = true;
         if (config.fastmem && arena.Ok() && !armbat::DebugSlowMemory()) {
             user_config.fastmem_pointer = reinterpret_cast<std::uintptr_t>(arena.Base());
+            // LDREX and STREX are in every lock and reference count.
+            user_config.fastmem_exclusive_access = true;
         }
         if (!config.block_linking) {
             user_config.optimizations &= ~Dynarmic::OptimizationFlag::BlockLinking;
