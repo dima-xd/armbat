@@ -3,6 +3,7 @@ package dev.armbat
 import android.content.Intent
 import android.graphics.BitmapFactory
 import android.net.Uri
+import androidx.annotation.DrawableRes
 import androidx.annotation.StringRes
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -1237,6 +1238,8 @@ fun SettingsScreen(
     onTouchSound: (TouchSound.Mode) -> Unit,
     onBack: () -> Unit,
 ) {
+    val context = LocalContext.current
+    val microG = remember { MicroGComponents.active(context) }
     var touchSoundOpen by remember { mutableStateOf(false) }
     var languageOpen by remember { mutableStateOf(false) }
     var logLevelOpen by remember { mutableStateOf(false) }
@@ -1244,8 +1247,6 @@ fun SettingsScreen(
     var refreshRateOpen by remember { mutableStateOf(false) }
     var imageModeOpen by remember { mutableStateOf(false) }
     var channelOpen by remember { mutableStateOf(false) }
-    val context = LocalContext.current
-    val microG = remember { MicroGComponents.active(context) }
     val overlayShownCount = PerfOverlay.shown(LocalContext.current).size
 
     Box(Modifier.fillMaxSize()) {
@@ -1253,7 +1254,8 @@ fun SettingsScreen(
             HoloHeader(stringResource(R.string.settings), onBack)
             Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
                 SectionLabel(stringResource(R.string.section_general))
-                SettingsRow(
+                AospSettingsRow(
+                    icon = R.drawable.ic_settings_language,
                     title = stringResource(R.string.language),
                     summary = languageName(localeTag),
                     onClick = { languageOpen = true },
@@ -1262,37 +1264,42 @@ fun SettingsScreen(
                 // The container decides where the archive's window lives
                 // before the guest world exists, so this belongs with the other
                 // container-wide choices and not with an entry.
-                ToggleRow(
+                AospSettingsRow(
+                    icon = R.drawable.ic_settings_dock,
                     title = stringResource(R.string.own_window),
                     summary = stringResource(
                         if (standalone) R.string.own_window_on else R.string.own_window_off,
                     ),
-                    checked = standalone,
-                    onToggle = { onStandalone(!standalone) },
+                    onClick = { onStandalone(!standalone) },
+                    trailing = { SettingsCheckMark(standalone) },
                 )
                 HoloDivider()
                 // The log is the only diagnostic channel there is, so how much
                 // of it is kept is a general choice, not behind a developer
                 // property that needs adb.
-                SettingsRow(
+                AospSettingsRow(
+                    icon = R.drawable.ic_settings_development,
                     title = stringResource(R.string.log_level),
                     summary = stringResource(logLevelLabel(logLevel)),
                     onClick = { logLevelOpen = true },
                 )
                 SectionLabel(stringResource(R.string.section_personalization))
-                SettingsRow(
+                AospSettingsRow(
+                    icon = R.drawable.ic_settings_home,
                     title = stringResource(R.string.theme),
                     summary = themeName,
                     onClick = onTheme,
                 )
                 HoloDivider()
-                SettingsRow(
+                AospSettingsRow(
+                    icon = R.drawable.ic_settings_applications,
                     title = stringResource(R.string.wallpaper),
                     summary = wallpaperName,
                     onClick = onWallpaper,
                 )
                 HoloDivider()
-                SettingsRow(
+                AospSettingsRow(
+                    icon = R.drawable.ic_settings_sound,
                     title = stringResource(R.string.touch_sound),
                     summary = stringResource(touchSoundLabel(touchSound)),
                     onClick = { touchSoundOpen = true },
@@ -1302,13 +1309,15 @@ fun SettingsScreen(
                 // The two rows below describe the canvas and the pacing of every
                 // guest that has no entry of its own; an archive can override
                 // both in its details screen.
-                SettingsRow(
+                AospSettingsRow(
+                    icon = R.drawable.ic_settings_display,
                     title = stringResource(R.string.screen_size),
                     summary = resolutionLabel(resolution),
                     onClick = { resolutionOpen = true },
                 )
                 HoloDivider()
-                SettingsRow(
+                AospSettingsRow(
+                    icon = R.drawable.ic_settings_date_time,
                     title = stringResource(R.string.refresh_rate),
                     summary = refreshLabel(refreshRate),
                     onClick = { refreshRateOpen = true },
@@ -1318,13 +1327,15 @@ fun SettingsScreen(
                 // the result to the panel, so this is the last point where the
                 // detail that stretch costs can be kept, and the last one where
                 // an edge rasterised without multisampling can be smoothed.
-                SettingsRow(
+                AospSettingsRow(
+                    icon = R.drawable.ic_settings_applications,
                     title = stringResource(R.string.image_effect),
                     summary = imageModeLabel(imageMode),
                     onClick = { imageModeOpen = true },
                 )
                 HoloDivider()
-                SettingsRow(
+                AospSettingsRow(
+                    icon = R.drawable.ic_settings_notifications,
                     title = stringResource(R.string.overlay_sections),
                     summary = stringResource(
                         R.string.overlay_sections_count,
@@ -1334,7 +1345,8 @@ fun SettingsScreen(
                     onClick = onOverlaySettings,
                 )
                 SectionLabel(stringResource(R.string.section_services))
-                SettingsRow(
+                AospSettingsRow(
+                    icon = R.drawable.ic_settings_wireless,
                     title = stringResource(R.string.microg_row_title),
                     summary = when {
                         microG == null -> stringResource(R.string.microg_row_absent)
@@ -1348,19 +1360,21 @@ fun SettingsScreen(
                     onClick = onMicroG,
                 )
                 SectionLabel(stringResource(R.string.section_experimental))
-                ToggleRow(
+                AospSettingsRow(
+                    icon = R.drawable.ic_settings_display,
                     title = stringResource(R.string.widescreen),
                     summary = stringResource(
                         if (widescreen) R.string.widescreen_on else R.string.widescreen_off,
                     ),
-                    checked = widescreen,
-                    onToggle = { onWidescreen(!widescreen) },
+                    onClick = { onWidescreen(!widescreen) },
+                    trailing = { SettingsCheckMark(widescreen) },
                 )
                 // Rows for the updater only exist where it can act: a debug
                 // package cannot replace the release one, see Updates.enabled.
                 if (Updates.enabled) {
                     SectionLabel(stringResource(R.string.section_updates))
-                    SettingsRow(
+                    AospSettingsRow(
+                        icon = R.drawable.ic_settings_backup,
                         title = stringResource(R.string.update_channel),
                         summary = channelName(channel),
                         onClick = { channelOpen = true },
@@ -1369,14 +1383,16 @@ fun SettingsScreen(
                     // The row is also the answer: its summary is the state of
                     // the last check, so a tap that finds nothing new still
                     // says so.
-                    SettingsRow(
+                    AospSettingsRow(
+                        icon = R.drawable.ic_settings_sync,
                         title = stringResource(R.string.update_check_now),
                         summary = updateSummary(channel, updateStatus),
                         onClick = onCheckUpdates,
                     )
                 }
                 SectionLabel(stringResource(R.string.section_about))
-                SettingsRow(
+                AospSettingsRow(
+                    icon = R.drawable.ic_settings_about,
                     title = stringResource(R.string.app_name),
                     summary = "${stringResource(R.string.version_label)} $version",
                     onClick = onAbout,
@@ -1638,6 +1654,74 @@ private fun updateSummary(channel: String, status: Updates.Status): String {
         )
         is Updates.Status.Failed -> stringResource(R.string.update_failed)
     }
+}
+
+/** AOSP 4.4 list item: icon, title and summary on one flat vertical row. */
+@Composable
+private fun AospSettingsRow(
+    @DrawableRes icon: Int,
+    title: String,
+    summary: String,
+    onClick: () -> Unit,
+    trailing: (@Composable () -> Unit)? = null,
+) {
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .heightIn(min = 60.dp)
+            .kitKatClickable(onClick = onClick)
+            .padding(horizontal = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(
+            Modifier.width(28.dp).padding(vertical = 6.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Image(
+                painter = painterResource(icon),
+                contentDescription = null,
+                modifier = Modifier.size(24.dp),
+            )
+        }
+        Column(
+            Modifier
+                .weight(1f)
+                .padding(start = 8.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
+        ) {
+            Text(
+                title,
+                color = HoloText,
+                fontSize = 18.sp,
+                fontWeight = FontWeight.Normal,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Spacer(Modifier.height(2.dp))
+            Text(
+                summary,
+                color = HoloDim,
+                fontSize = 14.sp,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        if (trailing != null) {
+            Spacer(Modifier.width(6.dp))
+            trailing()
+        }
+    }
+}
+
+@Composable
+private fun SettingsCheckMark(checked: Boolean) {
+    Image(
+        painter = painterResource(
+            if (checked) R.drawable.btn_check_on_holo_dark
+            else R.drawable.btn_check_off_holo_dark,
+        ),
+        contentDescription = null,
+        modifier = Modifier.size(32.dp),
+    )
 }
 
 /** A settings entry: title, current value underneath, chevron to say it opens. */
