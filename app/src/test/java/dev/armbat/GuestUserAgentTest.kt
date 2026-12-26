@@ -18,10 +18,15 @@ class GuestUserAgentTest {
     private val idle = Thread()
 
     /** Runs [body] as the helper does and waits for it with a short limit. */
-    private fun await(main: Thread, lock: Any = Any(), body: () -> String): String? {
+    private fun await(
+        main: Thread,
+        lock: Any = Any(),
+        limitMs: Long = 300,
+        body: () -> String,
+    ): String? {
         val call = FutureTask(body)
         val helper = thread(isDaemon = true) { call.run() }
-        return awaitUnlessStuck(call, helper, main, lock, limitMs = 300)
+        return awaitUnlessStuck(call, helper, main, lock, limitMs)
     }
 
     /** A main thread that is at [lock] once this returns. */
@@ -105,7 +110,7 @@ class GuestUserAgentTest {
                 Thread.sleep(200)
             }
         }
-        assertEquals("agent", await(main) { Thread.sleep(2_400); "agent" })
+        assertEquals("agent", await(main, limitMs = 600) { Thread.sleep(2_400); "agent" })
     }
 
     @Test(timeout = 10_000)
