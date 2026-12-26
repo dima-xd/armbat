@@ -47,18 +47,44 @@ open class GuestFile : File {
     }
 }
 
-/** [path], moved into [data] when it is the private folder of [packageName] or lies in it. */
+/**
+ * [path], moved into [data] when it is the private folder of [packageName] or
+ * lies in it. A `..` counts first: a path that leaves the folder is not moved.
+ */
 internal fun mapPrivatePath(path: String, packageName: String, data: String): String {
+    if (!path.startsWith('/') || packageName !in path) {
+        return path
+    }
+    val clean = withoutDots(path)
     for (root in PRIVATE_ROOTS) {
-        if (!path.startsWith(root) || !path.startsWith(packageName, root.length)) {
-            continue
-        }
-        val end = root.length + packageName.length
-        if (path.length == end || path[end] == '/') {
-            return data + path.substring(end)
-        }
+        inside(clean, root + packageName)?.let { return data + it }
+    }
+    // A child of a folder that was moved before can leave it as well, and then
+    // goes where it goes on a device. From the external files, which are not in
+    // the private folder there, `..` is a usual way up to the shared storage.
+    val below = inside(path, data)
+    if (below != null && inside(below, "/external") == null && inside(clean, data) == null) {
+        return withoutDots(PRIVATE_ROOTS[0] + packageName + below)
     }
     return path
+}
+
+/** What follows [folder] in [path], "" for the folder itself, null for a path outside it. */
+private fun inside(path: String, folder: String): String? =
+    path.removePrefix(folder).takeIf {
+        path.startsWith(folder) && (it.isEmpty() || it.startsWith('/'))
+    }
+
+private fun withoutDots(path: String): String {
+    val parts = ArrayDeque<String>()
+    for (part in path.split('/')) {
+        when (part) {
+            "", "." -> Unit
+            ".." -> parts.removeLastOrNull()
+            else -> parts.addLast(part)
+        }
+    }
+    return parts.joinToString("/", prefix = "/")
 }
 
 private val PRIVATE_ROOTS = listOf("/data/data/", "/data/user/0/")
