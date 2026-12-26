@@ -15,7 +15,8 @@ import java.util.concurrent.TimeoutException
  * The first call starts the web view on the main thread and waits for it. The
  * MoPub SDK makes it on a worker inside a lock that its loadAd() takes on the
  * main thread. On a device the worker asks Play services for the advertising
- * id first and comes late; a guest is told at once that there are none.
+ * id first and comes late; a guest without microG is told at once that there
+ * are none.
  *
  * Android does not tell who holds a lock, so this is a guess from the states of
  * both threads. A main thread that waits in another way, for a Future or a
