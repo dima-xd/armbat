@@ -998,7 +998,7 @@ object GuestDex {
      * BitmapFactory: an archive that reads the pixels may expect the format
      *   old platforms decoded to; see [GuestBitmaps].
      * WebSettings.getDefaultUserAgent: waits for the main thread, which can be
-     *   waiting for the caller. [GuestUserAgent] notices.
+     *   waiting for the caller; see [GuestUserAgent].
      *
      * The replacement keeps the same name and prototype, so the call site
      * needs no other change.

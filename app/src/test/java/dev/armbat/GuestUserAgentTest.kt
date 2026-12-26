@@ -1,38 +1,138 @@
 package dev.armbat
 
+import com.android.tools.smali.dexlib2.Opcode
+import com.android.tools.smali.dexlib2.iface.instruction.ReferenceInstruction
+import com.android.tools.smali.dexlib2.immutable.instruction.ImmutableInstruction35c
+import com.android.tools.smali.dexlib2.immutable.reference.ImmutableMethodReference
+import java.lang.reflect.Modifier
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.FutureTask
 import kotlin.concurrent.thread
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class GuestUserAgentTest {
-    private fun start(call: FutureTask<String>) = call.also { thread(isDaemon = true) { it.run() } }
+    private val idle = Thread()
+
+    /** Runs [body] as the helper does and waits for it with short limits. */
+    private fun await(main: Thread, body: () -> String): String? {
+        val call = FutureTask(body)
+        val helper = thread(isDaemon = true) { call.run() }
+        return awaitUnlessStuck(call, helper, main, mainMs = 300, helperMs = 600)
+    }
+
+    /** A main thread that is at [lock] once this returns. */
+    private fun blockedAt(lock: Any): Thread {
+        val main = thread(isDaemon = true) { synchronized(lock) { } }
+        while (main.state != Thread.State.BLOCKED) {
+            Thread.sleep(1)
+        }
+        return main
+    }
+
+    /** Work that keeps the thread running, as the load of the web view does. */
+    private fun spin(ms: Long) {
+        val end = System.nanoTime() + ms * 1_000_000
+        while (System.nanoTime() < end) {
+            Thread.onSpinWait()
+        }
+    }
 
     @Test(timeout = 10_000)
-    fun givesUpWhenTheThreadWaitsForTheCallersLock() {
+    fun givesUpWhenTheMainThreadWaitsForTheCallersLock() {
         val lock = Any()
-        val done = CountDownLatch(1)
         synchronized(lock) {
-            val main = thread(isDaemon = true) { synchronized(lock) { done.countDown() } }
-            val call = start(FutureTask { done.await(); "agent" })
-            assertNull(awaitUnlessStuck(call, main, 200))
+            assertNull(await(blockedAt(lock)) { CountDownLatch(1).await(); "agent" })
         }
-        done.await()
+    }
+
+    @Test(timeout = 10_000)
+    fun givesUpWhenTheHelperWaitsForTheCallersLock() {
+        val lock = Any()
+        synchronized(lock) {
+            assertNull(await(idle) { synchronized(lock) { "agent" } })
+        }
+    }
+
+    @Test(timeout = 10_000)
+    fun waitsForAHelperThatIsStillAtWork() {
+        val lock = Any()
+        synchronized(lock) {
+            assertEquals("agent", await(blockedAt(lock)) { spin(900); "agent" })
+        }
     }
 
     @Test(timeout = 10_000)
     fun waitsForAThreadThatIsOnlyBusy() {
         val busy = thread(isDaemon = true) { Thread.sleep(5_000) }
-        val call = start(FutureTask { Thread.sleep(600); "agent" })
-        assertEquals("agent", awaitUnlessStuck(call, busy, 200))
+        assertEquals("agent", await(busy) { Thread.sleep(900); "agent" })
+    }
+
+    @Test(timeout = 10_000)
+    fun countsOnlyTheTimeOfOneStop() {
+        val main = thread(isDaemon = true) {
+            repeat(5) {
+                val lock = Any()
+                val held = CountDownLatch(1)
+                thread(isDaemon = true) {
+                    synchronized(lock) { held.countDown(); Thread.sleep(150) }
+                }
+                held.await()
+                synchronized(lock) { }
+                Thread.sleep(150)
+            }
+        }
+        assertEquals("agent", await(main) { Thread.sleep(1_500); "agent" })
+    }
+
+    @Test(timeout = 10_000)
+    fun anInterruptedCallerGetsTheAnswerAndStaysInterrupted() {
+        Thread.currentThread().interrupt()
+        val before = await(idle) { Thread.sleep(200); "agent" }
+        assertTrue(Thread.interrupted())
+        assertEquals("agent", before)
+
+        val caller = Thread.currentThread()
+        val during = await(idle) {
+            Thread.sleep(100)
+            caller.interrupt()
+            Thread.sleep(200)
+            "agent"
+        }
+        assertTrue(Thread.interrupted())
+        assertEquals("agent", during)
     }
 
     @Test(timeout = 10_000)
     fun passesTheErrorOn() {
-        val call = start(FutureTask { throw IllegalStateException("no web view") })
-        assertThrows(IllegalStateException::class.java) { awaitUnlessStuck(call, Thread.currentThread(), 200) }
+        assertThrows(IllegalStateException::class.java) {
+            await(idle) { throw IllegalStateException("no web view") }
+        }
+    }
+
+    @Test
+    fun redirectsTheCall() {
+        val settings = "Landroid/webkit/WebSettings;"
+        fun call(name: String, parameters: List<String>) = ImmutableInstruction35c(
+            Opcode.INVOKE_STATIC, parameters.size, 0, 1, 2, 3, 4,
+            ImmutableMethodReference(settings, name, parameters, "Ljava/lang/String;"),
+        )
+        val redirected =
+            GuestDex.redirect(call("getDefaultUserAgent", listOf("Landroid/content/Context;")), false)
+                as ReferenceInstruction
+        assertEquals(
+            "Ldev/armbat/GuestUserAgent;->getDefaultUserAgent(Landroid/content/Context;)" +
+                "Ljava/lang/String;",
+            redirected.reference.toString(),
+        )
+        assertNull(GuestDex.redirect(call("getUserAgentString", emptyList()), false))
+
+        val target = GuestUserAgent::class.java
+            .getMethod("getDefaultUserAgent", android.content.Context::class.java)
+        assertTrue(Modifier.isStatic(target.modifiers))
+        assertEquals(String::class.java, target.returnType)
     }
 }
