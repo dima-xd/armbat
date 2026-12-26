@@ -2070,7 +2070,10 @@ class GuestLauncher(private val host: Activity) {
             dexFiles.joinToString(File.pathSeparator) { it.absolutePath },
             host.codeCacheDir.absolutePath,
             native.directory,
-            GuestParentLoader(host.classLoader),
+            GuestParentLoader(
+                host.classLoader,
+                host.applicationInfo.run { listOf(sourceDir) + splitSourceDirs.orEmpty() },
+            ),
             apkPath,
             native.host,
         )
