@@ -9,10 +9,11 @@
 // A case that fails can end the process: the driver then reads an array past its
 // mapping.
 #include <EGL/egl.h>
-#include <GLES3/gl3.h>
+#include <GLES3/gl31.h>
 #include <stdio.h>
 #include <string.h>
 
+#include <array>
 #include <initializer_list>
 #include <string>
 
@@ -33,6 +34,7 @@ constexpr std::uint32_t kUnmapped = 0x30000000;
 constexpr GLenum kVertexArray = 0x8074;
 constexpr GLenum kTexCoordArray = 0x8078;
 constexpr GLenum kClientActiveTexture = 0x84e1;
+constexpr GLenum kWriteOnlyOes = 0x88b9;  // GL_WRITE_ONLY_OES
 constexpr std::uint32_t kOne = 0x3f800000;  // 1.0f
 
 int failures = 0;
@@ -424,6 +426,136 @@ int main() {
     guest.Call("glFlushMappedBufferRange", {GL_ELEMENT_ARRAY_BUFFER, 0, 6});
     Check(refused_by_index(), "and what is flushed there counts before the unmap");
     guest.Call("glUnmapBuffer", {GL_ELEMENT_ARRAY_BUFFER});
+
+    // A mapping that only writes keeps what the guest leaves alone.
+    fill(far_indices);
+    const auto holds = [](const Indices& expected) {
+        Indices now{};
+        if (const void* const bytes = glMapBufferRange(
+                GL_ELEMENT_ARRAY_BUFFER, 0, sizeof(Indices), GL_MAP_READ_BIT)) {
+            memcpy(&now, bytes, sizeof(now));
+            glUnmapBuffer(GL_ELEMENT_ARRAY_BUFFER);
+        }
+        return memcmp(&now, &expected, sizeof(now)) == 0;
+    };
+    const auto write_corners = [&](std::uint32_t address) {
+        if (address != 0) {
+            memcpy(guest.Host(address), &far.values[1], 2 * sizeof(far.values[0]));
+        }
+        guest.Call("glUnmapBuffer", {GL_ELEMENT_ARRAY_BUFFER});
+        return address != 0 && holds(far);
+    };
+    Check(write_corners(map()), "a write to a part of a mapping leaves the rest");
+    Check(write_corners(guest.Call("glMapBufferOES", {GL_ELEMENT_ARRAY_BUFFER, kWriteOnlyOes})),
+          "also through the OES name");
+    fill(far_indices);
+    const std::uint32_t flushed = guest.Call(
+        "glMapBufferRange", {GL_ELEMENT_ARRAY_BUFFER, 0, sizeof(Indices),
+                             GL_MAP_WRITE_BIT | GL_MAP_FLUSH_EXPLICIT_BIT});
+    if (flushed != 0) {
+        const Indices sevens{{7, 7, 7, 7, 7, 7}};
+        memcpy(guest.Host(flushed), &sevens, sizeof(sevens));
+    }
+    guest.Call("glFlushMappedBufferRange",
+               {GL_ELEMENT_ARRAY_BUFFER, 2, 2 * sizeof(far.values[0])});
+    guest.Call("glUnmapBuffer", {GL_ELEMENT_ARRAY_BUFFER});
+    Check(holds({{0, 7, 7, 0, 1, 60000}}), "of an explicit mapping only what is flushed counts");
+
+    printf("a buffer the GPU wrote\n");
+    const GLuint own_program = Program();
+    // The guest writes the first word of four, the other three are the GPU's.
+    const auto keeps = [&](GLenum target, std::uint32_t expected) {
+        const std::uint32_t words =
+            guest.Call("glMapBufferRange", {target, 0, 16, GL_MAP_WRITE_BIT});
+        if (words == 0) {
+            return false;
+        }
+        const std::uint32_t mine = 0x12345678;
+        memcpy(guest.Host(words), &mine, sizeof(mine));
+        guest.Call("glUnmapBuffer", {target});
+        std::uint32_t now[4] = {};
+        if (const void* const bytes = glMapBufferRange(target, 0, 16, GL_MAP_READ_BIT)) {
+            memcpy(now, bytes, sizeof(now));
+            glUnmapBuffer(target);
+        }
+        return now[0] == mine && now[1] == expected && now[2] == expected && now[3] == expected;
+    };
+    const auto zeroed = [&](GLenum target) {
+        const std::uint32_t name = guest.Name("glGenBuffers");
+        guest.Call("glBindBuffer", {target, name});
+        guest.Call("glBufferData",
+                   {target, 16, guest.Put(0x700, std::array<std::uint32_t, 4>{}), GL_STREAM_READ});
+        return name;
+    };
+    zeroed(GL_PIXEL_PACK_BUFFER);
+    glClearColor(1, 1, 1, 1);
+    glClear(GL_COLOR_BUFFER_BIT);
+    guest.Call("glReadPixels", {0, 0, 4, 1, GL_RGBA, GL_UNSIGNED_BYTE, 0});
+    Check(keeps(GL_PIXEL_PACK_BUFFER, 0xffffffff), "by glReadPixels keeps what it wrote");
+    // The driver refuses to read back a buffer that is mapped already.
+    const auto refused_while_mapped = [&](GLbitfield access) {
+        const void* const busy = glMapBufferRange(GL_PIXEL_PACK_BUFFER, 0, 16, GL_MAP_READ_BIT);
+        const std::uint32_t mapped =
+            guest.Call("glMapBufferRange", {GL_PIXEL_PACK_BUFFER, 0, 16, access});
+        glUnmapBuffer(GL_PIXEL_PACK_BUFFER);
+        while (glGetError() != GL_NO_ERROR) {
+        }
+        return busy != nullptr && mapped == 0;
+    };
+    Check(refused_while_mapped(GL_MAP_WRITE_BIT),
+          "and is not mapped when that cannot be read back");
+    const auto replace = [&](GLenum target) {
+        guest.Call("glBufferData",
+                   {target, 16, guest.Put(0x700, std::array<std::uint32_t, 4>{}), GL_STREAM_READ});
+    };
+    replace(GL_PIXEL_PACK_BUFFER);
+    // Written past the container, so only a read back would find it.
+    glBufferSubData(GL_PIXEL_PACK_BUFFER, 0, 16, std::array{1u, 1u, 1u, 1u}.data());
+    Check(keeps(GL_PIXEL_PACK_BUFFER, 0), "and is not read back once glBufferData replaced it");
+    Check(refused_while_mapped(GL_MAP_READ_BIT), "but a mapping that reads needs the read back");
+    guest.Call("glBindBuffer", {GL_PIXEL_PACK_BUFFER, 0});
+
+    const char* const captured[] = {"gl_Position"};
+    const GLuint capture = Program();
+    glTransformFeedbackVaryings(capture, 1, captured, GL_INTERLEAVED_ATTRIBS);
+    glLinkProgram(capture);
+    glUseProgram(capture);
+    glDisableVertexAttribArray(0);
+    glVertexAttrib4f(0, 1, 1, 1, 1);
+    const std::uint32_t feedback = zeroed(GL_TRANSFORM_FEEDBACK_BUFFER);
+    guest.Call("glBindBufferBase", {GL_TRANSFORM_FEEDBACK_BUFFER, 0, feedback});
+    const auto run_capture = [&] {
+        guest.Call("glBeginTransformFeedback", {GL_POINTS});
+        guest.Call("glDrawArrays", {GL_POINTS, 0, 1});
+        guest.Call("glEndTransformFeedback", {});
+    };
+    run_capture();
+    Check(keeps(GL_TRANSFORM_FEEDBACK_BUFFER, kOne), "by transform feedback too");
+    replace(GL_TRANSFORM_FEEDBACK_BUFFER);
+    run_capture();
+    Check(keeps(GL_TRANSFORM_FEEDBACK_BUFFER, kOne), "also into new storage while it is bound");
+    guest.Call("glBindBufferBase", {GL_TRANSFORM_FEEDBACK_BUFFER, 0, 0});
+
+    const char* const fill_with_ones =
+        "#version 310 es\n"
+        "layout(local_size_x = 1) in;\n"
+        "layout(std430, binding = 0) buffer Words { uint words[4]; };\n"
+        "void main() { for (int i = 0; i < 4; ++i) words[i] = 1u; }\n";
+    int minor = 0;
+    glGetIntegerv(GL_MINOR_VERSION, &minor);
+    if (minor >= 1) {
+        const GLuint compute = glCreateShaderProgramv(GL_COMPUTE_SHADER, 1, &fill_with_ones);
+        glUseProgram(compute);
+        const std::uint32_t storage = zeroed(GL_SHADER_STORAGE_BUFFER);
+        guest.Call("glBindBufferRange", {GL_SHADER_STORAGE_BUFFER, 0, storage, 0, 16});
+        guest.Call("glDispatchCompute", {1, 1, 1});
+        guest.Call("glMemoryBarrier", {GL_BUFFER_UPDATE_BARRIER_BIT});
+        Check(keeps(GL_SHADER_STORAGE_BUFFER, 1), "and by a compute shader");
+        guest.Call("glBindBufferBase", {GL_SHADER_STORAGE_BUFFER, 0, 0});
+    }
+    glUseProgram(own_program);
+    glEnableVertexAttribArray(0);
+
     enter(stranger);
     Check(glGetError() == GL_NO_ERROR, "no GL error is left for the guest");
     enter(first);
