@@ -6,6 +6,8 @@ import android.net.Uri
 import android.os.Environment
 import android.provider.Settings
 import java.io.File
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 import androidx.core.net.toUri
 
 /**
@@ -120,8 +122,15 @@ object GuestStorage {
         obbDir(packageName).mkdirs()
     }
 
-    /** Whether [placeExternal] has decided for this game. */
-    fun isPlaced(packageName: String): Boolean = File(dataDir(packageName), PLACED).exists()
+    /**
+     * Whether [placeExternal] has nothing to do for this game. A folder of its
+     * own can also turn up later, from a backup for one, next to the old tree.
+     */
+    fun isPlaced(packageName: String): Boolean =
+        isPlaced(dataDir(packageName), ownExternalDir(packageName))
+
+    internal fun isPlaced(data: File, own: File): Boolean =
+        File(data, PLACED).exists() && !(own.isDirectory && File(data, "external").isDirectory)
 
     /**
      * Notes that the first files of a game come from an import. Its archive is
@@ -144,18 +153,59 @@ object GuestStorage {
         if (packageName.isEmpty() || !isAvailable()) {
             return
         }
-        val data = dataDir(packageName)
-        val marker = File(data, PLACED)
-        if (marker.exists()) {
+        if (isPlaced(packageName)) {
             return
         }
+        val data = dataDir(packageName)
         val own = ownExternalDir(packageName)
-        if (own.exists() || moveExternal(data, own, composes)) {
+        val placed = placeExternal(data, own, composes)
+        if (own.isDirectory) {
             ArmbatLog.i("Armbat", "external files: $own")
+            val left = File(data, "external").walkTopDown().count { it.isFile }
+            if (left != 0) {
+                ArmbatLog.w("Armbat", "$left files stay in $data/external, moved all: $placed")
+            }
         }
         ensure(packageName)
-        runCatching { marker.createNewFile() }
+    }
+
+    /** Whether the decision stands. Without it the next start tries again. */
+    internal fun placeExternal(data: File, own: File, composes: () -> Boolean): Boolean {
+        if (own.isDirectory) {
+            if (!mergeExternal(data, own)) {
+                return false
+            }
+        } else {
+            moveExternal(data, own, composes)
+        }
+        data.mkdirs()
+        runCatching { File(data, PLACED).createNewFile() }
         File(data, IMPORTED).delete()
+        return true
+    }
+
+    /**
+     * Moves the files of the old tree into an [own] that is already there, where
+     * the game would not find them. An import replaces a file of the same name,
+     * as it does in a placed game; any other file never does and stays behind.
+     */
+    private fun mergeExternal(data: File, own: File): Boolean {
+        val external = File(data, "external")
+        val imported = File(data, IMPORTED).exists()
+        var complete = true
+        for (file in external.walkTopDown().filter { it.isFile }.toList()) {
+            val target = File(own, file.relativeTo(external).path)
+            if (target.exists() && !imported) {
+                continue
+            }
+            runCatching {
+                target.parentFile?.mkdirs()
+                Files.move(file.toPath(), target.toPath(), StandardCopyOption.REPLACE_EXISTING)
+            }.onFailure { complete = false }
+        }
+        // Only the emptied folders go: delete() refuses the others.
+        external.walkBottomUp().filter { it.isDirectory }.forEach { it.delete() }
+        return complete
     }
 
     /**

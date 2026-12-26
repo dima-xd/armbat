@@ -86,6 +86,98 @@ class GuestStorageTest {
         assertFalse(GuestStorage.moveExternal(data, own) { true })
     }
 
+    private fun existing(name: String, size: Int) =
+        File(own, name).apply {
+            parentFile?.mkdirs()
+            writeBytes(ByteArray(size))
+        }
+
+    private fun placed() = File(data, ".external-placed").exists()
+
+    private fun waiting() = File(data, ".imported").exists()
+
+    @Test
+    fun anImportJoinsAFolderThatIsAlreadyThere() {
+        val kept = existing("files/save.dat", 3)
+        val replaced = existing("files/pack.bin", 3)
+        GuestStorage.markImport(data)
+        write("external/files/pack.bin", 10)
+        write("external/files/levels/1.bin", 10)
+
+        assertTrue(GuestStorage.placeExternal(data, own) { true })
+
+        assertEquals(3, kept.length())
+        assertEquals(10, replaced.length())
+        assertEquals(10, File(own, "files/levels/1.bin").length())
+        assertFalse(File(data, "external").exists())
+        assertTrue(placed())
+        assertFalse(waiting())
+    }
+
+    @Test
+    fun otherFilesJoinItWithoutReplacingAny() {
+        val kept = existing("files/save.dat", 3)
+        val old = write("external/files/save.dat", 10)
+        write("external/files/pack.bin", 10)
+
+        assertTrue(GuestStorage.placeExternal(data, own) { true })
+
+        assertEquals(3, kept.length())
+        assertTrue(old.exists())
+        // Looked at again at the next start, which costs little.
+        assertFalse(GuestStorage.isPlaced(data, own))
+        assertEquals(10, File(own, "files/pack.bin").length())
+        assertTrue(placed())
+    }
+
+    @Test
+    fun aFolderThatTurnsUpLaterIsJoinedToo() {
+        write("external/files/pack.bin", 10)
+        assertTrue(GuestStorage.placeExternal(data, own) { false })
+        assertTrue(GuestStorage.isPlaced(data, own))
+
+        existing("files/save.dat", 3)
+        assertFalse(GuestStorage.isPlaced(data, own))
+        assertTrue(GuestStorage.placeExternal(data, own) { false })
+
+        assertEquals(10, File(own, "files/pack.bin").length())
+        assertTrue(GuestStorage.isPlaced(data, own))
+    }
+
+    @Test
+    fun anImportThatCannotJoinIsTriedAgain() {
+        // A folder with a file in it has the name of the imported file.
+        val inTheWay = existing("files/pack/old.bin", 3)
+        GuestStorage.markImport(data)
+        val pack = write("external/files/pack", 10)
+        write("external/files/other.bin", 10)
+
+        assertFalse(GuestStorage.placeExternal(data, own) { true })
+
+        assertTrue(pack.exists())
+        assertTrue(File(own, "files/other.bin").exists())
+        assertFalse(placed())
+        assertTrue(waiting())
+
+        inTheWay.parentFile!!.deleteRecursively()
+        assertTrue(GuestStorage.placeExternal(data, own) { true })
+        assertEquals(10, File(own, "files/pack").length())
+        assertTrue(placed())
+        assertFalse(waiting())
+    }
+
+    @Test
+    fun anImportIsPlacedWithoutAFolderToJoin() {
+        GuestStorage.markImport(data)
+        write("external/files/pack.bin", 10)
+
+        assertTrue(GuestStorage.placeExternal(data, own) { true })
+
+        assertEquals(10, File(own, "files/pack.bin").length())
+        assertTrue(placed())
+        assertFalse(waiting())
+    }
+
     @Test
     fun leavesAGameWithADataPackAlone() {
         write("files/pack.bin", 33L * 1024 * 1024)
