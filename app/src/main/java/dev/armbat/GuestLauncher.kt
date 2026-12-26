@@ -2766,12 +2766,9 @@ class GuestLauncher(
      * activity that asked for it, which is then resumed.
      */
     private fun close(session: Session, hosted: Hosted) {
-        if (hosted.destroyed) {
-            return
-        }
         if (session.stack.lastOrNull() !== hosted) {
-            // It finished while another activity was on top of it: it is
-            // already suspended, and nothing is waiting for its result yet.
+            // It finished while another activity was on top of it, or the start
+            // before this request has cleared it away already.
             session.stack.remove(hosted)
             destroyHosted(hosted)
             // The activity above it may have been created while this finish was
