@@ -206,4 +206,5 @@
     <string name="delete_confirm_detail">%1$s is removed from the library. Its data and saves stay on the device.</string>
     <string name="shortcut_title">Home screen shortcut</string>
     <string name="shortcut_unsupported">The system launcher does not support pinned shortcuts.</string>
+    <string name="download_channel_name">Downloads</string>
 </resources>
