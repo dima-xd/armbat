@@ -2093,7 +2093,10 @@ class GuestLauncher(
             dexFiles.joinToString(File.pathSeparator) { it.absolutePath },
             host.codeCacheDir.absolutePath,
             native.directory,
-            host.classLoader,
+            GuestParentLoader(
+                host.classLoader,
+                host.applicationInfo.run { listOf(sourceDir) + splitSourceDirs.orEmpty() },
+            ),
             apkPath,
             native.host,
         )
@@ -2260,6 +2263,7 @@ class GuestLauncher(
             GuestImage.mode(host, prepared.packageName),
             GuestImage.record(host, prepared.packageName),
         )
+        GuestBitmaps.targetSdk = prepared.targetSdk
         val recordsFrames = PerfOverlay.Part.Fps in prepared.overlayParts ||
             PerfOverlay.Part.FrameTime in prepared.overlayParts
         GuestNatives.perfOverlay(prepared.perfOverlay && recordsFrames)

@@ -1643,6 +1643,11 @@ Java_dev_armbat_GuestPresent_nativePresent(JNIEnv* /*env*/, jobject /*self*/) {
 }
 
 extern "C" JNIEXPORT void JNICALL
+Java_dev_armbat_GuestPresent_nativeContextCreated(JNIEnv* /*env*/, jobject /*self*/) {
+    armbat::image::JavaContextCreated();
+}
+
+extern "C" JNIEXPORT void JNICALL
 Java_dev_armbat_GuestNatives_perfOverlay(JNIEnv* /*env*/, jclass /*self*/, jboolean enabled) {
     armbat::perf::Configure(enabled == JNI_TRUE);
 }
