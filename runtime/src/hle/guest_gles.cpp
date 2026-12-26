@@ -3691,9 +3691,10 @@ void RegisterGlesFunctions(HleRegistry& registry) {
     // The program-binary pair is driver work, not a stub. An engine caches the
     // linked program and reads GL_LINK_STATUS right after loading it, so a
     // handler that silently returns nothing is indistinguishable from a
-    // shader that failed to compile. The host driver validates the blob the
-    // same way the device does and reports a rejected one through glGetError.
-    registry.Add("glProgramBinary", [](HleCall& call) {
+    // shader that failed to compile. The host driver validates the blob as the
+    // device's does; a rejected one leaves GL_LINK_STATUS false. Unity's shader
+    // cache uses the OES names, which ES 3.0 made core.
+    const auto program_binary = [](HleCall& call) {
         static const auto function =
             Gl<void (*)(unsigned int, unsigned int, const void*, int)>("glProgramBinary");
         if (function == nullptr) {
@@ -3709,8 +3710,10 @@ void RegisterGlesFunctions(HleRegistry& registry) {
             return;
         }
         function(call.Arg(0), call.Arg(1), binary.bytes, length);
-    });
-    registry.Add("glGetProgramBinary", [](HleCall& call) {
+    };
+    registry.Add("glProgramBinary", program_binary);
+    registry.Add("glProgramBinaryOES", program_binary);
+    const auto get_program_binary = [](HleCall& call) {
         static const auto function = Gl<void (*)(unsigned int, int, int*, unsigned int*, void*)>(
             "glGetProgramBinary");
         if (function == nullptr) {
@@ -3734,7 +3737,9 @@ void RegisterGlesFunctions(HleRegistry& registry) {
             return;
         }
         function(call.Arg(0), size, length, format, binary.bytes);
-    });
+    };
+    registry.Add("glGetProgramBinary", get_program_binary);
+    registry.Add("glGetProgramBinaryOES", get_program_binary);
     registry.Add("glAttachShader", [](HleCall& call) {
         static const auto function =
             Gl<void (*)(unsigned int, unsigned int)>("glAttachShader");
