@@ -798,6 +798,16 @@ class MainActivity : ComponentActivity() {
             }
         }
 
+        /** Settles where the external files of a game go before an import writes any. */
+        fun placeExternal(packageName: String) {
+            val app = apps.firstOrNull { it.packageName == packageName }
+            if (app == null) {
+                GuestStorage.markImport(packageName)
+            } else {
+                runCatching { GuestDex.placeExternal(context, File(app.path), packageName) }
+            }
+        }
+
         /**
          * Unpacks a cache archive into the folder it was packed from.
          *
@@ -811,6 +821,10 @@ class MainActivity : ComponentActivity() {
             val app = zipApp
             if (zipTarget != GuestData.Target.ROOT && app == null) {
                 return
+            }
+            // The folders below depend on it.
+            if (app != null && zipTarget != GuestData.Target.ROOT) {
+                withContext(Dispatchers.IO) { placeExternal(app.packageName) }
             }
             val directory = when (zipTarget) {
                 GuestData.Target.ROOT -> GuestStorage.root()
@@ -837,8 +851,17 @@ class MainActivity : ComponentActivity() {
             // layout, one folder deep or not; the other placements are a folder
             // the user picked, and an archive that names a path of its own there
             // is kept exactly as it is.
+            val decided = HashSet<String>()
             val place: (String) -> String =
-                if (zipTarget == GuestData.Target.ROOT) GuestData::shared else { name -> name }
+                if (zipTarget == GuestData.Target.ROOT) {
+                    { name ->
+                        GuestStorage.place(GuestData.shared(name)) {
+                            if (decided.add(it)) placeExternal(it)
+                        }
+                    }
+                } else {
+                    { name -> name }
+                }
             val result = withContext(Dispatchers.IO) {
                 runCatching {
                     val input = context.contentResolver.openInputStream(uri)

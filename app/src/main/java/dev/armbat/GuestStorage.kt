@@ -6,6 +6,8 @@ import android.net.Uri
 import android.os.Environment
 import android.provider.Settings
 import java.io.File
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 import androidx.core.net.toUri
 
 /**
@@ -20,6 +22,7 @@ import androidx.core.net.toUri
  *
  *     armbat/<name>.apk
  *     armbat/android/data/<package>/{files,cache,databases,shared_prefs}
+ *     armbat/android/data/<package>/external/{files,cache}
  *     armbat/android/obb/<package>
  *
  * The shared storage is only reachable with "all files access": since Android
@@ -53,7 +56,24 @@ object GuestStorage {
      * The guest's Java, dex and native path mappings all land here for
      * Android/data/<package>, so every half agrees on the folder.
      */
-    fun externalDir(packageName: String): File = File(dataDir(packageName), "external")
+    fun externalDir(packageName: String): File =
+        if (hasOwnExternalDir(packageName)) {
+            ownExternalDir(packageName)
+        } else {
+            File(dataDir(packageName), "external")
+        }
+
+    /**
+     * Where the external tree is instead for a game that builds its path itself
+     * from Environment.getExternalStorageDirectory(): the package has to come
+     * last, because only the "Android/data" before it is a constant the
+     * container can redirect. See [placeExternal].
+     */
+    private fun ownExternalDir(packageName: String): File =
+        File(root(), "android/external/$packageName")
+
+    fun hasOwnExternalDir(packageName: String): Boolean =
+        packageName.isNotEmpty() && ownExternalDir(packageName).isDirectory
 
     /**
      * The external files directory of a guest: the `files` folder inside the
@@ -100,6 +120,161 @@ object GuestStorage {
             File(external, name).mkdirs()
         }
         obbDir(packageName).mkdirs()
+    }
+
+    /**
+     * Whether [placeExternal] has nothing to do for this game. A folder of its
+     * own can also turn up later, from a backup for one, next to the old tree.
+     */
+    fun isPlaced(packageName: String): Boolean =
+        isPlaced(dataDir(packageName), ownExternalDir(packageName))
+
+    internal fun isPlaced(data: File, own: File): Boolean =
+        File(data, PLACED).exists() && !(own.isDirectory && File(data, "external").isDirectory)
+
+    /**
+     * Notes that the first external files of a game come from an import. Its
+     * archive is not in the library, so [placeExternal] has to decide about
+     * them later, even if it did so before they came.
+     */
+    fun markImport(packageName: String) = markImport(dataDir(packageName))
+
+    internal fun markImport(data: File) {
+        if (File(data, "external").walkTopDown().none { it.isFile }) {
+            data.mkdirs()
+            runCatching { File(data, IMPORTED).createNewFile() }
+                .onSuccess { File(data, PLACED).delete() }
+        }
+    }
+
+    /**
+     * Decides once per game where its external tree is, before its first start.
+     * [composes] tells whether the archive builds the path itself.
+     */
+    internal fun placeExternal(packageName: String, composes: () -> Boolean) {
+        if (packageName.isEmpty() || !isAvailable()) {
+            return
+        }
+        if (isPlaced(packageName)) {
+            return
+        }
+        val data = dataDir(packageName)
+        val own = ownExternalDir(packageName)
+        val placed = placeExternal(data, own, composes)
+        if (own.isDirectory) {
+            ArmbatLog.i("Armbat", "external files: $own")
+            val left = File(data, "external").walkTopDown().count { it.isFile }
+            if (left != 0) {
+                ArmbatLog.w("Armbat", "$left files stay in $data/external, moved all: $placed")
+            }
+        } else if (!placed) {
+            ArmbatLog.w("Armbat", "external files could not move to $own, tried again next time")
+        }
+        ensure(packageName)
+    }
+
+    /** Whether the decision stands. Without it the next start tries again. */
+    internal fun placeExternal(data: File, own: File, composes: () -> Boolean): Boolean {
+        data.mkdirs()
+        if (!own.isDirectory && needsMove(data, composes) && !createOwn(data, own)) {
+            // What gets into the old tree until then must not rule the move out.
+            runCatching { File(data, IMPORTED).createNewFile() }
+            return false
+        }
+        if (own.isDirectory && !mergeExternal(data, own)) {
+            return false
+        }
+        runCatching { File(data, PLACED).createNewFile() }
+        File(data, IMPORTED).delete()
+        return true
+    }
+
+    /**
+     * Moves the files of the old tree into an [own] that is already there, where
+     * the game would not find them. An import replaces a file of the same name,
+     * as it does in a placed game; any other file never does and stays behind.
+     */
+    private fun mergeExternal(data: File, own: File): Boolean {
+        val external = File(data, "external")
+        val imported = File(data, IMPORTED).exists()
+        var complete = true
+        for (file in external.walkTopDown().filter { it.isFile }.toList()) {
+            val target = File(own, file.relativeTo(external).path)
+            if (target.exists() && !imported) {
+                continue
+            }
+            runCatching {
+                target.parentFile?.mkdirs()
+                Files.move(file.toPath(), target.toPath(), StandardCopyOption.REPLACE_EXISTING)
+            }.onFailure { complete = false }
+        }
+        // Only the emptied folders go: delete() refuses the others.
+        external.walkBottomUp().filter { it.isDirectory }.forEach { it.delete() }
+        return complete
+    }
+
+    /**
+     * Whether a game builds the path itself and has nothing that ties it to the
+     * old tree.
+     *
+     * A game that has files in the old tree keeps it: it may have saved the
+     * absolute path, and N.O.V.A. 3 asks for its download again when that path
+     * is gone. Files from [markImport] have no such history and move along. A
+     * game with a whole data pack in its private files finds it there today and
+     * is left alone.
+     */
+    private fun needsMove(data: File, composes: () -> Boolean): Boolean {
+        val external = File(data, "external")
+        if (!File(data, IMPORTED).exists() && external.walkTopDown().any { it.isFile }) {
+            return false
+        }
+        val files = File(data, "files")
+        return files.walkTopDown().filter { it.isFile }.sumOf { it.length() } <= MAX_COPY &&
+            composes()
+    }
+
+    /**
+     * Creates [own]. False when that failed, and it is not there then.
+     *
+     * The composed path reached the private files until now, and nothing tells
+     * which of the two trees a file there was meant for, so they are copied.
+     */
+    private fun createOwn(data: File, own: File): Boolean {
+        val files = File(data, "files")
+        val part = File("${own.path}.part")
+        part.deleteRecursively()
+        val created = runCatching {
+            File(part, "files").mkdirs()
+            if (files.isDirectory) {
+                files.copyRecursively(File(part, "files"), overwrite = true)
+            }
+        }.isSuccess && part.renameTo(own)
+        if (!created) {
+            part.deleteRecursively()
+        }
+        return created
+    }
+
+    private const val PLACED = ".external-placed"
+    private const val IMPORTED = ".imported"
+
+    private const val MAX_COPY = 32L * 1024 * 1024
+
+    /**
+     * [relative], a path [GuestData.shared] answers, for a game whose external
+     * tree has a folder of its own. [decide] gets the game's package first.
+     */
+    fun place(relative: String, decide: (String) -> Unit): String {
+        val parts = relative.split('/')
+        if (parts.size > 3 && parts[1] == "data") {
+            decide(parts[2])
+        }
+        if (parts.size < 5 || parts[1] != "data" || parts[3] != "external" ||
+            !hasOwnExternalDir(parts[2])
+        ) {
+            return relative
+        }
+        return (listOf("android", "external", parts[2]) + parts.drop(4)).joinToString("/")
     }
 
     /**

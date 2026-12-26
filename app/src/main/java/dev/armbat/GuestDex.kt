@@ -95,6 +95,12 @@ object GuestDex {
     private const val CACHE_VERSION = 45
 
     private const val CACHE_MARKER = ".ok"
+
+    /** The parent of [GuestStorage.ownExternalDir], below the shared root. */
+    private const val EXTERNAL_FRAGMENT = "/android/external"
+
+    /** How "Android/data" ends in a binary that appends the package itself. */
+    private val COMPOSED_PATHS = listOf("Android/data\u0000", "Android/data/\u0000", "Android/data/%")
     private const val DEX_CLASS_LOADER_CLASS = "Ldalvik/system/DexClassLoader;"
     private const val GUEST_DEX_CLASS_LOADER_CLASS = "Ldev/armbat/GuestDexClassLoader;"
     private val DEX_LOADER_REPLACEMENT = mapOf(DEX_CLASS_LOADER_CLASS to GUEST_DEX_CLASS_LOADER_CLASS)
@@ -352,6 +358,8 @@ object GuestDex {
         }
         onStage?.invoke(LaunchStage.DEX)
         val root = File(host.filesDir, "dex/${apk.nameWithoutExtension}")
+        // The paths below depend on it.
+        placeExternal(host, apk, packageName)
         // The runtime writes the description of the emulated core here for
         // native readers; Java readers get the same file (see rules).
         val cpuInfo = File(host.codeCacheDir, "cpuinfo").absolutePath
@@ -823,6 +831,9 @@ object GuestDex {
         append(data.absolutePath).append('|')
         append(obb.absolutePath).append('|')
         append(cpuInfo)
+        if (GuestStorage.hasOwnExternalDir(packageName)) {
+            append('|').append(EXTERNAL_FRAGMENT)
+        }
     }
 
     private fun digest(raw: String): String {
@@ -1588,6 +1599,31 @@ object GuestDex {
         )
     }
 
+    /** Decides where the external files of an archive go, unless that is done. */
+    fun placeExternal(host: Context, apk: File, packageName: String) {
+        if (GuestStorage.isPlaced(packageName)) {
+            return
+        }
+        locked(File(host.filesDir, "dex/${apk.nameWithoutExtension}")) {
+            GuestStorage.placeExternal(packageName) { composesExternalPath(apk) }
+        }
+    }
+
+    /**
+     * Whether an archive joins the path of its external files from parts:
+     * "Android/data" and then its package, which it asks the system for.
+     */
+    internal fun composesExternalPath(apk: File): Boolean = ZipFile(apk).use { zip ->
+        zip.entries().asSequence()
+            .filter {
+                (it.name.startsWith("classes") && it.name.endsWith(".dex")) ||
+                    (it.name.startsWith("lib/armeabi") && it.name.endsWith(".so"))
+            }
+            .any { entry ->
+                zip.getInputStream(entry).use { GuestDexScan.containsText(it, COMPOSED_PATHS) }
+            }
+    }
+
     private fun rewritePath(value: String, rules: List<Pair<String, String>>): String {
         for ((from, to) in rules) {
             if (!value.startsWith(from)) {
@@ -1616,7 +1652,22 @@ object GuestDex {
         // nested inside itself.
         val external = GuestStorage.root().absolutePath
         val externalData = GuestStorage.externalDir(packageName).absolutePath
-        return listOf(
+        // Unity's persistentDataPath is <external root> + "/Android/data/" +
+        // package + "/files", and only the middle is a constant. Left alone it
+        // names the private tree, on a file system that ignores case.
+        val composed = if (GuestStorage.hasOwnExternalDir(packageName)) {
+            listOf(
+                "/Android/data" to EXTERNAL_FRAGMENT,
+                "Android/data" to EXTERNAL_FRAGMENT.drop(1),
+                "%s/Android/data" to "%s$EXTERNAL_FRAGMENT",
+                "/storage/emulated/0/Android/data" to external + EXTERNAL_FRAGMENT,
+                "/mnt/sdcard/Android/data" to external + EXTERNAL_FRAGMENT,
+                "/sdcard/Android/data" to external + EXTERNAL_FRAGMENT,
+            )
+        } else {
+            emptyList()
+        }
+        return composed + listOf(
             // A guest that asks the kernel what its CPU can do from Java reads
             // this process's /proc/cpuinfo, which describes the phone's AArch64
             // core: an architecture of 8 and a Features line without "vfp".

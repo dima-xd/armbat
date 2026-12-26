@@ -1,6 +1,7 @@
 package dev.armbat
 
 import java.io.File
+import java.io.InputStream
 
 /**
  * Answers whether a dex file contains any of the path strings or framework
@@ -19,6 +20,32 @@ internal object GuestDexScan {
 
     fun containsAny(file: File, prefixes: List<String>): Boolean =
         runCatching { containsAny(file.readBytes(), prefixes) }.getOrDefault(true)
+
+    /** Whether [input], which need not be a dex, has one of [texts] anywhere in it. */
+    fun containsText(input: InputStream, texts: List<String>): Boolean {
+        val needles = texts.map { it.toByteArray(Charsets.US_ASCII) }
+        val longest = needles.maxOf { it.size }
+        val buffer = ByteArray(1 shl 16)
+        var filled = 0
+        while (true) {
+            val count = input.read(buffer, filled, buffer.size - filled)
+            if (count < 0) {
+                return false
+            }
+            filled += count
+            for (needle in needles) {
+                for (start in 0..filled - needle.size) {
+                    if (matches(buffer, start, needle)) {
+                        return true
+                    }
+                }
+            }
+            // The next read may bring the rest of a text cut in two.
+            val rest = minOf(filled, longest - 1)
+            buffer.copyInto(buffer, 0, filled - rest, filled)
+            filled = rest
+        }
+    }
 
     fun containsAny(bytes: ByteArray, prefixes: List<String>): Boolean {
         // Header: magic, then string_ids_size at 0x38 and string_ids_off at

@@ -36,7 +36,7 @@ where the archive belongs:
 |---|---|
 | As packed | the container's tree: wrapper folders above `Android/obb/<package>/` or `Android/data/<package>/` are dropped; `.obb` entries go to `android/obb`, everything else to `android/data` |
 | Internal files | `<data>/files`, the game's `getFilesDir()` |
-| External files | `<data>/external/files`, the game's `getExternalFilesDir()` |
+| External files | `<data>/external/files`, the game's `getExternalFilesDir()`; `android/external/<package>/files` if the game has that folder |
 | Data folder | `<data>`, for an archive that starts with `files/`, `cache/` or `shared_prefs/` |
 
 "As packed" splits the archive by what it carries: an expansion file lands in

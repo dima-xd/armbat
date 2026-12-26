@@ -33,6 +33,14 @@ class GuestDexScanTest {
         assertTrue(GuestDexScan.containsAny(byteArrayOf(1, 2, 3), listOf("/sdcard")))
     }
 
+    @Test
+    fun findsTextCutByTheReadBuffer() {
+        val text = "Android/data/\u0000"
+        val bytes = ByteArray((1 shl 16) - 5) { 1 } + text.toByteArray() + ByteArray(9)
+        assertTrue(GuestDexScan.containsText(bytes.inputStream(), listOf("Android/data\u0000", text)))
+        assertFalse(GuestDexScan.containsText(bytes.inputStream(), listOf("Android/data\u0000")))
+    }
+
     /** A dex-shaped buffer with a valid header and a string table, no code. */
     private fun dexWith(vararg strings: String): ByteArray {
         val header = 0x70
