@@ -459,6 +459,15 @@ internal object GuestNatives {
      */
     external fun imageEnhance(mode: Int, probePath: String)
 
+    /** Switches the post-processing pass at the next frame without relaunching. */
+    external fun imageMode(mode: Int)
+
+    /** Enables the native frame recorder for the performance overlay. */
+    external fun perfOverlay(enabled: Boolean)
+
+    /** Copies the most recent frame timestamps in nanoseconds; returns the count. */
+    external fun perfFrames(out: LongArray): Int
+
     private val directReleases = ReferenceQueue<ByteBuffer>()
     private val directBlocks = HashMap<PhantomReference<ByteBuffer>, Long>()
 

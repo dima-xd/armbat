@@ -90,9 +90,12 @@ class ArmbatApp : Application() {
         Thread.setDefaultUncaughtExceptionHandler { thread, error ->
             ArmbatLog.e("Java", "uncaught in ${thread.name}", error)
             ArmbatLog.flush()
-            if (previous != null) {
+            // A close failure in Android 17's system finalizer must not end a running guest world.
+            val cleanupFailure = thread.name == "FinalizerDaemon" &&
+                error is java.io.UncheckedIOException
+            if (!cleanupFailure && previous != null) {
                 previous.uncaughtException(thread, error)
-            } else {
+            } else if (!cleanupFailure) {
                 android.os.Process.killProcess(android.os.Process.myPid())
             }
         }

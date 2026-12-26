@@ -21,6 +21,7 @@ add_library(armbat_core STATIC
     src/hle/guest_pvrtc.cpp
     src/hle/guest_s3tc.cpp
     src/hle/image_enhance.cpp
+    src/hle/perf_stats.cpp
     src/hle/smaa_tables.cpp
     src/kernel/guest_kernel.cpp
     src/kernel/read_window.cpp
@@ -185,6 +186,7 @@ add_custom_target(guest_blob DEPENDS "${_guest_blob}")
 add_library(armbat_selftest STATIC
     src/selftest/jit_selftest.cpp
     src/selftest/loader_selftest.cpp
+    src/selftest/guest_arena_selftest.cpp
     "${PROJECT_SOURCE_DIR}/tests/guest/host_baseline.c"
 )
 

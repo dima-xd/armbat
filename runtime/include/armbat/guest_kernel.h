@@ -162,6 +162,11 @@ public:
     // files, so it asks here instead of carrying a second table.
     std::string MapPath(const std::string& guest_path) const;
 
+    // The host file behind any path the guest names, a relative one included.
+    std::string HostFile(std::string guest_path) {
+        return MapPath(ResolveGuestPath(std::move(guest_path)));
+    }
+
 private:
     bool Handle(std::uint32_t svc, A32Machine& machine);
     std::int32_t Dispatch(std::uint32_t number, const std::uint32_t* args);

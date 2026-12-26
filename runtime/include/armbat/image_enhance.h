@@ -40,9 +40,9 @@ enum class Mode : int {
     Smaa = 2,
 };
 
-// The mode the container was launched with. A change takes effect on the next
-// launch, like every other guest-side setting.
+// The initial mode. Runtime changes go through SetMode and apply at the next frame.
 void Configure(int mode);
+void SetMode(int mode);
 Mode Current();
 bool Enabled();
 

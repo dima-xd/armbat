@@ -22,7 +22,7 @@ import java.util.zip.ZipFile
  * The global mode is the default; an archive may override it, like the rest
  * of the container's choices. The effect is a property of the container's
  * output path, not of one application, so the pass itself is the same for
- * every archive. A change takes effect on the next launch.
+ * every archive. The game menu switches it at the next frame.
  */
 object GuestImage {
     private const val PREFS = "armbat.image"
@@ -93,14 +93,14 @@ object GuestImage {
     }
 
     fun setMode(context: Context, mode: Int) {
-        prefs(context).edit().putInt(KEY_MODE, mode).apply()
+        prefs(context).edit().putInt(KEY_MODE, mode).commit()
     }
 
     fun setModeOverride(context: Context, packageName: String, mode: Int?) {
         val key = "$KEY_MODE.$packageName"
         val editor = prefs(context).edit()
         if (mode == null) editor.remove(key) else editor.putInt(key, mode)
-        editor.apply()
+        editor.commit()
     }
 
     /**

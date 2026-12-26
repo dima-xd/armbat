@@ -19,4 +19,7 @@ SuiteReport RunJitSelftest();
 // into a real ARMv7 shared object.
 SuiteReport RunLoaderSelftest();
 
+// Checks the guest arena reservation and mapping rules.
+SuiteReport RunGuestArenaSelftest();
+
 }  // namespace armbat

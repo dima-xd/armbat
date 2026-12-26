@@ -65,6 +65,7 @@ class MainActivity : ComponentActivity() {
         data class Details(val app: ApkInfo) : Screen
         data class PackageSettings(val app: ApkInfo) : Screen
         data object Settings : Screen
+        data object OverlaySettings : Screen
         data object Themes : Screen
         data object Wallpapers : Screen
         // The editor belongs to whatever opened it: the info screen before this
@@ -570,7 +571,8 @@ class MainActivity : ComponentActivity() {
             // (see GuestActivity). The library stays behind in its own task, so
             // no shell of it is on screen under the guest.
             if (LaunchMode.standalone(this@MainActivity, app.packageName)) {
-                GuestActivity.start(this@MainActivity, app.path, app.label, app.iconPath)
+                val overlay = PerfOverlay.Launch(PerfOverlay.shown(this@MainActivity))
+                GuestActivity.start(this@MainActivity, app.path, app.label, app.iconPath, overlay)
                 return
             }
             launchError = ""
@@ -981,7 +983,7 @@ class MainActivity : ComponentActivity() {
         BackHandler(enabled = screen != Screen.Home) {
             screen = when (val current = screen) {
                 is Screen.SilenceEdit -> current.back
-                Screen.Themes, Screen.Wallpapers -> Screen.Settings
+                Screen.Themes, Screen.Wallpapers, Screen.OverlaySettings -> Screen.Settings
                 else -> Screen.Home
             }
         }
@@ -1096,6 +1098,7 @@ class MainActivity : ComponentActivity() {
                                 imageMode = picked
                                 GuestImage.setMode(this@MainActivity, picked)
                             },
+                            onOverlaySettings = { screen = Screen.OverlaySettings },
                             onChannel = { picked ->
                                 channel = picked
                                 Updates.setChannel(this@MainActivity, picked)
@@ -1135,6 +1138,10 @@ class MainActivity : ComponentActivity() {
                                 menuApp = app
                             },
                             onBack = { screen = Screen.Home },
+                        )
+
+                        Screen.OverlaySettings -> OverlaySettingsScreen(
+                            onBack = { screen = Screen.Settings },
                         )
 
                         Screen.Themes -> ThemePickerScreen(
@@ -1245,7 +1252,7 @@ class MainActivity : ComponentActivity() {
                     onBack = {
                         when (screen) {
                             Screen.Home -> finish()
-                            Screen.Themes, Screen.Wallpapers -> screen = Screen.Settings
+                            Screen.Themes, Screen.Wallpapers, Screen.OverlaySettings -> screen = Screen.Settings
                             else -> screen = Screen.Home
                         }
                     },
