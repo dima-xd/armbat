@@ -828,13 +828,18 @@ struct StringCell {
     std::string text;
 };
 
+// The indices a draw reads, none when `low` is above `high`.
 struct IndexRange {
     std::uint32_t low = 0;
     std::uint32_t high = 0;
+    // The largest value of the index type is there as well. It is not in `high`:
+    // with a primitive restart it names no vertex.
+    bool restart = false;
 
     void Include(const IndexRange& other) {
         low = std::min(low, other.low);
         high = std::max(high, other.high);
+        restart = restart || other.restart;
     }
 };
 
@@ -1130,15 +1135,18 @@ IndexRange ScanIndices(const std::byte* data, std::size_t count, std::size_t ele
         return {};
     }
     const auto scan = [&]<typename Index>(Index) {
-        Index low = std::numeric_limits<Index>::max();
+        constexpr Index kRestart = std::numeric_limits<Index>::max();
+        Index low = kRestart;
         Index high = 0;
+        bool restart = false;
         for (std::size_t i = 0; i < count; ++i) {
             Index value = 0;
             std::memcpy(&value, data + i * sizeof(value), sizeof(value));
             low = std::min(low, value);
-            high = std::max(high, value);
+            high = std::max(high, value == kRestart ? Index{0} : value);
+            restart |= value == kRestart;
         }
-        return IndexRange{low, high};
+        return IndexRange{low, high, restart};
     };
     return element == 1   ? scan(std::uint8_t{})
            : element == 2 ? scan(std::uint16_t{})
@@ -1483,6 +1491,13 @@ bool ScanClientIndices(HleCall& call, std::uint32_t address, int count, unsigned
     }
     *range = ScanIndices(indices, static_cast<std::size_t>(count), element);
     return true;
+}
+
+// Whether the largest value of the index type starts a new primitive.
+bool RestartsPrimitives() {
+    static const auto is_enabled = Gl<unsigned char (*)(unsigned int)>("glIsEnabled");
+    return is_enabled != nullptr && DriverContextVersion() >= 3 &&
+           is_enabled(0x8d69 /* GL_PRIMITIVE_RESTART_FIXED_INDEX */) != 0;
 }
 
 // The mapping the guest means by glUnmapBuffer(target) or
@@ -4456,7 +4471,12 @@ void RegisterGlesFunctions(HleRegistry& registry) {
             } else {
                 bounded = ScanClientIndices(call, call.Arg(3), count, call.Arg(2), &range);
             }
-            if (bounded &&
+            if (range.restart && !RestartsPrimitives()) {
+                range.high = index_size == 1   ? 0xffu
+                             : index_size == 2 ? 0xffffu
+                                               : 0xffffffffu;
+            }
+            if (bounded && range.low <= range.high &&
                 !ValidateDrawArrays(call, registry.Arena(), arrays, name,
                                     static_cast<std::int64_t>(range.low) + base_vertex,
                                     static_cast<std::int64_t>(range.high) + base_vertex)) {

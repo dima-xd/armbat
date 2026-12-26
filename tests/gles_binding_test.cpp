@@ -14,6 +14,7 @@
 #include <stdio.h>
 #include <string.h>
 
+#include <array>
 #include <initializer_list>
 #include <string>
 
@@ -284,6 +285,60 @@ int main() {
     Check(underflows(0), "and so is the second");
     Check(underflows(2), "even for indices past the end of that buffer");
     guest.Call("glBindBuffer", {GL_ELEMENT_ARRAY_BUFFER, 0});
+
+    printf("a primitive restart\n");
+    // The last corners in the guest's memory: any index past them is refused.
+    const std::uint32_t last_corners = guest.Put(kDataSize - sizeof(Triangle), Triangle{});
+    guest.Call("glVertexAttribPointer", {0, 3, GL_FLOAT, 0, 0, last_corners});
+    const auto restarts = [&](auto last_value, GLenum type) {
+        using Index = decltype(last_value);
+        const std::uint32_t list = guest.Put(
+            0x600, std::array<Index, 7>{3, 4, 5, last_value, 3, 4, 5});
+        const auto draw = [&](std::uint32_t address, int count, int base) {
+            Clear();
+            const std::uint64_t before = armbat::GraphicsRejectedBuffers();
+            guest.Call("glDrawElementsBaseVertex",
+                       {GL_TRIANGLES, static_cast<std::uint32_t>(count), type, address,
+                        static_cast<std::uint32_t>(base)});
+            return armbat::GraphicsRejectedBuffers() == before ? (Drawn() ? 'd' : 'e') : 'r';
+        };
+        const std::uint32_t marker = list + 3 * sizeof(Index);
+        const auto run = [&](std::uint32_t whole, std::uint32_t only) {
+            return std::string{draw(whole, 7, -3), draw(whole, 7, -4), draw(only, 1, -3)};
+        };
+        const auto both = [&](std::uint32_t whole, std::uint32_t only) {
+            guest.Call("glDisable", {GL_PRIMITIVE_RESTART_FIXED_INDEX});
+            const std::string off = run(whole, only);
+            guest.Call("glEnable", {GL_PRIMITIVE_RESTART_FIXED_INDEX});
+            const std::string on = run(whole, only);
+            guest.Call("glDisable", {GL_PRIMITIVE_RESTART_FIXED_INDEX});
+            // Drawn, refused for the base only, nothing to draw. Without the restart
+            // the value is an index far past the array.
+            return off == "rrr" && on == "dre";
+        };
+        const bool client = both(list, marker);
+        guest.Call("glBindBuffer", {GL_ELEMENT_ARRAY_BUFFER, guest.Name("glGenBuffers")});
+        guest.Call("glBufferData",
+                   {GL_ELEMENT_ARRAY_BUFFER, 7 * sizeof(Index), list, GL_STATIC_DRAW});
+        const bool buffer = both(0, 3 * sizeof(Index));
+        // The driver has more than the container saw, which leaves only the bounds of
+        // the upload.
+        guest.Call("glBufferData",
+                   {GL_ELEMENT_ARRAY_BUFFER, 4 * sizeof(Index), list, GL_STATIC_DRAW});
+        glBufferData(GL_ELEMENT_ARRAY_BUFFER, 7 * sizeof(Index), guest.Host(list),
+                     GL_STATIC_DRAW);
+        guest.Call("glDisable", {GL_PRIMITIVE_RESTART_FIXED_INDEX});
+        const char refused = draw(0, 7, -3);
+        guest.Call("glEnable", {GL_PRIMITIVE_RESTART_FIXED_INDEX});
+        const bool bounds = refused == 'r' && draw(0, 7, -3) == 'd' && draw(0, 7, -4) == 'r';
+        guest.Call("glDisable", {GL_PRIMITIVE_RESTART_FIXED_INDEX});
+        guest.Call("glBindBuffer", {GL_ELEMENT_ARRAY_BUFFER, 0});
+        return client && buffer && bounds;
+    };
+    Check(restarts(std::uint8_t{0xff}, GL_UNSIGNED_BYTE), "is no vertex, for bytes");
+    Check(restarts(std::uint16_t{0xffff}, GL_UNSIGNED_SHORT), "for shorts");
+    Check(restarts(std::uint32_t{0xffffffff}, GL_UNSIGNED_INT), "and for ints");
+    guest.Call("glVertexAttribPointer", {0, 3, GL_FLOAT, 0, 0, triangle});
 
     printf("an enabled array the program does not read\n");
     Clear();
