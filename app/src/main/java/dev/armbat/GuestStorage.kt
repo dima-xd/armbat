@@ -133,15 +133,17 @@ object GuestStorage {
         File(data, PLACED).exists() && !(own.isDirectory && File(data, "external").isDirectory)
 
     /**
-     * Notes that the first files of a game come from an import. Its archive is
-     * not in the library yet, so [placeExternal] has to move them later.
+     * Notes that the first external files of a game come from an import. Its
+     * archive is not in the library, so [placeExternal] has to decide about
+     * them later, even if it did so before they came.
      */
     fun markImport(packageName: String) = markImport(dataDir(packageName))
 
     internal fun markImport(data: File) {
-        if (data.walkTopDown().none { it.isFile }) {
+        if (File(data, "external").walkTopDown().none { it.isFile }) {
             data.mkdirs()
             runCatching { File(data, IMPORTED).createNewFile() }
+                .onSuccess { File(data, PLACED).delete() }
         }
     }
 
@@ -174,13 +176,12 @@ object GuestStorage {
     /** Whether the decision stands. Without it the next start tries again. */
     internal fun placeExternal(data: File, own: File, composes: () -> Boolean): Boolean {
         data.mkdirs()
-        if (own.isDirectory) {
-            if (!mergeExternal(data, own)) {
-                return false
-            }
-        } else if (needsMove(data, composes) && !moveExternal(data, own)) {
+        if (!own.isDirectory && needsMove(data, composes) && !createOwn(data, own)) {
             // What gets into the old tree until then must not rule the move out.
             runCatching { File(data, IMPORTED).createNewFile() }
+            return false
+        }
+        if (own.isDirectory && !mergeExternal(data, own)) {
             return false
         }
         runCatching { File(data, PLACED).createNewFile() }
@@ -233,32 +234,25 @@ object GuestStorage {
     }
 
     /**
-     * Makes [own] the external tree. False when that failed, and [own] is not
-     * there then.
+     * Creates [own]. False when that failed, and it is not there then.
      *
      * The composed path reached the private files until now, and nothing tells
      * which of the two trees a file there was meant for, so they are copied.
      */
-    private fun moveExternal(data: File, own: File): Boolean {
+    private fun createOwn(data: File, own: File): Boolean {
         val files = File(data, "files")
-        val external = File(data, "external")
-        val imported = File(data, IMPORTED).exists()
-        // Imported files can be large: their folder itself becomes the new one.
-        val part = if (imported) external else File("${own.path}.part")
-        if (!imported) {
-            part.deleteRecursively()
-        }
-        val moved = runCatching {
-            own.parentFile?.mkdirs()
+        val part = File("${own.path}.part")
+        part.deleteRecursively()
+        val created = runCatching {
             File(part, "files").mkdirs()
             if (files.isDirectory) {
                 files.copyRecursively(File(part, "files"), overwrite = true)
             }
         }.isSuccess && part.renameTo(own)
-        if (!moved && !imported) {
+        if (!created) {
             part.deleteRecursively()
         }
-        return moved
+        return created
     }
 
     private const val PLACED = ".external-placed"

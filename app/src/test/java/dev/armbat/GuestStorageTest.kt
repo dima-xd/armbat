@@ -232,6 +232,48 @@ class GuestStorageTest {
     }
 
     @Test
+    fun anImportAfterTheArchiveWasRemovedIsMovedToo() {
+        assertTrue(GuestStorage.placeExternal(data, own) { false })
+        write("files/save.dat", 10)
+        write("shared_prefs/settings.xml", 10)
+        assertTrue(GuestStorage.isPlaced(data, own))
+
+        // The archive is out of the library now, and one that builds the path comes back.
+        GuestStorage.markImport(data)
+        write("external/files/pack.bin", 10)
+        assertFalse(GuestStorage.isPlaced(data, own))
+        assertTrue(GuestStorage.placeExternal(data, own) { true })
+
+        assertEquals(10, File(own, "files/pack.bin").length())
+        assertEquals(10, File(own, "files/save.dat").length())
+        assertTrue(GuestStorage.isPlaced(data, own))
+        assertFalse(waiting())
+    }
+
+    @Test
+    fun anImportDoesNotUndoTheChoiceOfAGameWithExternalFiles() {
+        write("external/files/save.dat", 10)
+        assertTrue(GuestStorage.placeExternal(data, own) { true })
+
+        GuestStorage.markImport(data)
+
+        assertTrue(GuestStorage.isPlaced(data, own))
+        assertFalse(waiting())
+    }
+
+    @Test
+    fun anImportedFileWinsOverAPrivateOneOfTheSameName() {
+        val private = write("files/save.dat", 3)
+        GuestStorage.markImport(data)
+        write("external/files/save.dat", 10)
+
+        assertTrue(GuestStorage.placeExternal(data, own) { true })
+
+        assertEquals(10, File(own, "files/save.dat").length())
+        assertEquals(3, private.length())
+    }
+
+    @Test
     fun leavesAGameWithADataPackAlone() {
         write("files/pack.bin", 33L * 1024 * 1024)
         assertTrue(GuestStorage.placeExternal(data, own) { true })
