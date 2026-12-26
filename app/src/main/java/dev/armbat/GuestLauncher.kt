@@ -34,6 +34,7 @@ import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.Surface
 import android.view.SurfaceControl
+import android.view.SurfaceHolder
 import android.view.SurfaceView
 import android.view.View
 import android.view.ViewGroup
@@ -3006,6 +3007,7 @@ class GuestLauncher(
             throw error
         }
         ArmbatLog.i(TAG, "lifecycle: onCreate returned")
+        addWindowSurface(activity, window)
         // The window's decor exists only once onCreate has set its content, so
         // it is transplanted into the frame after the callback, not before it.
         frame.addView(
@@ -3014,6 +3016,35 @@ class GuestLauncher(
         )
         frame.addPerfOverlay(prepared.refreshRate, prepared.overlayParts)
         return hosted
+    }
+
+    /**
+     * Gives the owner named in Window.takeSurface() a surface of the window's size.
+     *
+     * The platform asks the decor for the owner when it adds the window, hands it
+     * the window's own surface and stops drawing the views. The guest's decor is
+     * never added as a window, so a SurfaceView above the content stands in: it
+     * outlives setContentView() and covers the views. Unity takes the surface
+     * back with takeSurface(null), which leaves no owner here.
+     */
+    private fun addWindowSurface(activity: Activity, window: Window) {
+        val decor = window.decorView as ViewGroup
+        val owner = try {
+            HiddenApiBypass.invoke(decor.javaClass, decor, "willYouTakeTheSurface")
+        } catch (error: ReflectiveOperationException) {
+            ArmbatLog.w(TAG, "window surface: no owner to read: $error")
+            null
+        } as? SurfaceHolder.Callback2 ?: return
+        val surface = SurfaceView(activity)
+        surface.holder.addCallback(owner)
+        decor.addView(
+            surface,
+            ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT,
+            ),
+        )
+        ArmbatLog.i(TAG, "window surface: taken by ${owner.javaClass.name}")
     }
 
     private fun startHosted(hosted: Hosted) {

@@ -4,7 +4,7 @@ import android.os.Bundle;
 import android.util.Log;
 import android.view.Surface;
 import android.view.SurfaceHolder;
-import android.view.SurfaceView;
+import android.view.View;
 
 /**
  * The container's android.app.NativeActivity.
@@ -23,17 +23,13 @@ import android.view.SurfaceView;
 public class NativeActivity extends Activity {
     private static final String TAG = "Armbat";
 
-    private SurfaceView surface;
-
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
 
-        SurfaceView view = new SurfaceView(this);
-        surface = view;
-        setContentView(view);
-
-        view.getHolder().addCallback(new SurfaceHolder.Callback() {
+        // The surface belongs to the window, as in the platform class: an archive
+        // may replace the content view and still draws into the same surface.
+        getWindow().takeSurface(new SurfaceHolder.Callback2() {
             @Override
             public void surfaceCreated(SurfaceHolder holder) {
                 call("windowCreated", Surface.class, holder.getSurface());
@@ -52,7 +48,13 @@ public class NativeActivity extends Activity {
             public void surfaceDestroyed(SurfaceHolder holder) {
                 call("windowDestroyed", null, null);
             }
+
+            @Override
+            public void surfaceRedrawNeeded(SurfaceHolder holder) {
+                // surfaceChanged already asks the engine to redraw.
+            }
         });
+        setContentView(new View(this));
 
         // The native side starts before the window exists, exactly as in the
         // platform class: the engine sets itself up here and waits for the
@@ -89,7 +91,6 @@ public class NativeActivity extends Activity {
     @Override
     protected void onDestroy() {
         send(5);
-        surface = null;
         super.onDestroy();
     }
 
