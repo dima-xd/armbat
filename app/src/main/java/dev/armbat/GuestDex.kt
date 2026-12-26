@@ -7,6 +7,7 @@ import com.android.tools.smali.dexlib2.DexFileFactory
 import com.android.tools.smali.dexlib2.dexbacked.DexBackedDexFile
 import com.android.tools.smali.dexlib2.Opcode
 import com.android.tools.smali.dexlib2.Opcodes
+import com.android.tools.smali.dexlib2.iface.ClassDef
 import com.android.tools.smali.dexlib2.iface.DexFile
 import com.android.tools.smali.dexlib2.iface.instruction.FiveRegisterInstruction
 import com.android.tools.smali.dexlib2.iface.instruction.Instruction
@@ -92,7 +93,7 @@ import java.util.zip.ZipFile
 object GuestDex {
 
     /** Bump when the rewrite rules or the cache layout change. */
-    private const val CACHE_VERSION = 45
+    private const val CACHE_VERSION = 46
 
     private const val CACHE_MARKER = ".ok"
     private const val DEX_CLASS_LOADER_CLASS = "Ldalvik/system/DexClassLoader;"
@@ -413,6 +414,7 @@ object GuestDex {
                     ENVIRONMENT_CLASS,
                     ACTIVITY_THREAD_CLASS,
                     DEX_CLASS_LOADER_CLASS,
+                    GuestDexFiles.FILE_CLASS,
                     CONNECTIVITY_MANAGER_CLASS,
                     DISPLAY_CLASS,
                     EGL10_CLASS,
@@ -488,6 +490,7 @@ object GuestDex {
                                 }
                             }
                         }
+                        GuestDexFiles.instruction(instruction)?.let { return it }
                         presentation(instruction, glOwners)?.let { return it }
                         connectivityQuery(instruction)?.let { return it }
                         tlsProtocols(instruction)?.let { return it }
@@ -521,6 +524,9 @@ object GuestDex {
                     }
                 }
             }
+
+            override fun getClassDefRewriter(rewriters: Rewriters): Rewriter<ClassDef> =
+                GuestDexFiles.Classes(rewriters)
 
             override fun getMethodRewriter(rewriters: Rewriters): Rewriter<Method> {
                 val fallback = MethodRewriter(rewriters)
