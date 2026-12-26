@@ -17,11 +17,11 @@ import org.junit.Test
 class GuestUserAgentTest {
     private val idle = Thread()
 
-    /** Runs [body] as the helper does and waits for it with short limits. */
-    private fun await(main: Thread, body: () -> String): String? {
+    /** Runs [body] as the helper does and waits for it with a short limit. */
+    private fun await(main: Thread, lock: Any = Any(), body: () -> String): String? {
         val call = FutureTask(body)
         val helper = thread(isDaemon = true) { call.run() }
-        return awaitUnlessStuck(call, helper, main, mainMs = 300, helperMs = 600)
+        return awaitUnlessStuck(call, helper, main, lock, limitMs = 300)
     }
 
     /** A main thread that is at [lock] once this returns. */
@@ -53,8 +53,28 @@ class GuestUserAgentTest {
     fun givesUpWhenTheHelperWaitsForTheCallersLock() {
         val lock = Any()
         synchronized(lock) {
-            assertNull(await(idle) { synchronized(lock) { "agent" } })
+            assertNull(await(idle, lock) { synchronized(lock) { "agent" } })
         }
+    }
+
+    @Test(timeout = 10_000)
+    fun givesUpWhenBothWaitForTheCallersLock() {
+        val lock = Any()
+        synchronized(lock) {
+            assertNull(await(blockedAt(lock)) { synchronized(lock) { "agent" } })
+        }
+    }
+
+    /** Another worker loads the web view, or a library that takes its time. */
+    @Test(timeout = 10_000)
+    fun waitsForAHelperBehindAnotherThread() {
+        val lock = Any()
+        val held = CountDownLatch(1)
+        thread(isDaemon = true) {
+            synchronized(lock) { held.countDown(); Thread.sleep(900) }
+        }
+        held.await()
+        assertEquals("agent", await(idle, lock) { synchronized(lock) { "agent" } })
     }
 
     @Test(timeout = 10_000)
@@ -74,18 +94,18 @@ class GuestUserAgentTest {
     @Test(timeout = 10_000)
     fun countsOnlyTheTimeOfOneStop() {
         val main = thread(isDaemon = true) {
-            repeat(5) {
+            repeat(8) {
                 val lock = Any()
                 val held = CountDownLatch(1)
                 thread(isDaemon = true) {
-                    synchronized(lock) { held.countDown(); Thread.sleep(150) }
+                    synchronized(lock) { held.countDown(); Thread.sleep(100) }
                 }
                 held.await()
                 synchronized(lock) { }
-                Thread.sleep(150)
+                Thread.sleep(200)
             }
         }
-        assertEquals("agent", await(main) { Thread.sleep(1_500); "agent" })
+        assertEquals("agent", await(main) { Thread.sleep(2_400); "agent" })
     }
 
     @Test(timeout = 10_000)

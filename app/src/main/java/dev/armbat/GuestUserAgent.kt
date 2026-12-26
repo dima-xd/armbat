@@ -44,27 +44,29 @@ object GuestUserAgent {
 }
 
 /**
- * The result of [call], which [helper] runs, or null once it looks stuck:
+ * The result of [call], which [helper] runs, or null once it looks stuck for
+ * [limitMs], long for a lock and well before the system reports a hang:
  *
- * [mainMs]: [helper] waits for [main], and [main] is at a lock all the time. A
+ * [main] is at a lock, and [helper] waits, for [main] or at a lock itself. A
  * [helper] that still loads the web view is at work, and [main] may well be at
  * the lock of that load.
  *
- * [helperMs]: [helper] itself is at a lock. The caller may hold it, the one of
- * System.loadLibrary() for example; the time is for a load on [main].
+ * [helper] is at a lock, and the caller holds [lock], which the load needs:
+ * System.loadLibrary() takes it, and a guest's JNI_OnLoad runs inside. Without
+ * it a [helper] at a lock is only behind another load, which can take seconds.
  *
- * As on the platform, an interrupt does not end the wait and is kept.
+ * An interrupt does not end the wait, as on the platform; the flag is restored.
  */
 internal fun <T> awaitUnlessStuck(
     call: FutureTask<T>,
     helper: Thread,
     main: Thread,
-    mainMs: Long = 1_000,
-    helperMs: Long = 4_000,
+    lock: Any = Runtime.getRuntime(),
+    limitMs: Long = 1_000,
 ): T? {
     val step = 50L
-    var mainStuck = 0L
-    var helperStuck = 0L
+    val holdsLock = Thread.holdsLock(lock)
+    var stuck = 0L
     var interrupted = false
     try {
         while (true) {
@@ -73,12 +75,14 @@ internal fun <T> awaitUnlessStuck(
             } catch (_: InterruptedException) {
                 interrupted = true
             } catch (_: TimeoutException) {
-                val state = helper.state
-                val waits = state == Thread.State.WAITING || state == Thread.State.TIMED_WAITING
-                mainStuck =
-                    if (waits && main.state == Thread.State.BLOCKED) mainStuck + step else 0
-                helperStuck = if (state == Thread.State.BLOCKED) helperStuck + step else 0
-                if (mainStuck >= mainMs || helperStuck >= helperMs) {
+                val isStuck = when (helper.state) {
+                    Thread.State.BLOCKED -> holdsLock || main.state == Thread.State.BLOCKED
+                    Thread.State.WAITING, Thread.State.TIMED_WAITING ->
+                        main.state == Thread.State.BLOCKED
+                    else -> false
+                }
+                stuck = if (isStuck) stuck + step else 0
+                if (stuck >= limitMs) {
                     return null
                 }
             } catch (error: ExecutionException) {
