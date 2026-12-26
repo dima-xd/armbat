@@ -632,15 +632,25 @@ struct PendingGlError {
 // aside, and the guest's glGetError answer is the older of the two -- the error
 // the guest earned keeps its place, and the container's own probe is never
 // visible to it.
-void StashHostError(PendingGlError& pending) {
-    const auto take_error = Gl<unsigned int (*)(void)>("glGetError");
+//
+// Returns whether the driver held one.
+bool StashHostError(PendingGlError& pending) {
+    static const auto take_error = Gl<unsigned int (*)(void)>("glGetError");
     if (take_error == nullptr) {
-        return;
+        return false;
     }
     const unsigned int error = take_error();
     if (error == 0) {
-        return;
+        return false;
     }
+    unsigned int expected = 0;
+    pending.value.compare_exchange_strong(expected, error);
+    return true;
+}
+
+// Raises an error the driver would have raised for a call it never sees.
+void RaiseGuestError(PendingGlError& pending, unsigned int error) {
+    StashHostError(pending);
     unsigned int expected = 0;
     pending.value.compare_exchange_strong(expected, error);
 }
@@ -660,9 +670,7 @@ public:
             function(arguments...);
             return;
         }
-        StashHostError(pending);
-        unsigned int expected = 0;
-        pending.value.compare_exchange_strong(expected, 0x0502u /* GL_INVALID_OPERATION */);
+        RaiseGuestError(pending, 0x0502u /* GL_INVALID_OPERATION */);
     }
 
 private:
@@ -835,6 +843,9 @@ struct GlesState {
         unsigned int target = 0;
         bool writable = false;
         bool explicit_flush = false;  // GL_MAP_FLUSH_EXPLICIT_BIT
+        // New storage has unmapped the buffer. The guest may still hold the
+        // address, so the cell stays until it unmaps or maps again.
+        bool discarded = false;
     };
     // The tables below are keyed by BufferKey: a buffer's name means
     // something in its share group only.
@@ -847,8 +858,13 @@ struct GlesState {
         std::uint32_t words = 0;
     };
     std::unordered_map<std::uint64_t, IndexMax> index_max;
-    // The bytes the guest gave every buffer. A mapping that only writes starts
-    // from them, without a wait for the GPU.
+    // The contents of the buffers the guest filled. A mapping that only writes
+    // starts from them, without a wait for the GPU. An entry has the size of the
+    // buffer and follows what the driver accepted. Where there is none, or
+    // gpu_written has the buffer, only the driver knows the contents.
+    //
+    // Not seen: a write by the guest's Java half, which calls the driver itself,
+    // into a buffer the native half filled.
     //
     // A draw also bounds the client vertex arrays by the largest index *it*
     // reads, and only the slice names that. The largest value the buffer ever
@@ -856,8 +872,9 @@ struct GlesState {
     // carries the old indices past the slice, and a bound taken from them
     // refuses draws that are perfectly fine.
     std::unordered_map<std::uint64_t, std::vector<std::byte>> buffer_data;
-    // Buffers where the copy above is not all there is: the GPU wrote them (false), or
-    // can at any time, because they are bound where shaders write (true).
+    // Buffers the GPU wrote (false), or can write at any time (true), because they
+    // were bound where shaders write. The second lasts until the buffer is deleted:
+    // another context or a transform feedback object may still have it bound.
     std::unordered_map<std::uint64_t, bool> gpu_written;
     // The share group each context was last seen in.
     std::unordered_map<void*, std::uint32_t> share_groups;
@@ -986,6 +1003,7 @@ std::uint32_t ShareGroup(GlesState& state) {
         Gl<void (*)(unsigned int, unsigned int, int*)>("glGetBufferParameteriv");
     static const auto set_data =
         Gl<void (*)(unsigned int, std::intptr_t, const void*, unsigned int)>("glBufferData");
+    static const auto is_buffer = Gl<unsigned char (*)(unsigned int)>("glIsBuffer");
     static std::atomic<int> last_group{0};
     void* const context = CurrentEglContext();
     if (context == nullptr || bind == nullptr || get_parameter == nullptr ||
@@ -993,6 +1011,14 @@ std::uint32_t ShareGroup(GlesState& state) {
         return 0;
     }
     const std::uint32_t bound = BoundBuffer(kArrayBuffer);
+    if (bound != 0 && is_buffer != nullptr && is_buffer(bound) == 0) {
+        // Another context deleted it. It lives on in this binding, and binding
+        // the name again would make a new buffer.
+        const auto seen = state.share_groups.find(context);
+        if (seen != state.share_groups.end()) {
+            return seen->second;
+        }
+    }
     bind(kArrayBuffer, kMarker);
     int group = 0;
     get_parameter(kArrayBuffer, kBufferSize, &group);
@@ -1153,7 +1179,19 @@ void UpdateIndexMax(const std::shared_ptr<GlesState>& state, unsigned int target
     if (scan.words > cell.words) cell.words = scan.words;
 }
 
-// Keeps the copy of a buffer current.
+int BufferSize(unsigned int target) {
+    static const auto get_parameter =
+        Gl<void (*)(unsigned int, unsigned int, int*)>("glGetBufferParameteriv");
+    int size = 0;
+    if (get_parameter != nullptr) {
+        get_parameter(target, 0x8764 /* GL_BUFFER_SIZE */, &size);
+    }
+    return size;
+}
+
+// Keeps the copy of a buffer current after a call the driver accepted. Only new
+// storage (`replace`) makes one: the rest of a buffer it does not know would be
+// zeros. A buffer too large to be mapped whole gets none.
 void UpdateBufferData(const std::shared_ptr<GlesState>& state, unsigned int target,
                       std::size_t offset, std::size_t length, bool replace,
                       const std::byte* data) {
@@ -1163,33 +1201,53 @@ void UpdateBufferData(const std::shared_ptr<GlesState>& state, unsigned int targ
     }
     const std::lock_guard lock(state->mutex);
     const std::uint64_t key = BufferKey(ShareGroup(*state), name);
-    std::vector<std::byte>& shadow = state->buffer_data[key];
     if (replace) {
-        shadow.assign(length, std::byte{0});
-        // The GPU has not written the new storage, unless the buffer is bound for it.
+        if (const auto mapping = state->mappings.find(key); mapping != state->mappings.end()) {
+            mapping->second.discarded = true;
+        }
+        // The GPU has not written the new storage, unless it can at any time.
         if (const auto found = state->gpu_written.find(key);
             found != state->gpu_written.end() && !found->second) {
             state->gpu_written.erase(found);
         }
-    } else if (shadow.size() < offset + length) {
-        shadow.resize(offset + length, std::byte{0});
+        if (length > kMaxStagedBytes) {
+            state->buffer_data.erase(key);
+            return;
+        }
+        state->buffer_data[key].assign(length, std::byte{0});
+    }
+    const auto found = state->buffer_data.find(key);
+    // The driver refuses a range past the end as a whole.
+    if (found == state->buffer_data.end() || offset > found->second.size() ||
+        length > found->second.size() - offset) {
+        return;
     }
     if (data != nullptr && length != 0) {
-        std::memcpy(shadow.data() + offset, data, length);
+        std::memcpy(found->second.data() + offset, data, length);
     }
 }
 
-// Copies a range of the bound buffer out of that copy. What the guest never wrote
-// is left as it is.
-void CopyBufferData(const std::shared_ptr<GlesState>& state, unsigned int target,
-                    std::size_t offset, std::size_t length, std::byte* out) {
+// Drops the copy after a call that leaves the contents unknown.
+void ForgetBufferData(const std::shared_ptr<GlesState>& state, unsigned int target) {
     const std::uint32_t name = BoundBuffer(target);
     const std::lock_guard lock(state->mutex);
-    const auto found = state->buffer_data.find(BufferKey(ShareGroup(*state), name));
-    if (found != state->buffer_data.end() && offset < found->second.size()) {
-        std::memcpy(out, found->second.data() + offset,
-                    std::min(length, found->second.size() - offset));
+    state->buffer_data.erase(BufferKey(ShareGroup(*state), name));
+}
+
+// Copies a range of the bound buffer, of `size` bytes, out of that copy. False when
+// only the driver has the contents.
+bool CopyBufferData(const std::shared_ptr<GlesState>& state, unsigned int target,
+                    std::size_t size, std::size_t offset, std::size_t length, std::byte* out) {
+    const std::uint32_t name = BoundBuffer(target);
+    const std::lock_guard lock(state->mutex);
+    const std::uint64_t key = BufferKey(ShareGroup(*state), name);
+    const auto found = state->buffer_data.find(key);
+    if (found == state->buffer_data.end() || state->gpu_written.contains(key) ||
+        found->second.size() != size || offset > size || length > size - offset) {
+        return false;
     }
+    std::memcpy(out, found->second.data() + offset, length);
+    return true;
 }
 
 // Notes that the GPU wrote a buffer, or that it is `bound` where shaders write.
@@ -1201,12 +1259,6 @@ void MarkGpuWritten(const std::shared_ptr<GlesState>& state, std::uint32_t buffe
     state->gpu_written[BufferKey(ShareGroup(*state), buffer)] |= bound;
 }
 
-bool IsGpuWritten(const std::shared_ptr<GlesState>& state, std::uint32_t buffer) {
-    const std::lock_guard lock(state->mutex);
-    return !state->gpu_written.empty() &&
-           state->gpu_written.contains(BufferKey(ShareGroup(*state), buffer));
-}
-
 // Whether shaders can write a buffer bound to an index of `target`.
 bool GpuWrites(unsigned int target) {
     return target == 0x8c8e /* GL_TRANSFORM_FEEDBACK_BUFFER */ ||
@@ -1215,7 +1267,7 @@ bool GpuWrites(unsigned int target) {
 }
 
 // Largest index in the slice of an element buffer a draw reads, or false when the
-// container never saw that slice written. The copy is what makes the bounds check
+// container does not know what is in that slice. The copy is what makes the bounds check
 // exact: the indices inside that slice are all the draw can reach.
 bool ScanElementSlice(const std::shared_ptr<GlesState>& state, unsigned int buffer,
                       std::size_t offset, int count, std::size_t index_size,
@@ -1225,8 +1277,9 @@ bool ScanElementSlice(const std::shared_ptr<GlesState>& state, unsigned int buff
     }
     const std::size_t length = static_cast<std::size_t>(count) * index_size;
     const std::lock_guard lock(state->mutex);
-    const auto found = state->buffer_data.find(BufferKey(ShareGroup(*state), buffer));
-    if (found == state->buffer_data.end()) {
+    const std::uint64_t key = BufferKey(ShareGroup(*state), buffer);
+    const auto found = state->buffer_data.find(key);
+    if (found == state->buffer_data.end() || state->gpu_written.contains(key)) {
         return false;
     }
     const std::vector<std::byte>& shadow = found->second;
@@ -1552,7 +1605,8 @@ bool FindMapping(GlesState& state, unsigned int target, GlesState::Mapping* mapp
 
 // Reads a range of the buffer bound to target. GLES has no glGetBufferSubData, and
 // mapping the same range is the way to get the bytes out; without it a guest that
-// maps a range for reading gets zeros back and works on data it never wrote.
+// maps a range for reading gets zeros back and works on data it never wrote. An
+// error of the driver is left to the guest: it can only be its own.
 bool ReadBackRange(unsigned int target, std::intptr_t offset, std::intptr_t length, void* out) {
     const auto map = Gl<void* (*)(unsigned int, std::intptr_t, std::intptr_t, unsigned int)>(
         "glMapBufferRange");
@@ -1566,14 +1620,7 @@ bool ReadBackRange(unsigned int target, std::intptr_t offset, std::intptr_t leng
         return false;
     }
     std::memcpy(out, source, static_cast<std::size_t>(length));
-    const bool intact = unmap(target) != 0;  // the driver may lose the contents
-    // The read is the container's own call: an error it raises must not be left
-    // for the guest to read as the answer to its next query.
-    const auto take_error = Gl<unsigned int (*)(void)>("glGetError");
-    if (take_error != nullptr) {
-        take_error();
-    }
-    return intact;
+    return unmap(target) != 0;  // the driver may lose the contents
 }
 
 // The staging cell of a mapped range reaches the driver through glBufferSubData,
@@ -1583,7 +1630,8 @@ bool ReadBackRange(unsigned int target, std::intptr_t offset, std::intptr_t leng
 void UploadMappedRange(HleRegistry& registry, const std::shared_ptr<GlesState>& state,
                        unsigned int target, const GlesState::Mapping& mapping,
                        std::intptr_t offset, std::intptr_t length) {
-    if (!mapping.writable || mapping.cell == 0 || length <= 0 || offset < 0) {
+    if (!mapping.writable || mapping.discarded || mapping.cell == 0 || length <= 0 ||
+        offset < 0) {
         return;
     }
     if (offset >= mapping.length) {
@@ -3211,24 +3259,29 @@ void RegisterGlesFunctions(HleRegistry& registry) {
         // `data` is a pointer to the new contents (or null), never an offset.
         // Null is a legal size-only allocation and must stay null instead of
         // being turned into a zero-filled staging block.
-        void* data = nullptr;
-        if (call.Arg(2) != 0) {
-            StagedRead staged(registry, call, call.Arg(2), static_cast<std::size_t>(size));
-            if (!staged.ok()) {
-                RejectBuffer("glBufferData", call.Arg(2), static_cast<std::size_t>(size));
+        const auto upload = [&](const void* data) {
+            StashHostError(state->pending_error);
+            function(call.Arg(0), size, data, call.Arg(3));
+            if (StashHostError(state->pending_error)) {
+                // The old contents, or anything after GL_OUT_OF_MEMORY.
+                ForgetBufferData(state, call.Arg(0));
                 return;
             }
-            data = staged.bytes();
-            function(call.Arg(0), size, data, call.Arg(3));
             UpdateIndexMax(state, call.Arg(0), static_cast<std::size_t>(size), true,
                            static_cast<const std::byte*>(data));
             UpdateBufferData(state, call.Arg(0), 0, static_cast<std::size_t>(size), true,
                              static_cast<const std::byte*>(data));
+        };
+        if (call.Arg(2) == 0) {
+            upload(nullptr);
             return;
         }
-        function(call.Arg(0), size, nullptr, call.Arg(3));
-        UpdateIndexMax(state, call.Arg(0), static_cast<std::size_t>(size), true, nullptr);
-        UpdateBufferData(state, call.Arg(0), 0, static_cast<std::size_t>(size), true, nullptr);
+        StagedRead staged(registry, call, call.Arg(2), static_cast<std::size_t>(size));
+        if (!staged.ok()) {
+            RejectBuffer("glBufferData", call.Arg(2), static_cast<std::size_t>(size));
+            return;
+        }
+        upload(staged.bytes());
     });
     registry.Add("glBufferSubData", [&registry, state](HleCall& call) {
         static const auto function =
@@ -3270,32 +3323,49 @@ void RegisterGlesFunctions(HleRegistry& registry) {
     const auto map_buffer = [&registry, state](unsigned int target, std::intptr_t offset,
                                                std::intptr_t length, bool read, bool keep,
                                                bool writable, bool explicit_flush) {
-        if (offset < 0 || length <= 0 ||
-            static_cast<std::uint64_t>(offset) + static_cast<std::uint64_t>(length) >
-                0x7fffffffull ||
-            length > static_cast<std::int64_t>(kMaxStagedBytes)) {
+        const auto refuse = [&](unsigned int error) {
+            RaiseGuestError(state->pending_error, error);
             return 0u;
+        };
+        // The driver does not see a mapping that only writes, so its checks are
+        // made here.
+        if (BoundBuffer(target) == 0) {
+            return refuse(0x0502u /* GL_INVALID_OPERATION */);
         }
-        const std::uint32_t cell = registry.AllocateData(static_cast<std::uint32_t>(length));
+        const std::intptr_t size = BufferSize(target);
+        if (offset < 0 || length < 0 || offset > size || length > size - offset) {
+            return refuse(0x0501u /* GL_INVALID_VALUE */);
+        }
+        {
+            const std::lock_guard lock(state->mutex);
+            const auto found =
+                state->mappings.find(BufferKey(ShareGroup(*state), BoundBuffer(target)));
+            if (length == 0 || (found != state->mappings.end() && !found->second.discarded)) {
+                return refuse(0x0502u /* GL_INVALID_OPERATION */);
+            }
+        }
+        const std::uint32_t cell =
+            length > static_cast<std::intptr_t>(kMaxStagedBytes)
+                ? 0u
+                : registry.AllocateData(static_cast<std::uint32_t>(length));
         if (cell == 0) {
-            return 0u;
+            return refuse(0x0505u /* GL_OUT_OF_MEMORY */);
         }
         auto* staging = static_cast<std::byte*>(registry.Arena().Ptr(cell));
         if (staging == nullptr) {
             registry.ReleaseData(cell);
-            return 0u;
+            return refuse(0x0505u /* GL_OUT_OF_MEMORY */);
         }
         std::memset(staging, 0, static_cast<std::size_t>(length));
-        // Only the driver has what the GPU wrote, a glReadPixels into the buffer for
-        // one. A mapping that only writes is not worth the wait for the rest.
-        if (read || (keep && IsGpuWritten(state, BoundBuffer(target)))) {
-            if (!ReadBackRange(target, offset, length, staging)) {
-                registry.ReleaseData(cell);
-                return 0u;
-            }
-        } else if (keep) {
-            CopyBufferData(state, target, static_cast<std::size_t>(offset),
-                           static_cast<std::size_t>(length), staging);
+        // The copy saves a mapping that only writes the wait for the GPU.
+        const bool filled =
+            (!read && (!keep || CopyBufferData(state, target, static_cast<std::size_t>(size),
+                                               static_cast<std::size_t>(offset),
+                                               static_cast<std::size_t>(length), staging))) ||
+            ReadBackRange(target, offset, length, staging);
+        if (!filled) {
+            registry.ReleaseData(cell);
+            return refuse(0x0505u /* GL_OUT_OF_MEMORY */);
         }
         std::uint32_t replaced = 0;
         {
@@ -3311,6 +3381,7 @@ void RegisterGlesFunctions(HleRegistry& registry) {
             mapping.target = target;
             mapping.writable = writable;
             mapping.explicit_flush = explicit_flush;
+            mapping.discarded = false;
         }
         if (replaced != 0) {
             registry.ReleaseData(replaced);
@@ -3336,7 +3407,7 @@ void RegisterGlesFunctions(HleRegistry& registry) {
             UploadMappedRange(registry, state, target, mapping, 0, mapping.length);
         }
         registry.ReleaseData(mapping.cell);
-        return 1;  // GL_TRUE
+        return mapping.discarded ? 0 : 1;  // GL_TRUE
     };
     // glMapBufferRange and glMapBufferOES hand the guest a pointer into the
     // driver's buffer. That memory is host memory the guest cannot address, so
@@ -3347,7 +3418,7 @@ void RegisterGlesFunctions(HleRegistry& registry) {
     // Answering null here lost everything an engine wrote through the pointer --
     // dynamic geometry never reached the GPU while every call counter looked
     // healthy.
-    registry.Add("glMapBufferRange", [map_buffer](HleCall& call) {
+    registry.Add("glMapBufferRange", [state, map_buffer](HleCall& call) {
         const unsigned int target = call.Arg(0);
         const std::intptr_t offset = static_cast<std::int32_t>(call.Arg(1));
         const std::intptr_t length = static_cast<std::int32_t>(call.Arg(2));
@@ -3357,6 +3428,13 @@ void RegisterGlesFunctions(HleRegistry& registry) {
         // GL_MAP_INVALIDATE_RANGE_BIT and GL_MAP_INVALIDATE_BUFFER_BIT
         const bool keep = (access & (0x0004u | 0x0008u)) == 0;
         const bool explicit_flush = (access & 0x0010u) != 0;  // GL_MAP_FLUSH_EXPLICIT_BIT
+        const bool unsynchronized = (access & 0x0020u) != 0;  // GL_MAP_UNSYNCHRONIZED_BIT
+        if ((!read && !writable) || (read && (!keep || unsynchronized)) ||
+            (explicit_flush && !writable)) {
+            RaiseGuestError(state->pending_error, 0x0502u /* GL_INVALID_OPERATION */);
+            call.Return(0);
+            return;
+        }
         call.Return(map_buffer(target, offset, length, read, keep, writable, explicit_flush));
     });
     registry.Add("glUnmapBuffer", [unmap_buffer](HleCall& call) {
@@ -3376,15 +3454,7 @@ void RegisterGlesFunctions(HleRegistry& registry) {
             call.Return(0);
             return;
         }
-        static const auto get_buffer_parameter =
-            Gl<void (*)(unsigned int, unsigned int, int*)>("glGetBufferParameteriv");
-        if (get_buffer_parameter == nullptr) {
-            call.Return(0);
-            return;
-        }
-        int size = 0;
-        get_buffer_parameter(target, 0x8764 /* GL_BUFFER_SIZE */, &size);
-        StashHostError(state->pending_error);
+        const int size = BufferSize(target);
         if (size <= 0) {
             call.Return(0);
             return;
@@ -4533,9 +4603,10 @@ void RegisterGlesFunctions(HleRegistry& registry) {
                     bool known = false;
                     {
                         const std::lock_guard lock(state->mutex);
-                        const auto found =
-                            state->index_max.find(BufferKey(ShareGroup(*state), buffer));
-                        if (found != state->index_max.end()) {
+                        const std::uint64_t key = BufferKey(ShareGroup(*state), buffer);
+                        const auto found = state->index_max.find(key);
+                        if (found != state->index_max.end() &&
+                            !state->gpu_written.contains(key)) {
                             bounds = found->second;
                             known = true;
                         }

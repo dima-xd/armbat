@@ -556,6 +556,81 @@ int main() {
     glUseProgram(own_program);
     glEnableVertexAttribArray(0);
 
+    printf("a buffer the container does not know\n");
+    constexpr GLenum kTarget = GL_COPY_WRITE_BUFFER;
+    using Words = std::array<std::uint32_t, 4>;
+    constexpr Words kOnes = {1, 1, 1, 1};
+    const std::uint32_t ones = guest.Put(0x740, kOnes);
+    // The guest's oldest error, with the ones after it dropped.
+    const auto error = [&] {
+        const std::uint32_t oldest = guest.Call("glGetError", {});
+        while (guest.Call("glGetError", {}) != GL_NO_ERROR) {
+        }
+        return oldest;
+    };
+    const auto map_words = [&](std::uint32_t offset, GLbitfield access) {
+        return guest.Call("glMapBufferRange", {kTarget, offset, 16, access});
+    };
+    const auto upload_words = [&](std::uint32_t source, GLenum usage) {
+        guest.Call("glBufferData", {kTarget, 16, source, usage});
+    };
+    error();
+    zeroed(kTarget);
+    // The guest's Java half calls the driver itself.
+    glBufferData(kTarget, 32, nullptr, GL_STATIC_DRAW);
+    glBufferSubData(kTarget, 0, 16, kOnes.data());
+    Check(keeps(kTarget, 1), "that Java filled keeps its contents");
+    guest.Call("glBindBuffer", {kTarget, guest.Name("glGenBuffers")});
+    glBufferData(kTarget, 16, kOnes.data(), GL_STATIC_DRAW);
+    guest.Call("glBufferSubData", {kTarget, 12, 4, ones});
+    Check(keeps(kTarget, 1), "also after an upload to a part of it");
+
+    const std::uint32_t kept = guest.Name("glGenVertexArrays");
+    const std::uint32_t orphan = guest.Name("glGenBuffers");
+    guest.Call("glBindVertexArray", {kept});
+    guest.Call("glBindBuffer", {GL_ELEMENT_ARRAY_BUFFER, orphan});
+    guest.Call("glBufferData", {GL_ELEMENT_ARRAY_BUFFER, 16, ones, GL_STATIC_DRAW});
+    guest.Call("glBindVertexArray", {0});
+    guest.Call("glDeleteBuffers", {1, guest.Put(0, orphan)});
+    guest.Call("glBindVertexArray", {kept});
+    Check(keeps(GL_ELEMENT_ARRAY_BUFFER, 1), "one deleted while a vertex array object has it too");
+    guest.Call("glBindVertexArray", {0});
+
+    printf("calls the driver refuses\n");
+    zeroed(kTarget);
+    guest.Call("glBufferSubData", {kTarget, 8, 16, ones});
+    Check(error() == GL_INVALID_VALUE && keeps(kTarget, 0), "an upload past the end changes nothing");
+    Check(map_words(8, GL_MAP_WRITE_BIT) == 0 && error() == GL_INVALID_VALUE,
+          "a mapping past the end fails");
+    Check(map_words(0, 0) == 0 && error() == GL_INVALID_OPERATION &&
+              map_words(0, GL_MAP_READ_BIT | GL_MAP_INVALIDATE_RANGE_BIT) == 0 &&
+              error() == GL_INVALID_OPERATION &&
+              map_words(0, GL_MAP_READ_BIT | GL_MAP_FLUSH_EXPLICIT_BIT) == 0 &&
+              error() == GL_INVALID_OPERATION,
+          "and so do flags that do not go together");
+    guest.Call("glBindBuffer", {GL_PIXEL_PACK_BUFFER, zeroed(kTarget)});
+    glClearColor(1, 1, 1, 1);
+    glClear(GL_COLOR_BUFFER_BIT);
+    guest.Call("glReadPixels", {0, 0, 4, 1, GL_RGBA, GL_UNSIGNED_BYTE, 0});
+    guest.Call("glBindBuffer", {GL_PIXEL_PACK_BUFFER, 0});
+    upload_words(ones, 0);
+    Check(error() == GL_INVALID_ENUM && keeps(kTarget, 0xffffffff),
+          "glBufferData with a wrong usage leaves what the GPU wrote");
+
+    printf("a buffer that is mapped\n");
+    upload_words(ones, GL_STATIC_DRAW);
+    const std::uint32_t held = map_words(0, GL_MAP_WRITE_BIT);
+    Check(held != 0 && map_words(0, GL_MAP_WRITE_BIT) == 0 && error() == GL_INVALID_OPERATION,
+          "is not mapped again");
+    upload_words(guest.Put(0x700, Words{}), GL_STATIC_DRAW);
+    Check(guest.Call("glUnmapBuffer", {kTarget}) == 0 && keeps(kTarget, 0),
+          "is unmapped by glBufferData, which wins");
+    guest.Call("glEnable", {GL_TEXTURE_2D_ARRAY});
+    const std::uint32_t mapped = map_words(0, GL_MAP_READ_BIT);
+    guest.Call("glUnmapBuffer", {kTarget});
+    Check(mapped != 0 && error() == GL_INVALID_ENUM, "leaves the guest's own GL error alone");
+    guest.Call("glBindBuffer", {kTarget, 0});
+
     enter(stranger);
     Check(glGetError() == GL_NO_ERROR, "no GL error is left for the guest");
     enter(first);
