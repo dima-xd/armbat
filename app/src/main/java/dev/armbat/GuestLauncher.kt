@@ -1503,9 +1503,19 @@ class GuestLauncher(
         private var touchReported = false
         private val native = isNativeActivity(guest)
 
+        fun setInteractive(active: Boolean) {
+            isEnabled = active
+            if (!active) {
+                forwarding = false
+            }
+        }
+
         override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
             // This frame is the guest's window: the one place an event enters
             // the archive, already in the archive's own pixels.
+            if (!isEnabled) {
+                return false
+            }
             if (ev.actionMasked == MotionEvent.ACTION_DOWN) {
                 forwarding = false
                 val x = (ev.x - shiftX) / factor
@@ -1691,6 +1701,8 @@ class GuestLauncher(
 
     private var session: Session? = null
     private var hosted: Hosted? = null
+    // Frames stay attached while covered, so their EGL contexts survive.
+    private var frameHost: FrameLayout? = null
     private var paused = false
 
     /**
@@ -3097,7 +3109,31 @@ class GuestLauncher(
         // the virtual area while the guest still hit-tests from 0.
         frame.setOnApplyWindowInsetsListener { _, _ -> android.view.WindowInsets.CONSUMED }
         stage(LaunchStage.READY)
-        host.setContentView(frame)
+        // Covered frames stay attached to one content view: detaching a
+        // GLSurfaceView destroys its EGL context and the archive's GL objects.
+        val root = frameHost ?: FrameLayout(host).also { container ->
+            frameHost = container
+            host.setContentView(
+                container,
+                ViewGroup.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                ),
+            )
+        }
+        if (frame.parent !== root) {
+            (frame.parent as? ViewGroup)?.removeView(frame)
+            root.addView(
+                frame,
+                FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.MATCH_PARENT,
+                    FrameLayout.LayoutParams.MATCH_PARENT,
+                ),
+            )
+        }
+        frame.bringToFront()
+        frame.setInteractive(true)
+        frame.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_AUTO
         // The guest's window is on screen now; from here the platform may focus
         // the host and drive keys and touch into the archive (see launch).
         host.window.clearFlags(WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE)
@@ -3163,6 +3199,10 @@ class GuestLauncher(
         if (this.hosted === hosted) {
             this.hosted = null
         }
+        hosted.frame.setInteractive(false)
+        hosted.frame.setOverlayActive(false)
+        hosted.frame.importantForAccessibility =
+            View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
     }
 
     /**
@@ -3195,6 +3235,7 @@ class GuestLauncher(
             lifecycle(hosted.activity, "onDestroy")
             ArmbatLog.i(TAG, "destroy: destroyed ${hosted.info.name}")
         }.onFailure { ArmbatLog.w(TAG, "guest activity ${hosted.info.name}: $it") }
+        (hosted.frame.parent as? ViewGroup)?.removeView(hosted.frame)
     }
 
     /**
