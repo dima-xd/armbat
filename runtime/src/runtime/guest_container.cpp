@@ -1990,12 +1990,12 @@ std::string GuestContainer::SetNativeWindow(void* window) {
     // parked in the poll it entered after handling the window without it.
     //
     // Only the first window brings it, though. The stand-in's SurfaceView is
-    // detached and attached again whenever another activity takes the host's
-    // content, and the surface it creates on its return is a new window for
-    // the same activity: a device hands such an activity a new surface but
-    // keeps its input channel, and never repeats onInputQueueCreated for it.
-    // Repeated, the glue detaches the queue it holds -- which ends that queue
-    // -- and attaches a new one on whichever looper the callback runs on.
+    // hidden while another activity lies above it, and the surface it creates
+    // on its return is a new window for the same activity: a device hands such
+    // an activity a new surface but keeps its input channel, and never repeats
+    // onInputQueueCreated for it. Repeated, the glue detaches the queue it
+    // holds -- which ends that queue -- and attaches a new one on whichever
+    // looper the callback runs on.
     if (!impl_->native_input_queue_with_window) {
         impl_->native_input_queue_with_window = true;
         report += SetNativeInputQueue();

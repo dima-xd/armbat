@@ -1710,6 +1710,9 @@ class GuestLauncher(
         /** The owner of the window's surface was looked for (see addWindowSurface). */
         var windowSurfaceAsked = false
 
+        /** Stands in for the window's own surface, null while nobody took it. */
+        var windowSurface: SurfaceView? = null
+
         /** The window focus the activity and its views were last told about. */
         var windowFocused = false
 
@@ -3122,6 +3125,7 @@ class GuestLauncher(
         // later one of two equal layers would win.
         surface.setZOrderMediaOverlay(true)
         surface.holder.addCallback(owner)
+        hosted.windowSurface = surface
         decor.addView(
             surface,
             ViewGroup.LayoutParams(
@@ -3130,6 +3134,12 @@ class GuestLauncher(
             ),
         )
         ArmbatLog.i(TAG, "window surface: taken by ${owner.javaClass.name}")
+    }
+
+    /** The other half of [stopHosted]; the platform brings the surface after onResume(). */
+    private fun showWindowSurface(hosted: Hosted) {
+        addWindowSurface(hosted)
+        hosted.windowSurface?.visibility = View.VISIBLE
     }
 
     private fun startHosted(hosted: Hosted) {
@@ -3150,7 +3160,7 @@ class GuestLauncher(
         lifecycle(hosted.activity, "onResume")
         hosted.resumed = true
         ArmbatLog.i(TAG, "lifecycle: onResume returned")
-        addWindowSurface(hosted)
+        showWindowSurface(hosted)
         // The archive's activity is a child of the host (see
         // GuestNatives.setActivityParent), so its own setRequestedOrientation()
         // reaches the host's window. On a device the manager keeps the
@@ -3298,8 +3308,7 @@ class GuestLauncher(
             hosted.resumed = false
         }
         if (hosted.started) {
-            lifecycle(hosted.activity, "onStop")
-            hosted.started = false
+            stopHosted(hosted)
         }
         if (this.hosted === hosted) {
             this.hosted = null
@@ -3308,6 +3317,17 @@ class GuestLauncher(
         hosted.frame.setOverlayActive(false)
         hosted.frame.importantForAccessibility =
             View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+    }
+
+    /**
+     * The platform destroys the surface of a window before onStop(). A covered
+     * activity stays attached here, so its surface would also lie above those of
+     * the activity on top.
+     */
+    private fun stopHosted(hosted: Hosted) {
+        hosted.windowSurface?.visibility = View.INVISIBLE
+        lifecycle(hosted.activity, "onStop")
+        hosted.started = false
     }
 
     /**
@@ -3334,8 +3354,7 @@ class GuestLauncher(
                 ArmbatLog.i(TAG, "destroy: paused ${hosted.info.name}")
             }
             if (hosted.started) {
-                lifecycle(hosted.activity, "onStop")
-                hosted.started = false
+                stopHosted(hosted)
             }
             lifecycle(hosted.activity, "onDestroy")
             ArmbatLog.i(TAG, "destroy: destroyed ${hosted.info.name}")
@@ -3810,8 +3829,13 @@ class GuestLauncher(
         } catch (error: Throwable) {
             failure = error
         }
-        windowFocus(hosted, true)
-        hosted.resumed = true
+        // The callback may have started or ended an activity, and this one is then
+        // covered or gone.
+        if (this.hosted === hosted) {
+            hosted.resumed = true
+            showWindowSurface(hosted)
+            windowFocus(hosted, true)
+        }
         if (failure == null) {
             ArmbatLog.i(TAG, "resumed: ${hosted.info.name} in ${since(start)} ms")
         } else {
