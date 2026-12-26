@@ -2259,8 +2259,7 @@ class GuestLauncher(
             GuestImage.mode(host, prepared.packageName),
             GuestImage.record(host, prepared.packageName),
         )
-        GuestBitmaps.opaqueAs565 =
-            prepared.targetSdk in 1 until Build.VERSION_CODES.ICE_CREAM_SANDWICH
+        GuestBitmaps.targetSdk = prepared.targetSdk
         val recordsFrames = PerfOverlay.Part.Fps in prepared.overlayParts ||
             PerfOverlay.Part.FrameTime in prepared.overlayParts
         GuestNatives.perfOverlay(prepared.perfOverlay && recordsFrames)
