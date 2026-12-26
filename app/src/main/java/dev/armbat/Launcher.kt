@@ -1898,6 +1898,7 @@ private fun refreshLabel(hz: Int): String =
 private fun imageModeLabel(mode: Int): String = when (mode) {
     GuestImage.MODE_SHARPEN -> stringResource(R.string.image_effect_sharpen)
     GuestImage.MODE_SMAA -> stringResource(R.string.image_effect_smaa)
+    GuestImage.MODE_XBRZ -> stringResource(R.string.image_effect_xbrz)
     else -> stringResource(R.string.image_effect_off)
 }
 
@@ -1914,6 +1915,7 @@ private fun ImageModeDialog(
             GuestImage.MODE_OFF to imageModeLabel(GuestImage.MODE_OFF),
             GuestImage.MODE_SHARPEN to imageModeLabel(GuestImage.MODE_SHARPEN),
             GuestImage.MODE_SMAA to imageModeLabel(GuestImage.MODE_SMAA),
+            GuestImage.MODE_XBRZ to imageModeLabel(GuestImage.MODE_XBRZ),
         ),
         selected = selected,
         onPick = onPick,
@@ -2054,6 +2056,7 @@ private fun PackageImageModeDialog(
             GuestImage.MODE_OFF to imageModeLabel(GuestImage.MODE_OFF),
             GuestImage.MODE_SHARPEN to imageModeLabel(GuestImage.MODE_SHARPEN),
             GuestImage.MODE_SMAA to imageModeLabel(GuestImage.MODE_SMAA),
+            GuestImage.MODE_XBRZ to imageModeLabel(GuestImage.MODE_XBRZ),
         ),
         selected = selected,
         onPick = onPick,

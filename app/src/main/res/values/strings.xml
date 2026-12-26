@@ -123,6 +123,7 @@
     <string name="image_effect_sharpen">Sharpen</string>
     <string name="image_effect_off">Off</string>
     <string name="image_effect_smaa">SMAA</string>
+    <string name="image_effect_xbrz">xBRZ</string>
     <string name="overlay_sections">Overlay sections</string>
     <string name="overlay_sections_count">%1$d of %2$d shown</string>
     <string name="overlay_section_label">VISIBLE SECTIONS</string>

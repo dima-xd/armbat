@@ -122,6 +122,7 @@
     <string name="image_effect_sharpen">Резкость</string>
     <string name="image_effect_off">Выкл.</string>
     <string name="image_effect_smaa">SMAA</string>
+    <string name="image_effect_xbrz">xBRZ</string>
     <string name="overlay_sections">Разделы оверлея</string>
     <string name="overlay_sections_count">Показано %1$d из %2$d</string>
     <string name="overlay_section_label">ОТОБРАЖАЕМЫЕ РАЗДЕЛЫ</string>

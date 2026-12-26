@@ -120,6 +120,7 @@
     <string name="image_effect_sharpen">锐化</string>
     <string name="image_effect_off">关闭</string>
     <string name="image_effect_smaa">SMAA</string>
+    <string name="image_effect_xbrz">xBRZ</string>
     <string name="overlay_sections">叠加层分区</string>
     <string name="overlay_sections_count">已显示 %1$d/%2$d</string>
     <string name="overlay_section_label">显示的分区</string>

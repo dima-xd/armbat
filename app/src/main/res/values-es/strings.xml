@@ -119,6 +119,7 @@
     <string name="image_effect_sharpen">Nitidez</string>
     <string name="image_effect_off">Desactivado</string>
     <string name="image_effect_smaa">SMAA</string>
+    <string name="image_effect_xbrz">xBRZ</string>
     <string name="overlay_sections">Secciones de la superposición</string>
     <string name="overlay_sections_count">%1$d de %2$d visibles</string>
     <string name="overlay_section_label">SECCIONES VISIBLES</string>
