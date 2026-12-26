@@ -42,6 +42,12 @@ add_executable(gles_binding_test gles_binding_test.cpp)
 target_link_libraries(gles_binding_test PRIVATE armbat_core armbat_warnings EGL GLESv3)
 target_compile_features(gles_binding_test PRIVATE cxx_std_20)
 
+# The output effect of an application that presents from Java, after its context
+# is replaced, against the device's own GLES driver.
+add_executable(image_context_test image_context_test.cpp)
+target_link_libraries(image_context_test PRIVATE armbat_core armbat_warnings EGL GLESv2)
+target_compile_features(image_context_test PRIVATE cxx_std_20)
+
 # The S3TC decoder against texels worked out by hand, and what a guest reads back
 # from the textures it uploads, against the device's own GLES driver.
 add_executable(s3tc_test s3tc_test.cpp)

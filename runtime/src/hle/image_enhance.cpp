@@ -7,9 +7,11 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <thread>
+#include <unordered_map>
 
 #include "armbat/log.h"
 #include "armbat/perf_stats.h"
@@ -498,6 +500,7 @@ struct Gl {
     bool ok = false;
     void (*BindFramebuffer)(unsigned, unsigned) = nullptr;
     void (*GenFramebuffers)(int, unsigned*) = nullptr;
+    unsigned char (*IsFramebuffer)(unsigned) = nullptr;
     void (*DeleteFramebuffers)(int, const unsigned*) = nullptr;
     void (*FramebufferTexture2D)(unsigned, unsigned, unsigned, unsigned, int) = nullptr;
     void (*FramebufferRenderbuffer)(unsigned, unsigned, unsigned, unsigned) = nullptr;
@@ -552,6 +555,7 @@ Gl LoadGl() {
     Gl gl;
     gl.BindFramebuffer = Entry<void (*)(unsigned, unsigned)>("glBindFramebuffer");
     gl.GenFramebuffers = Entry<void (*)(int, unsigned*)>("glGenFramebuffers");
+    gl.IsFramebuffer = Entry<unsigned char (*)(unsigned)>("glIsFramebuffer");
     gl.DeleteFramebuffers = Entry<void (*)(int, const unsigned*)>("glDeleteFramebuffers");
     gl.FramebufferTexture2D =
         Entry<void (*)(unsigned, unsigned, unsigned, unsigned, int)>("glFramebufferTexture2D");
@@ -651,6 +655,7 @@ bool HasExtension(Gl& gl, const char* name) {
 struct Egl {
     int (*QuerySurface)(void*, void*, int, int*) = nullptr;
     int (*GetConfigAttrib)(void*, void*, int, int*) = nullptr;
+    void* (*GetCurrentContext)() = nullptr;
 };
 
 Egl& EglTable() {
@@ -659,6 +664,7 @@ Egl& EglTable() {
         egl.QuerySurface = EglEntry<int (*)(void*, void*, int, int*)>("eglQuerySurface");
         egl.GetConfigAttrib =
             EglEntry<int (*)(void*, void*, int, int*)>("eglGetConfigAttrib");
+        egl.GetCurrentContext = EglEntry<void* (*)()>("eglGetCurrentContext");
         return egl;
     }();
     return table;
@@ -706,11 +712,22 @@ struct Smaa {
     Target weights_frame;
 };
 
+// The passes, built in the context they draw in: a name from another one is
+// nothing there, or an object of the guest's.
+struct Effect {
+    Program sharpen;
+    Smaa smaa;
+};
+
 // The window of an application that presents from Java. There is no
 // eglCreateWindowSurface on this path, so the container never learns the surface
 // and cannot hand the guest an offscreen frame the way the native path does; the
 // window is measured on the first presented frame and an offscreen target of the
 // same size is bound from then on, so the frame is never copied at all.
+struct JavaWindow {
+    Target target;
+    Effect effect;
+};
 
 struct State {
     Mode mode = Mode::Off;
@@ -724,8 +741,7 @@ struct State {
     // one thread, and a worker context drawing offscreen has nothing to present.
     std::thread::id owner{};
     Target target;
-    Program program;
-    Smaa smaa;
+    Effect effect;
 };
 
 State g_state;
@@ -773,8 +789,65 @@ thread_local bool t_presenting = false;
 // either and there is nothing to redirect the way SurfaceCreated does for a
 // native swap. The redirect still works, one step later: the first presented
 // frame tells the pass the size of the window, and from the next
-// glBindFramebuffer(0) on this thread the frame is drawn here instead.
-thread_local Target t_java;
+// glBindFramebuffer(0) the frame is drawn here instead. Kept by context, for the
+// whole process: a GLSurfaceView that comes back from a pause has a new one, and
+// a context can be released on one thread and made current on another.
+std::mutex g_java_mutex;
+std::unordered_map<void*, std::shared_ptr<JavaWindow>> g_java;
+
+// Counts the changes of g_java. A thread keeps its last answer until the count
+// moves, so binding a framebuffer takes no lock.
+std::atomic<std::uint64_t> g_java_changes{0};
+
+struct JavaCache {
+    void* context = nullptr;
+    std::uint64_t changes = 0;
+    std::shared_ptr<JavaWindow> window;
+};
+thread_local JavaCache t_java;
+
+// The Java window of the current context, or null. `create` adds a missing one.
+JavaWindow* FindJavaWindow(bool create = false) {
+    const std::uint64_t changes = g_java_changes.load(std::memory_order_acquire);
+    if (changes == 0 && !create) {
+        return nullptr;
+    }
+    void* const context = EglTable().GetCurrentContext();
+    if (context == nullptr) {
+        return nullptr;
+    }
+    if (t_java.context == context && t_java.changes == changes &&
+        (t_java.window != nullptr || !create)) {
+        return t_java.window.get();
+    }
+    const std::lock_guard<std::mutex> lock(g_java_mutex);
+    std::shared_ptr<JavaWindow>& window = g_java[context];
+    // An archive with a surface view of its own reports no new context, so the
+    // address alone does not prove that the objects are in this one.
+    const Gl& gl = Table();
+    if (window != nullptr && (window->target.framebuffer == 0 || gl.IsFramebuffer == nullptr ||
+                              gl.IsFramebuffer(window->target.framebuffer) == 0)) {
+        window = nullptr;
+        g_java_changes.fetch_add(1, std::memory_order_release);
+    }
+    if (window == nullptr && create) {
+        window = std::make_shared<JavaWindow>();
+        g_java_changes.fetch_add(1, std::memory_order_release);
+    }
+    t_java = {context, g_java_changes.load(std::memory_order_relaxed), window};
+    if (window == nullptr) {
+        g_java.erase(context);
+    }
+    return t_java.window.get();
+}
+
+// Forgets what was built in a context that is gone.
+void DropJavaWindow(void* context) {
+    const std::lock_guard<std::mutex> lock(g_java_mutex);
+    if (g_java.erase(context) != 0) {
+        g_java_changes.fetch_add(1, std::memory_order_release);
+    }
+}
 
 // Live contexts and the version each was created with. A share group may hold
 // several, and only the ones this module saw created are known; an unknown one
@@ -956,8 +1029,8 @@ void EndPass(Gl& gl) {
     gl.DrawArrays(kTriangles, 0, 3);
 }
 
-void DrawSharpened(Gl& gl, unsigned texture, int x, int y, int width, int height) {
-    const Program& program = g_state.program;
+void DrawSharpened(Gl& gl, const Program& program, unsigned texture, int x, int y, int width,
+                   int height) {
     BeginPass(gl, program, x, y, width, height);
     gl.Uniform2f(program.texel, 1.0f / static_cast<float>(width),
                  1.0f / static_cast<float>(height));
@@ -969,8 +1042,8 @@ void DrawSharpened(Gl& gl, unsigned texture, int x, int y, int width, int height
 // The edge mask. Writing zeros instead of discarding off-edge pixels is what
 // keeps the frame from needing a clear, and a clear would need the clear
 // colour saved and put back as well.
-void DrawEdgeMask(Gl& gl, unsigned texture, int width, int height) {
-    const Program& program = g_state.smaa.edges;
+void DrawEdgeMask(Gl& gl, const Smaa& smaa, unsigned texture, int width, int height) {
+    const Program& program = smaa.edges;
     BeginPass(gl, program, 0, 0, width, height);
     gl.Uniform2f(program.texel, 1.0f / static_cast<float>(width),
                  1.0f / static_cast<float>(height));
@@ -979,42 +1052,44 @@ void DrawEdgeMask(Gl& gl, unsigned texture, int width, int height) {
     EndPass(gl);
 }
 
-void DrawWeights(Gl& gl, unsigned mask, int width, int height) {
-    const Program& program = g_state.smaa.weights;
+void DrawWeights(Gl& gl, const Smaa& smaa, int width, int height) {
+    const Program& program = smaa.weights;
     BeginPass(gl, program, 0, 0, width, height);
     gl.Uniform2f(program.texel, 1.0f / static_cast<float>(width),
                  1.0f / static_cast<float>(height));
-    BindSampler(gl, 0, program.frame, mask);
-    BindSampler(gl, 1, program.area, g_state.smaa.area);
-    BindSampler(gl, 2, program.search, g_state.smaa.search);
+    BindSampler(gl, 0, program.frame, smaa.mask.color);
+    BindSampler(gl, 1, program.area, smaa.area);
+    BindSampler(gl, 2, program.search, smaa.search);
     EndPass(gl);
 }
 
-void DrawBlend(Gl& gl, unsigned texture, unsigned weights, int x, int y, int width,
+void DrawBlend(Gl& gl, const Smaa& smaa, unsigned texture, int x, int y, int width,
                int height) {
-    const Program& program = g_state.smaa.blend;
+    const Program& program = smaa.blend;
     BeginPass(gl, program, x, y, width, height);
     gl.Uniform2f(program.texel, 1.0f / static_cast<float>(width),
                  1.0f / static_cast<float>(height));
     BindSampler(gl, 0, program.frame, texture);
-    BindSampler(gl, 1, program.blend, weights);
+    BindSampler(gl, 1, program.blend, smaa.weights_frame.color);
     EndPass(gl);
 }
 
 // Draws the configured effect from `texture` into the window, which the caller
 // has already bound. SMAA leaves that binding alone: it renders its two
 // intermediate frames into targets of its own and ends by drawing into zero.
-void DrawEffect(Gl& gl, unsigned texture, int x, int y, int width, int height) {
+void DrawEffect(Gl& gl, const Effect& effect, unsigned texture, int x, int y, int width,
+                int height) {
     if (g_state.mode == Mode::Sharpen) {
-        DrawSharpened(gl, texture, x, y, width, height);
+        DrawSharpened(gl, effect.sharpen, texture, x, y, width, height);
         return;
     }
-    gl.BindFramebuffer(kFramebuffer, g_state.smaa.mask.framebuffer);
-    DrawEdgeMask(gl, texture, width, height);
-    gl.BindFramebuffer(kFramebuffer, g_state.smaa.weights_frame.framebuffer);
-    DrawWeights(gl, g_state.smaa.mask.color, width, height);
+    const Smaa& smaa = effect.smaa;
+    gl.BindFramebuffer(kFramebuffer, smaa.mask.framebuffer);
+    DrawEdgeMask(gl, smaa, texture, width, height);
+    gl.BindFramebuffer(kFramebuffer, smaa.weights_frame.framebuffer);
+    DrawWeights(gl, smaa, width, height);
     gl.BindFramebuffer(kFramebuffer, 0);
-    DrawBlend(gl, texture, g_state.smaa.weights_frame.color, x, y, width, height);
+    DrawBlend(gl, smaa, texture, x, y, width, height);
 }
 
 void ReleaseTarget(Gl& gl, Target& target) {
@@ -1217,8 +1292,7 @@ unsigned LinkProgram(Gl& gl, const char* fragment, const char* name) {
 // Compiles the pass. Answers false when the driver refuses it, in which case
 // the guest keeps the real backbuffer and the container is where it was before
 // this feature existed.
-bool EnsureProgram(Gl& gl) {
-    Program& program = g_state.program;
+bool EnsureProgram(Gl& gl, Program& program) {
     if (program.tried) {
         return program.id != 0;
     }
@@ -1280,8 +1354,7 @@ unsigned MakeLookup(Gl& gl, int width, int height, unsigned format,
 }
 
 // Builds the SMAA passes and the two frames they render into, once per size.
-bool EnsureSmaa(Gl& gl, int width, int height) {
-    Smaa& smaa = g_state.smaa;
+bool EnsureSmaa(Gl& gl, Smaa& smaa, int width, int height) {
     if (!smaa.tried) {
         smaa.tried = true;
         // The upload binds a texture, so it runs inside a snapshot like every
@@ -1336,11 +1409,11 @@ bool EnsureSmaa(Gl& gl, int width, int height) {
 }
 
 // Whether the effect the user chose is ready to draw.
-bool EnsureEffect(Gl& gl, int width, int height) {
+bool EnsureEffect(Gl& gl, Effect& effect, int width, int height) {
     if (g_state.mode == Mode::Sharpen) {
-        return EnsureProgram(gl);
+        return EnsureProgram(gl, effect.sharpen);
     }
-    return EnsureSmaa(gl, width, height);
+    return EnsureSmaa(gl, effect.smaa, width, height);
 }
 
 }  // namespace
@@ -1433,7 +1506,8 @@ unsigned FramebufferFor(unsigned requested) {
         // No window was ever created through the container: the application
         // presents from Java, and its frame is redirected once PresentNow() has
         // measured the window.
-        return t_java.ready ? t_java.framebuffer : requested;
+        const JavaWindow* const window = FindJavaWindow();
+        return window != nullptr && window->target.ready ? window->target.framebuffer : requested;
     }
     if (!Processable() || g_state.current != g_state.surface) {
         return requested;
@@ -1449,7 +1523,12 @@ unsigned FramebufferFor(unsigned requested) {
 }
 
 bool IsInternalFramebuffer(unsigned id) {
-    return id != 0 && (id == g_state.target.framebuffer || id == t_java.framebuffer);
+    if (id == 0) {
+        return false;
+    }
+    const JavaWindow* const window = FindJavaWindow();
+    return id == g_state.target.framebuffer ||
+           (window != nullptr && id == window->target.framebuffer);
 }
 
 // A swap is the one moment that proves the guest finished a frame in this
@@ -1529,7 +1608,7 @@ void Present(void* /*display*/, void* surface) {
         }
         return;
     }
-    if (!EnsureEffect(gl, g_state.target.width, g_state.target.height)) {
+    if (!EnsureEffect(gl, g_state.effect, g_state.target.width, g_state.target.height)) {
         return;
     }
     const Target& target = g_state.target;
@@ -1537,7 +1616,7 @@ void Present(void* /*display*/, void* surface) {
     DrawState saved;
     Capture(gl, saved, units);
     gl.BindFramebuffer(kFramebuffer, 0);
-    DrawEffect(gl, target.color, 0, 0, target.width, target.height);
+    DrawEffect(gl, g_state.effect, target.color, 0, 0, target.width, target.height);
     Restore(gl, saved, units);
     // One line, once: without it the log cannot tell a pass that runs from a
     // setting that never reached the window.
@@ -1583,13 +1662,19 @@ void PresentNow() {
     if (t_presenting) {
         return;
     }
-    if (t_java.failed) {
-        // The driver refused the redirect once; asking again every frame would
-        // cost more than the pass it replaces.
+    Gl& gl = Table();
+    if (!gl.ok || EglTable().GetCurrentContext == nullptr) {
         return;
     }
-    Gl& gl = Table();
-    if (!gl.ok) {
+    JavaWindow* const window = FindJavaWindow(true);
+    if (window == nullptr) {
+        return;
+    }
+    JavaWindow& java = *window;
+    Target& target = java.target;
+    if (target.failed) {
+        // The driver refused the redirect once; asking again every frame would
+        // cost more than the pass it replaces.
         return;
     }
     if (!ContextIsModern(gl)) {
@@ -1607,14 +1692,14 @@ void PresentNow() {
     }
     int bound = 0;
     gl.GetIntegerv(kFramebufferBinding, &bound);
-    if (bound != 0 && static_cast<unsigned>(bound) != t_java.framebuffer) {
+    if (bound != 0 && static_cast<unsigned>(bound) != target.framebuffer) {
         // Either the native path redirected the window and Present() sharpens it
         // on the swap, or the application ended its frame in a target of its
         // own. Reading the window in both cases would sharpen a picture that is
         // not the frame just drawn.
         return;
     }
-    if (!EnsureEffect(gl, width, height)) {
+    if (!EnsureEffect(gl, java.effect, width, height)) {
         return;
     }
     // Taking the window over, once and for all following frames. The binding is
@@ -1624,12 +1709,12 @@ void PresentNow() {
     // on this phone, no multisampling involved) leaves no other way to see the
     // frame at all. Deliberately outside the state capture: this binding is
     // meant to outlive the call.
-    const auto adopt = [&gl]() {
-        if (t_java.ready) {
-            gl.BindFramebuffer(kFramebuffer, t_java.framebuffer);
+    const auto adopt = [&gl, &target]() {
+        if (target.ready) {
+            gl.BindFramebuffer(kFramebuffer, target.framebuffer);
         }
     };
-    if (!t_java.ready) {
+    if (!target.ready) {
         // The window is measured here and taken over for every following frame.
         // This one is left exactly as the application presented it.
         DrawState saved;
@@ -1638,10 +1723,10 @@ void PresentNow() {
         int stencil = 0;
         gl.GetIntegerv(0x0d56 /* GL_DEPTH_BITS */, &depth);
         gl.GetIntegerv(0x0d57 /* GL_STENCIL_BITS */, &stencil);
-        const bool built = BuildTarget(gl, t_java, width, height, depth, stencil);
+        const bool built = BuildTarget(gl, target, width, height, depth, stencil);
         Restore(gl, saved);
         if (!built) {
-            t_java.failed = true;
+            target.failed = true;
             return;
         }
         ARMBAT_LOG_INFO("Armbat", "image: java window %dx%d taken over, %s from the next frame",
@@ -1650,17 +1735,17 @@ void PresentNow() {
         adopt();
         return;
     }
-    if (width != t_java.width || height != t_java.height) {
+    if (width != target.width || height != target.height) {
         // The window changed size, a rotation most likely. The target is rebuilt
         // on the next frame; this one stays the size it was drawn at.
         DrawState saved;
         Capture(gl, saved);
         gl.BindFramebuffer(kFramebuffer, 0);
-        ReleaseTarget(gl, t_java);
+        ReleaseTarget(gl, target);
         Restore(gl, saved);
         return;
     }
-    if (static_cast<unsigned>(bound) == t_java.framebuffer) {
+    if (static_cast<unsigned>(bound) == target.framebuffer) {
         // The frame this call ends really is this pass's frame: draw it into
         // the window the application is about to swap.
         t_presenting = true;
@@ -1668,7 +1753,7 @@ void PresentNow() {
         DrawState saved;
         Capture(gl, saved, units);
         gl.BindFramebuffer(kFramebuffer, 0);
-        DrawEffect(gl, t_java.color, x, y, width, height);
+        DrawEffect(gl, java.effect, target.color, x, y, width, height);
         Restore(gl, saved, units);
         t_presenting = false;
         static bool announced = false;
@@ -1692,13 +1777,17 @@ void Forget() {
     // No GL calls: the context these objects lived in is gone, and a delete
     // without a current context is undefined.
     g_state.target = Target{};
-    g_state.program = Program{};
-    g_state.smaa = Smaa{};
-    t_java = Target{};
+    g_state.effect = Effect{};
     g_state.surface = nullptr;
     g_state.current = nullptr;
     g_state.owner = std::thread::id{};
     t_version = 1;
+}
+
+void JavaContextCreated() {
+    if (EglTable().GetCurrentContext != nullptr) {
+        DropJavaWindow(EglTable().GetCurrentContext());
+    }
 }
 
 void ContextCreated(void* context, int client_version) {
@@ -1719,6 +1808,7 @@ void ContextCreated(void* context, int client_version) {
 }
 
 void ContextDestroyed(void* context) {
+    DropJavaWindow(context);
     const std::lock_guard<std::mutex> lock(g_context_mutex);
     for (ContextEntry& entry : g_context_versions) {
         if (entry.context == context) {
