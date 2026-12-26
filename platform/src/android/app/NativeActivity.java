@@ -23,6 +23,9 @@ import android.view.View;
 public class NativeActivity extends Activity implements SurfaceHolder.Callback2 {
     private static final String TAG = "Armbat";
 
+    private boolean hasWindow;
+    private boolean destroyed;
+
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
@@ -66,6 +69,13 @@ public class NativeActivity extends Activity implements SurfaceHolder.Callback2 
 
     @Override
     protected void onDestroy() {
+        // The native half frees its state in onDestroy, so the window goes first
+        // and nothing follows. The surface itself ends later, with the view.
+        if (hasWindow) {
+            hasWindow = false;
+            call("windowDestroyed", null, null);
+        }
+        destroyed = true;
         send(5);
         super.onDestroy();
     }
@@ -73,12 +83,17 @@ public class NativeActivity extends Activity implements SurfaceHolder.Callback2 
     @Override
     public void onWindowFocusChanged(boolean hasFocus) {
         super.onWindowFocusChanged(hasFocus);
-        send(6);
+        if (!destroyed) {
+            send(6);
+        }
     }
 
     @Override
     public void surfaceCreated(SurfaceHolder holder) {
-        call("windowCreated", Surface.class, holder.getSurface());
+        if (!destroyed) {
+            hasWindow = true;
+            call("windowCreated", Surface.class, holder.getSurface());
+        }
     }
 
     @Override
@@ -87,7 +102,9 @@ public class NativeActivity extends Activity implements SurfaceHolder.Callback2 
         // resized plus redraw needed. The engine is told the same way, once
         // surfaces exist and again whenever the window is re-laid out -- a
         // rotation is exactly that.
-        call("windowResized", null, null);
+        if (!destroyed) {
+            call("windowResized", null, null);
+        }
     }
 
     @Override
@@ -97,7 +114,10 @@ public class NativeActivity extends Activity implements SurfaceHolder.Callback2 
 
     @Override
     public void surfaceDestroyed(SurfaceHolder holder) {
-        call("windowDestroyed", null, null);
+        hasWindow = false;
+        if (!destroyed) {
+            call("windowDestroyed", null, null);
+        }
     }
 
     /**

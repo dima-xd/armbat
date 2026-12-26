@@ -3037,7 +3037,11 @@ class GuestLauncher(
         hosted.windowSurfaceAsked = true
         val decor = hosted.window.decorView as ViewGroup
         val owner = try {
-            HiddenApiBypass.invoke(decor.javaClass, decor, "willYouTakeTheSurface")
+            HiddenApiBypass.invoke(
+                Class.forName("com.android.internal.policy.DecorView"),
+                decor,
+                "willYouTakeTheSurface",
+            )
         } catch (error: ReflectiveOperationException) {
             ArmbatLog.w(TAG, "window surface: no owner to read: $error")
             null
@@ -3075,6 +3079,7 @@ class GuestLauncher(
         lifecycle(hosted.activity, "onResume")
         hosted.resumed = true
         ArmbatLog.i(TAG, "lifecycle: onResume returned")
+        addWindowSurface(hosted)
         // The archive's activity is a child of the host (see
         // GuestNatives.setActivityParent), so its own setRequestedOrientation()
         // reaches the host's window. On a device the manager keeps the
@@ -3138,7 +3143,6 @@ class GuestLauncher(
         // the virtual area while the guest still hit-tests from 0.
         frame.setOnApplyWindowInsetsListener { _, _ -> android.view.WindowInsets.CONSUMED }
         stage(LaunchStage.READY)
-        addWindowSurface(hosted)
         host.setContentView(frame)
         // The guest's window is on screen now; from here the platform may focus
         // the host and drive keys and touch into the archive (see launch).
