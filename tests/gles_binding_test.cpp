@@ -143,6 +143,9 @@ struct Triangle {
 struct Indices {
     std::uint16_t values[6] = {0, 0, 0, 0, 1, 2};
 };
+struct LateIndices {
+    std::uint16_t values[3] = {3, 4, 5};
+};
 
 }  // namespace
 
@@ -259,7 +262,28 @@ int main() {
         guest.Call(name, {GL_TRIANGLES, 3, GL_UNSIGNED_SHORT, indices + 6, 60000});
         Check(added && armbat::GraphicsRejectedBuffers() == before + 1, name);
     }
+    // A negative one: indices 3 to 5 for vertices 0 to 2.
+    const std::uint32_t late_indices = guest.Put(0x600, LateIndices{});
+    const auto based = [&](std::uint32_t address, std::int32_t base) {
+        Clear();
+        guest.Call("glDrawElementsBaseVertex", {GL_TRIANGLES, 3, GL_UNSIGNED_SHORT, address,
+                                                static_cast<std::uint32_t>(base)});
+        return Drawn();
+    };
+    const auto underflows = [&](std::uint32_t address) {
+        const std::uint64_t before = armbat::GraphicsRejectedBuffers();
+        return !based(address, -4) && armbat::GraphicsRejectedBuffers() == before + 1;
+    };
     guest.Call("glVertexAttribPointer", {0, 3, GL_FLOAT, 0, 0, triangle});
+    Check(based(late_indices, -3), "a negative one that stays in the array is drawn");
+    Check(underflows(late_indices), "one that ends before it is refused");
+    guest.Call("glBindBuffer", {GL_ELEMENT_ARRAY_BUFFER, guest.Name("glGenBuffers")});
+    guest.Call("glBufferData", {GL_ELEMENT_ARRAY_BUFFER, sizeof(LateIndices), late_indices,
+                                GL_STATIC_DRAW});
+    Check(based(0, -3), "the first one also with an element buffer");
+    Check(underflows(0), "and so is the second");
+    Check(underflows(2), "even for indices past the end of that buffer");
+    guest.Call("glBindBuffer", {GL_ELEMENT_ARRAY_BUFFER, 0});
 
     printf("an enabled array the program does not read\n");
     Clear();

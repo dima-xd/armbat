@@ -9,6 +9,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <limits>
 #include <memory>
 #include <mutex>
 #include <set>
@@ -59,6 +60,9 @@ namespace {
 // the 3.0 path then draws from textures that never received storage and presents
 // a black frame with no error anywhere in the log. Both libraries are asked, the
 // 3.0 one first.
+//
+// What they do not export is looked up as AOSP's EGL loader does it: from
+// eglGetProcAddress, then under the name with or without its OES suffix.
 void* GlSymbol(const char* name) {
     static void* es3 = dlopen("libGLESv3.so", RTLD_NOW | RTLD_LOCAL);
     static void* es2 = dlopen("libGLESv2.so", RTLD_NOW | RTLD_LOCAL);
@@ -70,6 +74,29 @@ void* GlSymbol(const char* name) {
     if (es2 != nullptr) {
         if (void* symbol = ::dlsym(es2, name)) {
             return symbol;
+        }
+    }
+    static void* egl = dlopen("libEGL.so", RTLD_NOW | RTLD_LOCAL);
+    static const auto get_proc_address =
+        egl != nullptr
+            ? reinterpret_cast<void* (*)(const char*)>(::dlsym(egl, "eglGetProcAddress"))
+            : nullptr;
+    if (get_proc_address != nullptr) {
+        if (void* symbol = get_proc_address(name)) {
+            return symbol;
+        }
+    }
+    std::string alias = name;
+    if (alias.ends_with("OES")) {
+        alias.resize(alias.size() - 3);
+    } else {
+        alias += "OES";
+    }
+    for (void* library : {es3, es2}) {
+        if (library != nullptr) {
+            if (void* symbol = ::dlsym(library, alias.c_str())) {
+                return symbol;
+            }
         }
     }
     // A missing entry point used to be indistinguishable from a call that did
@@ -801,6 +828,16 @@ struct StringCell {
     std::string text;
 };
 
+struct IndexRange {
+    std::uint32_t low = 0;
+    std::uint32_t high = 0;
+
+    void Include(const IndexRange& other) {
+        low = std::min(low, other.low);
+        high = std::max(high, other.high);
+    }
+};
+
 struct GlesState {
     std::mutex mutex;
     // Driver errors the container caused while answering the guest: the guest's
@@ -838,14 +875,14 @@ struct GlesState {
     // The three tables below are keyed by BufferKey: a buffer's name means
     // something in its share group only.
     std::unordered_map<std::uint64_t, Mapping> mappings;
-    // Largest index value an element buffer holds, per index width: a draw with
-    // client arrays has no other way to know how far the arrays are read.
-    struct IndexMax {
-        std::uint32_t bytes = 0;
-        std::uint32_t shorts = 0;
-        std::uint32_t words = 0;
+    // Smallest and largest index value an element buffer holds, per index width: a
+    // draw with client arrays has no other way to know which part of them is read.
+    struct IndexBounds {
+        IndexRange bytes;
+        IndexRange shorts;
+        IndexRange words;
     };
-    std::unordered_map<std::uint64_t, IndexMax> index_max;
+    std::unordered_map<std::uint64_t, IndexBounds> index_bounds;
     // The bytes of every element buffer, kept because a draw bounds the client
     // vertex arrays by the largest index *it* reads, and only the slice names
     // that. The largest value the buffer ever held is a different number: a
@@ -961,7 +998,7 @@ void ForgetLostGroups(GlesState& state) {
         return std::none_of(state.share_groups.begin(), state.share_groups.end(),
                             [&](const auto& seen) { return seen.second == group; });
     };
-    std::erase_if(state.index_max, lost);
+    std::erase_if(state.index_bounds, lost);
     std::erase_if(state.element_data, lost);
 }
 
@@ -1087,43 +1124,41 @@ private:
     bool ok_ = false;
 };
 
-// Largest index value in an element buffer, for every index width. A draw that
-// reads a client-side vertex array with an element buffer bound has no other way
-// to know how far that array is read: the driver resolves the indices itself.
-GlesState::IndexMax ScanIndexMax(const std::byte* data, std::size_t length) {
-    GlesState::IndexMax out;
-    if (data == nullptr) {
-        return out;
+// The range of `count` indices of `element` bytes each, 0 to 0 without any.
+IndexRange ScanIndices(const std::byte* data, std::size_t count, std::size_t element) {
+    if (data == nullptr || count == 0) {
+        return {};
     }
-    for (std::size_t i = 0; i < length; ++i) {
-        const auto value = static_cast<std::uint32_t>(data[i]);
-        if (value > out.bytes) {
-            out.bytes = value;
+    const auto scan = [&]<typename Index>(Index) {
+        Index low = std::numeric_limits<Index>::max();
+        Index high = 0;
+        for (std::size_t i = 0; i < count; ++i) {
+            Index value = 0;
+            std::memcpy(&value, data + i * sizeof(value), sizeof(value));
+            low = std::min(low, value);
+            high = std::max(high, value);
         }
-    }
-    for (std::size_t i = 0; i + 1 < length; i += 2) {
-        std::uint16_t value = 0;
-        std::memcpy(&value, data + i, sizeof(value));
-        if (value > out.shorts) {
-            out.shorts = value;
-        }
-    }
-    for (std::size_t i = 0; i + 3 < length; i += 4) {
-        std::uint32_t value = 0;
-        std::memcpy(&value, data + i, sizeof(value));
-        if (value > out.words) {
-            out.words = value;
-        }
-    }
-    return out;
+        return IndexRange{low, high};
+    };
+    return element == 1   ? scan(std::uint8_t{})
+           : element == 2 ? scan(std::uint16_t{})
+                          : scan(std::uint32_t{});
+}
+
+// The index range of an element buffer, for every index width. A draw that reads
+// a client-side vertex array with an element buffer bound has no other way to know
+// which part of that array is read: the driver resolves the indices itself.
+GlesState::IndexBounds ScanIndexBounds(const std::byte* data, std::size_t length) {
+    return {ScanIndices(data, length, 1), ScanIndices(data, length / 2, 2),
+            ScanIndices(data, length / 4, 4)};
 }
 
 // Keeps the element-buffer index bounds current. A draw that reads client-side
-// vertex arrays needs the largest index the buffer can hold; reading it back from
-// the driver at draw time would stall the pipeline, so the bound is taken when
-// the buffer is uploaded.
-void UpdateIndexMax(const std::shared_ptr<GlesState>& state, unsigned int target,
-                    std::size_t length, bool replace, const std::byte* data) {
+// vertex arrays needs the range of the indices the buffer can hold; reading it
+// back from the driver at draw time would stall the pipeline, so the bounds are
+// taken when the buffer is uploaded.
+void UpdateIndexBounds(const std::shared_ptr<GlesState>& state, unsigned int target,
+                       std::size_t length, bool replace, const std::byte* data) {
     if (target != 0x8893) {  // GL_ELEMENT_ARRAY_BUFFER
         return;
     }
@@ -1131,18 +1166,18 @@ void UpdateIndexMax(const std::shared_ptr<GlesState>& state, unsigned int target
     if (name == 0) {
         return;
     }
-    const GlesState::IndexMax scan = ScanIndexMax(data, length);
+    const GlesState::IndexBounds scan = ScanIndexBounds(data, length);
     const std::lock_guard lock(state->mutex);
-    GlesState::IndexMax& cell = state->index_max[BufferKey(ShareGroup(*state), name)];
+    GlesState::IndexBounds& cell = state->index_bounds[BufferKey(ShareGroup(*state), name)];
     if (replace) {
         cell = scan;
         return;
     }
-    // A partial update can only raise the bound: an over-estimate keeps the check
-    // valid, an under-estimate would let a bad index through unread.
-    if (scan.bytes > cell.bytes) cell.bytes = scan.bytes;
-    if (scan.shorts > cell.shorts) cell.shorts = scan.shorts;
-    if (scan.words > cell.words) cell.words = scan.words;
+    // A partial update can only widen the range: a range too wide keeps the check
+    // valid, one too narrow would let a bad index through unread.
+    cell.bytes.Include(scan.bytes);
+    cell.shorts.Include(scan.shorts);
+    cell.words.Include(scan.words);
 }
 
 // Keeps the copy of an element buffer current. The shadow is what makes the
@@ -1170,11 +1205,11 @@ void UpdateElementData(const std::shared_ptr<GlesState>& state, unsigned int tar
     }
 }
 
-// Largest index in the slice of an element buffer a draw reads, or false when the
+// Index range in the slice of an element buffer a draw reads, or false when the
 // container never saw that slice written.
 bool ScanElementSlice(const std::shared_ptr<GlesState>& state, unsigned int buffer,
                       std::size_t offset, int count, std::size_t index_size,
-                      std::uint64_t* max_index) {
+                      IndexRange* range) {
     if (buffer == 0 || index_size == 0 || count <= 0) {
         return false;
     }
@@ -1188,25 +1223,7 @@ bool ScanElementSlice(const std::shared_ptr<GlesState>& state, unsigned int buff
     if (offset > shadow.size() || length > shadow.size() - offset) {
         return false;
     }
-    const std::byte* bytes = shadow.data() + offset;
-    std::uint64_t largest = 0;
-    for (int i = 0; i < count; ++i) {
-        const std::byte* at = bytes + static_cast<std::size_t>(i) * index_size;
-        std::uint32_t value = 0;
-        if (index_size == 1) {
-            value = std::to_integer<unsigned char>(at[0]);
-        } else if (index_size == 2) {
-            std::uint16_t half = 0;
-            std::memcpy(&half, at, sizeof(half));
-            value = half;
-        } else {
-            std::memcpy(&value, at, sizeof(value));
-        }
-        if (value > largest) {
-            largest = value;
-        }
-    }
-    *max_index = largest;
+    *range = ScanIndices(shadow.data() + offset, static_cast<std::size_t>(count), index_size);
     return true;
 }
 
@@ -1421,9 +1438,9 @@ bool DrawReads(const ClientArray& array) {
 }
 
 // The driver dereferences a client-side array only when the draw runs, so the
-// check belongs here, with the largest vertex index the draw can reach.
+// check belongs here, with the first and the last vertex the draw can reach.
 bool ValidateDrawArrays(HleCall& call, GuestArena& arena, const std::vector<ClientArray>& arrays,
-                        const char* name, std::uint64_t max_index) {
+                        const char* name, std::int64_t first, std::int64_t last) {
     for (const ClientArray& array : arrays) {
         const std::size_t element = AttributeElementSize(static_cast<unsigned int>(array.type));
         if (element == 0 || array.size <= 0) {
@@ -1436,10 +1453,12 @@ bool ValidateDrawArrays(HleCall& call, GuestArena& arena, const std::vector<Clie
         const std::uint64_t stride =
             array.stride > 0 ? static_cast<std::uint64_t>(array.stride)
                              : static_cast<std::uint64_t>(array.size) * element;
-        const std::uint64_t length =
-            max_index * stride + static_cast<std::uint64_t>(array.size) * element;
+        const std::uint64_t length = static_cast<std::uint64_t>(std::max<std::int64_t>(last, 0)) *
+                                         stride +
+                                     static_cast<std::uint64_t>(array.size) * element;
+        // A vertex before the first one is not in the array at all.
         const bool mapped =
-            address + length <= 0xffffffffull &&
+            first >= 0 && address + length <= 0xffffffffull &&
             call.Mapped(address, static_cast<std::size_t>(length)) != nullptr;
         if (!mapped && DrawReads(array)) {
             RejectBuffer(name, address, static_cast<std::size_t>(length));
@@ -1449,10 +1468,10 @@ bool ValidateDrawArrays(HleCall& call, GuestArena& arena, const std::vector<Clie
     return true;
 }
 
-// Largest index in a guest-side index array, or false when the array cannot be
+// Index range of a guest-side index array, or false when the array cannot be
 // read. Only the legacy path (no element buffer) reaches this.
 bool ScanClientIndices(HleCall& call, std::uint32_t address, int count, unsigned int type,
-                       std::uint64_t* max_index) {
+                       IndexRange* range) {
     const std::size_t element = IndexSize(type);
     if (element == 0 || count <= 0) {
         return false;
@@ -1462,23 +1481,7 @@ bool ScanClientIndices(HleCall& call, std::uint32_t address, int count, unsigned
     if (indices == nullptr) {
         return false;
     }
-    std::uint64_t largest = 0;
-    for (int i = 0; i < count; ++i) {
-        std::uint32_t value = 0;
-        if (element == 1) {
-            value = static_cast<unsigned char>(indices[i]);
-        } else if (element == 2) {
-            std::uint16_t half = 0;
-            std::memcpy(&half, indices + static_cast<std::size_t>(i) * 2, sizeof(half));
-            value = half;
-        } else {
-            std::memcpy(&value, indices + static_cast<std::size_t>(i) * 4, sizeof(value));
-        }
-        if (value > largest) {
-            largest = value;
-        }
-    }
-    *max_index = largest;
+    *range = ScanIndices(indices, static_cast<std::size_t>(count), element);
     return true;
 }
 
@@ -1505,30 +1508,23 @@ bool FindMapping(GlesState& state, unsigned int target, GlesState::Mapping* mapp
     return false;
 }
 
-// Reads a range of the buffer bound to target. glGetBufferSubData is not on
-// every driver (this one does not export it), and mapping the same range is the
-// portable way to get the bytes out; without it a guest that maps a range for
-// reading gets zeros back and works on data it never wrote.
+// Reads a range of the buffer bound to target. GLES has no glGetBufferSubData, and
+// mapping the same range is the way to get the bytes out; without it a guest that
+// maps a range for reading gets zeros back and works on data it never wrote.
 bool ReadBackRange(unsigned int target, std::intptr_t offset, std::intptr_t length, void* out) {
-    const auto read_back =
-        Gl<void (*)(unsigned int, std::intptr_t, std::intptr_t, void*)>("glGetBufferSubData");
-    if (read_back != nullptr) {
-        read_back(target, offset, length, out);
-    } else {
-        const auto map = Gl<void* (*)(unsigned int, std::intptr_t, std::intptr_t, unsigned int)>(
-            "glMapBufferRange");
-        const auto unmap = Gl<unsigned char (*)(unsigned int)>("glUnmapBuffer");
-        if (map == nullptr || unmap == nullptr) {
-            return false;
-        }
-        const auto* source =
-            static_cast<const unsigned char*>(map(target, offset, length, 0x0001u /* READ */));
-        if (source == nullptr) {
-            return false;
-        }
-        std::memcpy(out, source, static_cast<std::size_t>(length));
-        unmap(target);
+    const auto map = Gl<void* (*)(unsigned int, std::intptr_t, std::intptr_t, unsigned int)>(
+        "glMapBufferRange");
+    const auto unmap = Gl<unsigned char (*)(unsigned int)>("glUnmapBuffer");
+    if (map == nullptr || unmap == nullptr) {
+        return false;
     }
+    const auto* source =
+        static_cast<const unsigned char*>(map(target, offset, length, 0x0001u /* READ */));
+    if (source == nullptr) {
+        return false;
+    }
+    std::memcpy(out, source, static_cast<std::size_t>(length));
+    unmap(target);
     // The read is the container's own call: an error it raises must not be left
     // for the guest to read as the answer to its next query.
     const auto take_error = Gl<unsigned int (*)(void)>("glGetError");
@@ -1571,7 +1567,7 @@ void UploadMappedRange(HleRegistry& registry, const std::shared_ptr<GlesState>& 
     }
     upload(target, mapping.offset + offset, length, bytes + offset);
     // An index written through the pointer bounds a draw like an uploaded one.
-    UpdateIndexMax(state, target, static_cast<std::size_t>(length), false, bytes + offset);
+    UpdateIndexBounds(state, target, static_cast<std::size_t>(length), false, bytes + offset);
     UpdateElementData(state, target, static_cast<std::size_t>(mapping.offset + offset),
                       static_cast<std::size_t>(length), false, bytes + offset);
     if (rebind) {
@@ -3104,7 +3100,7 @@ void RegisterGlesFunctions(HleRegistry& registry) {
                     released.push_back(found->second.cell);
                     state->mappings.erase(found);
                 }
-                state->index_max.erase(name);
+                state->index_bounds.erase(name);
                 state->element_data.erase(name);
             }
         }
@@ -3157,14 +3153,14 @@ void RegisterGlesFunctions(HleRegistry& registry) {
             }
             data = staged.bytes();
             function(call.Arg(0), size, data, call.Arg(3));
-            UpdateIndexMax(state, call.Arg(0), static_cast<std::size_t>(size), true,
-                           static_cast<const std::byte*>(data));
+            UpdateIndexBounds(state, call.Arg(0), static_cast<std::size_t>(size), true,
+                              static_cast<const std::byte*>(data));
             UpdateElementData(state, call.Arg(0), 0, static_cast<std::size_t>(size), true,
                               static_cast<const std::byte*>(data));
             return;
         }
         function(call.Arg(0), size, nullptr, call.Arg(3));
-        UpdateIndexMax(state, call.Arg(0), static_cast<std::size_t>(size), true, nullptr);
+        UpdateIndexBounds(state, call.Arg(0), static_cast<std::size_t>(size), true, nullptr);
         UpdateElementData(state, call.Arg(0), 0, static_cast<std::size_t>(size), true, nullptr);
     });
     registry.Add("glBufferSubData", [&registry, state](HleCall& call) {
@@ -3185,8 +3181,8 @@ void RegisterGlesFunctions(HleRegistry& registry) {
             return;
         }
         function(call.Arg(0), offset, size, staged.bytes());
-        UpdateIndexMax(state, call.Arg(0), static_cast<std::size_t>(size), false,
-                       static_cast<const std::byte*>(staged.bytes()));
+        UpdateIndexBounds(state, call.Arg(0), static_cast<std::size_t>(size), false,
+                          static_cast<const std::byte*>(staged.bytes()));
         UpdateElementData(state, call.Arg(0), static_cast<std::size_t>(offset),
                           static_cast<std::size_t>(size), false,
                           static_cast<const std::byte*>(staged.bytes()));
@@ -4403,10 +4399,9 @@ void RegisterGlesFunctions(HleRegistry& registry) {
             return;
         }
         if (count > 0) {
-            const std::uint64_t max_index = static_cast<std::uint64_t>(first) +
-                                            static_cast<std::uint64_t>(count - 1);
-            if (!ValidateDrawArrays(call, registry.Arena(), ClientArrays(), "glDrawArrays",
-                                    max_index)) {
+            const std::int64_t last = static_cast<std::int64_t>(first) + count - 1;
+            if (!ValidateDrawArrays(call, registry.Arena(), ClientArrays(), "glDrawArrays", first,
+                                    last)) {
                 return;
             }
         }
@@ -4429,48 +4424,42 @@ void RegisterGlesFunctions(HleRegistry& registry) {
         if (!ok) {
             return false;
         }
-        // Client-side attributes are read through the indices, so the largest
-        // index the draw can reach bounds the range they have to cover. With an
-        // element buffer that is the largest value in the slice of it this draw
-        // names; the largest value the buffer ever held is a different number,
+        // Client-side attributes are read through the indices, so the smallest and
+        // the largest index of the draw bound the range they have to cover. With an
+        // element buffer those are the values in the slice of it this draw names;
+        // the largest value the buffer ever held is a different number,
         // and using it refuses any draw that reuses a big buffer for a small
         // batch. Without an element buffer the guest's own index array is read.
         const std::vector<ClientArray> arrays =
             count > 0 ? ClientArrays() : std::vector<ClientArray>();
         if (!arrays.empty()) {
             bool bounded = false;
-            std::uint64_t max_index = 0;
+            IndexRange range;
             if (buffer != 0) {
                 bounded = ScanElementSlice(state, buffer, call.Arg(3), count, index_size,
-                                           &max_index);
+                                           &range);
                 if (!bounded) {
                     // A slice the container never saw written: fall back to the
-                    // upload-time bound, which over-estimates but still guards
+                    // upload-time bounds, which are too wide but still guard
                     // the host read.
-                    GlesState::IndexMax bounds;
-                    bool known = false;
-                    {
-                        const std::lock_guard lock(state->mutex);
-                        const auto found =
-                            state->index_max.find(BufferKey(ShareGroup(*state), buffer));
-                        if (found != state->index_max.end()) {
-                            bounds = found->second;
-                            known = true;
-                        }
-                    }
-                    if (known) {
-                        max_index = index_size == 1 ? bounds.bytes
-                                    : index_size == 2 ? bounds.shorts
-                                                      : bounds.words;
+                    const std::lock_guard lock(state->mutex);
+                    const auto found =
+                        state->index_bounds.find(BufferKey(ShareGroup(*state), buffer));
+                    if (found != state->index_bounds.end()) {
+                        const GlesState::IndexBounds& bounds = found->second;
+                        range = index_size == 1   ? bounds.bytes
+                                : index_size == 2 ? bounds.shorts
+                                                  : bounds.words;
                         bounded = true;
                     }
                 }
             } else {
-                bounded = ScanClientIndices(call, call.Arg(3), count, call.Arg(2), &max_index);
+                bounded = ScanClientIndices(call, call.Arg(3), count, call.Arg(2), &range);
             }
-            const std::int64_t last = static_cast<std::int64_t>(max_index) + base_vertex;
-            if (bounded && !ValidateDrawArrays(call, registry.Arena(), arrays, name,
-                                               last > 0 ? static_cast<std::uint64_t>(last) : 0)) {
+            if (bounded &&
+                !ValidateDrawArrays(call, registry.Arena(), arrays, name,
+                                    static_cast<std::int64_t>(range.low) + base_vertex,
+                                    static_cast<std::int64_t>(range.high) + base_vertex)) {
                 return false;
             }
         }
