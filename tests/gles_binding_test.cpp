@@ -477,6 +477,21 @@ int main() {
     glClear(GL_COLOR_BUFFER_BIT);
     guest.Call("glReadPixels", {0, 0, 4, 1, GL_RGBA, GL_UNSIGNED_BYTE, 0});
     Check(keeps(GL_PIXEL_PACK_BUFFER, 0xffffffff), "by glReadPixels keeps what it wrote");
+    const void* const busy = glMapBufferRange(GL_PIXEL_PACK_BUFFER, 0, 16, GL_MAP_READ_BIT);
+    Check(busy != nullptr && guest.Call("glMapBufferRange", {GL_PIXEL_PACK_BUFFER, 0, 16,
+                                                             GL_MAP_WRITE_BIT}) == 0,
+          "and is not mapped when that cannot be read back");
+    glUnmapBuffer(GL_PIXEL_PACK_BUFFER);
+    while (glGetError() != GL_NO_ERROR) {
+    }
+    const auto replace = [&](GLenum target) {
+        guest.Call("glBufferData",
+                   {target, 16, guest.Put(0x700, std::array<std::uint32_t, 4>{}), GL_STREAM_READ});
+    };
+    replace(GL_PIXEL_PACK_BUFFER);
+    // Written past the container, so only a read back would find it.
+    glBufferSubData(GL_PIXEL_PACK_BUFFER, 0, 16, std::array{1u, 1u, 1u, 1u}.data());
+    Check(keeps(GL_PIXEL_PACK_BUFFER, 0), "and is not read back once glBufferData replaced it");
     guest.Call("glBindBuffer", {GL_PIXEL_PACK_BUFFER, 0});
 
     const char* const captured[] = {"gl_Position"};
@@ -488,10 +503,16 @@ int main() {
     glVertexAttrib4f(0, 1, 1, 1, 1);
     const std::uint32_t feedback = zeroed(GL_TRANSFORM_FEEDBACK_BUFFER);
     guest.Call("glBindBufferBase", {GL_TRANSFORM_FEEDBACK_BUFFER, 0, feedback});
-    guest.Call("glBeginTransformFeedback", {GL_POINTS});
-    guest.Call("glDrawArrays", {GL_POINTS, 0, 1});
-    guest.Call("glEndTransformFeedback", {});
+    const auto run_capture = [&] {
+        guest.Call("glBeginTransformFeedback", {GL_POINTS});
+        guest.Call("glDrawArrays", {GL_POINTS, 0, 1});
+        guest.Call("glEndTransformFeedback", {});
+    };
+    run_capture();
     Check(keeps(GL_TRANSFORM_FEEDBACK_BUFFER, kOne), "by transform feedback too");
+    replace(GL_TRANSFORM_FEEDBACK_BUFFER);
+    run_capture();
+    Check(keeps(GL_TRANSFORM_FEEDBACK_BUFFER, kOne), "also into new storage while it is bound");
     guest.Call("glBindBufferBase", {GL_TRANSFORM_FEEDBACK_BUFFER, 0, 0});
 
     const char* const fill_with_ones =
