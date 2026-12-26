@@ -6250,6 +6250,7 @@ void RegisterGlesFunctions(HleRegistry& registry) {
             });
         };
         add_name_array("glGenVertexArrays", "glDeleteVertexArrays");
+        add_name_array("glGenVertexArraysOES", "glDeleteVertexArraysOES");
         add_name_array("glGenSamplers", "glDeleteSamplers");
         add_name_array("glGenQueries", "glDeleteQueries");
         add_name_array("glGenTransformFeedbacks", "glDeleteTransformFeedbacks");

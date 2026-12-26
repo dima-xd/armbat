@@ -200,6 +200,18 @@ int main() {
     Check(BlendsThroughOesNames(guest), "set the state of a GLES 1.x context");
     eglMakeCurrent(display, surface, surface, first);
 
+    printf("the OES vertex array calls\n");
+    const std::uint32_t one = guest.Name("glGenVertexArraysOES");
+    const std::uint32_t two = guest.Name("glGenVertexArraysOES");
+    Check(one != 0 && two != 0 && one != two, "name a new object each time");
+    guest.Call("glBindVertexArrayOES", {two});
+    int bound = 0;
+    glGetIntegerv(GL_VERTEX_ARRAY_BINDING, &bound);
+    Check(bound != 0 && static_cast<std::uint32_t>(bound) == two, "bind that object");
+    guest.Call("glDeleteVertexArraysOES", {1, guest.Put(0, two)});
+    glGetIntegerv(GL_VERTEX_ARRAY_BINDING, &bound);
+    Check(two != 0 && bound == 0 && glIsVertexArray(two) == GL_FALSE, "delete it");
+
     printf("a vertex array object brings its own element buffer\n");
     const std::uint32_t object = guest.Name("glGenVertexArrays");
     const std::uint32_t vertices = guest.Name("glGenBuffers");
