@@ -165,20 +165,24 @@ object GuestStorage {
             if (left != 0) {
                 ArmbatLog.w("Armbat", "$left files stay in $data/external, moved all: $placed")
             }
+        } else if (!placed) {
+            ArmbatLog.w("Armbat", "external files could not move to $own, tried again next time")
         }
         ensure(packageName)
     }
 
     /** Whether the decision stands. Without it the next start tries again. */
     internal fun placeExternal(data: File, own: File, composes: () -> Boolean): Boolean {
+        data.mkdirs()
         if (own.isDirectory) {
             if (!mergeExternal(data, own)) {
                 return false
             }
-        } else {
-            moveExternal(data, own, composes)
+        } else if (needsMove(data, composes) && !moveExternal(data, own)) {
+            // What gets into the old tree until then must not rule the move out.
+            runCatching { File(data, IMPORTED).createNewFile() }
+            return false
         }
-        data.mkdirs()
         runCatching { File(data, PLACED).createNewFile() }
         File(data, IMPORTED).delete()
         return true
@@ -209,26 +213,36 @@ object GuestStorage {
     }
 
     /**
-     * Makes [own] the external tree of a game that builds the path itself.
+     * Whether a game builds the path itself and has nothing that ties it to the
+     * old tree.
      *
      * A game that has files in the old tree keeps it: it may have saved the
      * absolute path, and N.O.V.A. 3 asks for its download again when that path
-     * is gone. Files from [markImport] have no such history and move along.
+     * is gone. Files from [markImport] have no such history and move along. A
+     * game with a whole data pack in its private files finds it there today and
+     * is left alone.
+     */
+    private fun needsMove(data: File, composes: () -> Boolean): Boolean {
+        val external = File(data, "external")
+        if (!File(data, IMPORTED).exists() && external.walkTopDown().any { it.isFile }) {
+            return false
+        }
+        val files = File(data, "files")
+        return files.walkTopDown().filter { it.isFile }.sumOf { it.length() } <= MAX_COPY &&
+            composes()
+    }
+
+    /**
+     * Makes [own] the external tree. False when that failed, and [own] is not
+     * there then.
      *
      * The composed path reached the private files until now, and nothing tells
-     * which of the two trees a file there was meant for, so they are copied. A
-     * game with a whole data pack there finds it today and is left alone.
+     * which of the two trees a file there was meant for, so they are copied.
      */
-    internal fun moveExternal(data: File, own: File, composes: () -> Boolean): Boolean {
+    private fun moveExternal(data: File, own: File): Boolean {
         val files = File(data, "files")
         val external = File(data, "external")
         val imported = File(data, IMPORTED).exists()
-        if ((!imported && external.walkTopDown().any { it.isFile }) ||
-            files.walkTopDown().filter { it.isFile }.sumOf { it.length() } > MAX_COPY ||
-            !composes()
-        ) {
-            return false
-        }
         // Imported files can be large: their folder itself becomes the new one.
         val part = if (imported) external else File("${own.path}.part")
         if (!imported) {

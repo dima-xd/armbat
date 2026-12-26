@@ -31,7 +31,7 @@ class GuestStorageTest {
         val save = write("files/saves/slot1.dat", 10)
         File(data, "external/files").mkdirs()
 
-        assertTrue(GuestStorage.moveExternal(data, own) { true })
+        assertTrue(GuestStorage.placeExternal(data, own) { true })
 
         assertEquals(10, File(own, "files/saves/slot1.dat").length())
         assertTrue(save.exists())
@@ -40,20 +40,21 @@ class GuestStorageTest {
 
     @Test
     fun startsEmptyWithoutPrivateFiles() {
-        assertTrue(GuestStorage.moveExternal(data, own) { true })
+        assertTrue(GuestStorage.placeExternal(data, own) { true })
         assertTrue(File(own, "files").isDirectory)
     }
 
     @Test
     fun leavesOtherGamesAlone() {
-        assertFalse(GuestStorage.moveExternal(data, own) { false })
+        assertTrue(GuestStorage.placeExternal(data, own) { false })
         assertFalse(own.exists())
+        assertTrue(placed())
     }
 
     @Test
     fun leavesAGameWithExternalFilesAlone() {
         write("external/files/pack.bin", 10)
-        assertFalse(GuestStorage.moveExternal(data, own) { true })
+        assertTrue(GuestStorage.placeExternal(data, own) { true })
         assertFalse(own.exists())
     }
 
@@ -64,7 +65,7 @@ class GuestStorageTest {
         write("files/slot1.dat", 10)
         GuestStorage.markImport(data)
 
-        assertTrue(GuestStorage.moveExternal(data, own) { true })
+        assertTrue(GuestStorage.placeExternal(data, own) { true })
 
         assertEquals(33L * 1024 * 1024, File(own, "files/pack.bin").length())
         assertEquals(10, File(own, "files/slot1.dat").length())
@@ -75,15 +76,17 @@ class GuestStorageTest {
     fun leavesImportedFilesOfOtherGamesAlone() {
         GuestStorage.markImport(data)
         val pack = write("external/files/pack.bin", 10)
-        assertFalse(GuestStorage.moveExternal(data, own) { false })
+        assertTrue(GuestStorage.placeExternal(data, own) { false })
         assertTrue(pack.exists())
+        assertFalse(own.exists())
     }
 
     @Test
     fun anImportIntoAGameWithFilesIsNotMarked() {
         write("external/files/pack.bin", 10)
         GuestStorage.markImport(data)
-        assertFalse(GuestStorage.moveExternal(data, own) { true })
+        assertTrue(GuestStorage.placeExternal(data, own) { true })
+        assertFalse(own.exists())
     }
 
     private fun existing(name: String, size: Int) =
@@ -167,6 +170,56 @@ class GuestStorageTest {
     }
 
     @Test
+    fun aMoveThatFailsIsTriedAgain() {
+        val save = write("files/save.dat", 10)
+        val inTheWay = own.parentFile!!.apply { writeBytes(ByteArray(1)) }
+
+        assertFalse(GuestStorage.placeExternal(data, own) { true })
+
+        assertTrue(save.exists())
+        assertFalse(GuestStorage.isPlaced(data, own))
+
+        // The game ran, or an import came, before the next try.
+        write("external/files/pack.bin", 10)
+        inTheWay.delete()
+        assertTrue(GuestStorage.placeExternal(data, own) { true })
+
+        assertEquals(10, File(own, "files/save.dat").length())
+        assertEquals(10, File(own, "files/pack.bin").length())
+        assertTrue(placed())
+        assertFalse(waiting())
+    }
+
+    @Test
+    fun aFailedMoveOfANewGameIsRemembered() {
+        val inTheWay = own.parentFile!!.apply { writeBytes(ByteArray(1)) }
+        assertFalse(GuestStorage.placeExternal(data, own) { true })
+        write("external/files/pack.bin", 10)
+        inTheWay.delete()
+        assertTrue(GuestStorage.placeExternal(data, own) { true })
+        assertEquals(10, File(own, "files/pack.bin").length())
+    }
+
+    @Test
+    fun anImportThatCannotMoveIsTriedAgain() {
+        GuestStorage.markImport(data)
+        val pack = write("external/files/pack.bin", 10)
+        val inTheWay = own.parentFile!!.apply { writeBytes(ByteArray(1)) }
+
+        assertFalse(GuestStorage.placeExternal(data, own) { true })
+
+        assertTrue(pack.exists())
+        assertFalse(placed())
+        assertTrue(waiting())
+
+        inTheWay.delete()
+        assertTrue(GuestStorage.placeExternal(data, own) { true })
+        assertEquals(10, File(own, "files/pack.bin").length())
+        assertTrue(placed())
+        assertFalse(waiting())
+    }
+
+    @Test
     fun anImportIsPlacedWithoutAFolderToJoin() {
         GuestStorage.markImport(data)
         write("external/files/pack.bin", 10)
@@ -181,7 +234,7 @@ class GuestStorageTest {
     @Test
     fun leavesAGameWithADataPackAlone() {
         write("files/pack.bin", 33L * 1024 * 1024)
-        assertFalse(GuestStorage.moveExternal(data, own) { true })
+        assertTrue(GuestStorage.placeExternal(data, own) { true })
         assertFalse(own.exists())
     }
 }
