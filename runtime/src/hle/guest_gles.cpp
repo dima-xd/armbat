@@ -6259,9 +6259,13 @@ void RegisterGlesFunctions(HleRegistry& registry) {
     // pointer over. Without these the shim exports the entry point, the call
     // succeeds, and the engine binds object zero because no name was written.
     {
-        const auto add_name_array = [&registry](const char* gen_name, const char* del_name) {
-            const auto gen = Gl<void (*)(int, unsigned int*)>(gen_name);
-            const auto del = Gl<void (*)(int, const unsigned int*)>(del_name);
+        const auto add_name_array = [&registry](const char* gen_name, const char* del_name,
+                                                 const char* host_gen = nullptr,
+                                                 const char* host_del = nullptr) {
+            const auto gen = Gl<void (*)(int, unsigned int*)>(host_gen != nullptr ? host_gen
+                                                                                   : gen_name);
+            const auto del = Gl<void (*)(int, const unsigned int*)>(host_del != nullptr ? host_del
+                                                                                         : del_name);
             const std::string gen_id = gen_name;
             const std::string del_id = del_name;
             registry.Add(gen_name, [gen, gen_id](HleCall& call) {
@@ -6296,10 +6300,17 @@ void RegisterGlesFunctions(HleRegistry& registry) {
             });
         };
         add_name_array("glGenVertexArrays", "glDeleteVertexArrays");
+        // OES/EXT aliases are what ES 2 engines call; left stubbed they never
+        // write a name and every object collapses onto zero.
+        add_name_array("glGenVertexArraysOES", "glDeleteVertexArraysOES",
+                       "glGenVertexArrays", "glDeleteVertexArrays");
         add_name_array("glGenSamplers", "glDeleteSamplers");
         add_name_array("glGenQueries", "glDeleteQueries");
+        add_name_array("glGenQueriesEXT", "glDeleteQueriesEXT", "glGenQueries", "glDeleteQueries");
         add_name_array("glGenTransformFeedbacks", "glDeleteTransformFeedbacks");
         add_name_array("glGenProgramPipelines", "glDeleteProgramPipelines");
+        add_name_array("glGenProgramPipelinesEXT", "glDeleteProgramPipelinesEXT",
+                       "glGenProgramPipelines", "glDeleteProgramPipelines");
     }
 
     // Unity 5 skins on ES 3 with transform feedback: a vertex pass writes the
