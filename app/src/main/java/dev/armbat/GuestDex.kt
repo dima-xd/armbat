@@ -92,7 +92,7 @@ import java.util.zip.ZipFile
 object GuestDex {
 
     /** Bump when the rewrite rules or the cache layout change. */
-    private const val CACHE_VERSION = 45
+    private const val CACHE_VERSION = 47
 
     private const val CACHE_MARKER = ".ok"
     private const val DEX_CLASS_LOADER_CLASS = "Ldalvik/system/DexClassLoader;"
@@ -165,6 +165,9 @@ object GuestDex {
     private val BITMAP_OPTIONS = mapOf(
         "Landroid/graphics/BitmapFactory\$Options;" to "Ldev/armbat/GuestBitmaps\$Options;",
     )
+
+    private const val WEB_SETTINGS_CLASS = "Landroid/webkit/WebSettings;"
+    private const val GUEST_USER_AGENT = "Ldev/armbat/GuestUserAgent;"
 
     private const val CONNECTIVITY_MANAGER_CLASS = "Landroid/net/ConnectivityManager;"
     private const val GUEST_CONNECTIVITY = "Ldev/armbat/GuestConnectivity;"
@@ -413,6 +416,7 @@ object GuestDex {
                     ENVIRONMENT_CLASS,
                     ACTIVITY_THREAD_CLASS,
                     DEX_CLASS_LOADER_CLASS,
+                    WEB_SETTINGS_CLASS,
                     CONNECTIVITY_MANAGER_CLASS,
                     DISPLAY_CLASS,
                     EGL10_CLASS,
@@ -993,6 +997,8 @@ object GuestDex {
      *   [GuestCrypto] falls back to whichever provider still implements it.
      * BitmapFactory: an archive that reads the pixels may expect the format
      *   old platforms decoded to; see [GuestBitmaps].
+     * WebSettings.getDefaultUserAgent: waits for the main thread, which can be
+     *   waiting for the caller. [GuestUserAgent] notices.
      *
      * The replacement keeps the same name and prototype, so the call site
      * needs no other change.
@@ -1020,6 +1026,8 @@ object GuestDex {
                 }
             BITMAP_FACTORY_CLASS ->
                 GUEST_BITMAPS.takeIf { readsPixels && reference.name in BITMAP_DECODERS }
+            WEB_SETTINGS_CLASS ->
+                GUEST_USER_AGENT.takeIf { reference.name == "getDefaultUserAgent" }
             else -> null
         } ?: return null
         val target = ImmutableMethodReference(
