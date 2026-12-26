@@ -36,6 +36,7 @@
 #include "armbat/hle.h"
 #include "armbat/image_enhance.h"
 #include "armbat/jni_bridge.h"
+#include "armbat/perf_stats.h"
 
 namespace {
 
@@ -1627,6 +1628,11 @@ Java_dev_armbat_GuestNatives_imageEnhance(JNIEnv* env, jclass /*self*/, jint mod
     armbat::image::ProbeFile(StringOf(env, probe_path).c_str());
 }
 
+extern "C" JNIEXPORT void JNICALL
+Java_dev_armbat_GuestNatives_imageMode(JNIEnv* /*env*/, jclass /*self*/, jint mode) {
+    armbat::image::SetMode(mode);
+}
+
 // Called from GuestPresent, which the archive's own EGL code reaches through a
 // call injected into its dex. An application that presents from Java has no
 // window this process ever saw, so the finished frame is sharpened here, on the
@@ -1634,6 +1640,30 @@ Java_dev_armbat_GuestNatives_imageEnhance(JNIEnv* env, jclass /*self*/, jint mod
 extern "C" JNIEXPORT void JNICALL
 Java_dev_armbat_GuestPresent_nativePresent(JNIEnv* /*env*/, jobject /*self*/) {
     armbat::image::PresentNow();
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_dev_armbat_GuestNatives_perfOverlay(JNIEnv* /*env*/, jclass /*self*/, jboolean enabled) {
+    armbat::perf::Configure(enabled == JNI_TRUE);
+}
+
+extern "C" JNIEXPORT jint JNICALL
+Java_dev_armbat_GuestNatives_perfFrames(JNIEnv* env, jclass /*self*/, jlongArray out) {
+    if (out == nullptr) {
+        return 0;
+    }
+    const jsize capacity = env->GetArrayLength(out);
+    if (capacity <= 0) {
+        return 0;
+    }
+    jlong* elements = env->GetLongArrayElements(out, nullptr);
+    if (elements == nullptr) {
+        return 0;
+    }
+    const int count =
+        armbat::perf::Snapshot(reinterpret_cast<int64_t*>(elements), capacity);
+    env->ReleaseLongArrayElements(out, elements, 0);
+    return count;
 }
 
 // Guest dex that asks for a direct buffer gets its bytes from the guest arena.

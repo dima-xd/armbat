@@ -998,6 +998,8 @@ struct JniBridge::Impl {
         std::byte* host = nullptr;
         std::uint32_t guest = 0;
         std::uint64_t capacity = 0;
+        // Guest block size; stays fixed when a smaller buffer reuses it.
+        std::uint64_t block = 0;
         // Handed to the guest and not yet fully written back. Only these are
         // written back.
         // A mirror the guest did not ask for holds whatever Java had when it was
@@ -1039,6 +1041,8 @@ struct JniBridge::Impl {
     }
     // Handed out by this thread and not yet written back.
     static inline thread_local std::size_t mirror_pending = 0;
+    // Set once this thread creates or adopts a mirror; stale true only costs a scan.
+    static inline thread_local bool mirror_owned = false;
     std::vector<DirectMirror> mirrors;
     ARMBAT_LOCKABLE(std::mutex, mirrors_mutex);
     // Buffers are pinned, so every one of them holds its memory until the world
@@ -1051,6 +1055,10 @@ struct JniBridge::Impl {
     // every guest JNI call takes.
     std::atomic<std::size_t> mirror_count{0};
     bool mirror_refused = false;
+    // Direct-mirror blocks are pinned for the run, so they live outside the
+    // guest heap in a lazy-mapped range guests never map themselves.
+    static constexpr std::uint64_t kMirrorBlockAlign = 0x10000u;
+    std::uint32_t mirror_next = GuestArena::kMirrorBase;  // guarded by mirrors_mutex
 
     // Re-entrant on one thread. RegisterExports binds Java_* symbols by asking
     // the guest loader for their classes, and Class.forName runs static
@@ -2015,43 +2023,51 @@ struct JniBridge::Impl {
 
     // ---- direct buffers ---------------------------------------------------
 
-    // Finds a mirror that has nothing left to mirror, for a new buffer of the
-    // same size to take over.
-    //
-    // A mirror is spent when nobody is in a call with it and its host range is
-    // gone: MediaCodec unmaps the buffers of a decoder it has torn down, and
-    // the engine that failed to set one up builds another and asks for fresh
-    // buffers at fresh addresses, so the old copies would sit in the heap for
-    // the rest of the run. Four attempts at a 7 MiB buffer is 28 MiB of a
-    // 64 MiB heap, and the attempt after that gets nothing.
-    //
-    // The block is handed to the new buffer rather than back to the heap. The
-    // guest may still hold its address, and a later allocation landing there
-    // would be far worse than reading a copy of another buffer of the same
-    // shape. Only reached when the heap has already refused, so a run that
-    // never comes under pressure never pays for any of this.
-    //
-    // Caller holds mirrors_mutex.
-    DirectMirror* SpentMirror(JNIEnv* env, std::uint64_t capacity) {
+    // Finds a spent mirror with a block that fits, smallest first; caller holds mirrors_mutex.
+    // The block stays in the mirror table so a stale guest address never overlaps heap.
+    DirectMirror* SpentMirror(JNIEnv* env, std::uint64_t bytes_needed) {
+        DirectMirror* best = nullptr;
         for (DirectMirror& mirror : mirrors) {
-            if (mirror.handed_out || mirror.capacity != capacity || mirror.host == nullptr) {
+            if (mirror.handed_out || mirror.block < bytes_needed || mirror.host == nullptr) {
                 continue;
             }
-            // Every page is asked, not just the ends: a copy that stops speaks
-            // only for the page it stopped at, and one the kernel refused says
-            // nothing at all, so neither makes a mirror spent. A buffer that is
-            // still mapped answers on its first page, and this runs only once
-            // the heap has refused.
+            if (best != nullptr && mirror.block >= best->block) {
+                continue;
+            }
+            // Every page is asked: a short copy speaks only for the page it stopped at.
             if (!NothingReachable(mirror.host, static_cast<std::size_t>(mirror.capacity))) {
                 continue;
             }
-            if (mirror.ref != nullptr) {
-                env->DeleteGlobalRef(mirror.ref);
-                mirror.ref = nullptr;
+            best = &mirror;
+            if (mirror.block == bytes_needed) {
+                break;
             }
-            return &mirror;
         }
-        return nullptr;
+        if (best == nullptr) {
+            return nullptr;
+        }
+        if (best->ref != nullptr) {
+            env->DeleteGlobalRef(best->ref);
+            best->ref = nullptr;
+        }
+        return best;
+    }
+
+    // Bump-allocates a page-aligned block for a pinned mirror; caller holds
+    // mirrors_mutex. Blocks are mapped once and never unmapped.
+    std::uint32_t AllocateMirrorBlock(std::uint64_t bytes, std::uint64_t* block) {
+        const std::uint64_t rounded = (bytes + kMirrorBlockAlign - 1) & ~(kMirrorBlockAlign - 1);
+        if (bytes == 0 || rounded < bytes ||
+            rounded > static_cast<std::uint64_t>(GuestArena::kMirrorEnd) - mirror_next) {
+            return 0;
+        }
+        const std::uint32_t guest = mirror_next;
+        if (!arena.MapReserved(guest, rounded)) {
+            return 0;
+        }
+        mirror_next += static_cast<std::uint32_t>(rounded);
+        *block = rounded;
+        return guest;
     }
 
     // The arena address of a direct buffer's contents. A buffer that already
@@ -2105,42 +2121,50 @@ struct JniBridge::Impl {
                 copied.moved < java_owned) {
                 NoteRefreshShort(mirror, copied.moved, java_owned);
             }
+            mirror_owned = true;
             return mirror.guest;
         }
-        const bool at_limit = mirrors.size() >= kMirrorLimit;
-        const std::uint32_t guest =
-            at_limit ? 0 : container.Heap().Allocate(static_cast<std::uint32_t>(bytes_needed));
-        if (guest == 0) {
-            // Nothing left to give. A mirror of this size whose own buffer is
-            // gone is worth more as this one's block than as a copy of
-            // something nobody can read.
-            if (DirectMirror* spent = SpentMirror(env, bytes_needed); spent != nullptr) {
-                jobject held = env->NewGlobalRef(buffer);
-                if (held == nullptr) {
-                    return 0;
-                }
-                if (LogAllowed("mirror-reuse", 8)) {
-                    ARMBAT_LOG_INFO("Armbat",
-                                    "jni: reusing a spent %llu-byte direct buffer mirror",
-                                    static_cast<unsigned long long>(bytes_needed));
-                }
-                spent->ref = held;
-                spent->host = host;
-                spent->handed_out = true;
-                spent->owner = thread;
-                const std::size_t moved =
-                    CopyForeign(arena.Ptr(spent->guest), host,
-                                static_cast<std::size_t>(bytes_needed), true).moved;
-                if (moved < bytes_needed) {
-                    // Only the part that was not there: what did arrive is this
-                    // buffer's own bytes and is worth keeping, and the rest has
-                    // to stop being the last buffer's.
-                    std::memset(arena.Ptr(spent->guest) + moved, 0,
-                                static_cast<std::size_t>(bytes_needed) - moved);
-                }
-                ++mirror_pending;
-                return spent->guest;
+        auto reuse = [&](DirectMirror* spent, jobject held) -> std::uint32_t {
+            if (LogAllowed("mirror-reuse", 8)) {
+                ARMBAT_LOG_INFO("Armbat",
+                                "jni: reusing a spent %llu-byte direct buffer mirror "
+                                "for a %llu-byte buffer",
+                                static_cast<unsigned long long>(spent->block),
+                                static_cast<unsigned long long>(bytes_needed));
             }
+            spent->ref = held;
+            spent->host = host;
+            spent->capacity = bytes_needed;
+            spent->handed_out = true;
+            spent->owner = thread;
+            spent->written = 0;
+            mirror_owned = true;
+            const std::size_t moved =
+                CopyForeign(arena.Ptr(spent->guest), host,
+                            static_cast<std::size_t>(bytes_needed), true).moved;
+            if (moved < spent->block) {
+                // Clear the unfilled part and the block's tail so no bytes
+                // from the old buffer remain readable through a stale address.
+                std::memset(arena.Ptr(spent->guest) + moved, 0,
+                            static_cast<std::size_t>(spent->block) - moved);
+            }
+            ++mirror_pending;
+            return spent->guest;
+        };
+        // Hold the buffer before taking a block so a failed reference does not consume it.
+        jobject kept = env->NewGlobalRef(buffer);
+        if (kept == nullptr) {
+            return 0;
+        }
+        const bool at_limit = mirrors.size() >= kMirrorLimit;
+        std::uint64_t block = 0;
+        const std::uint32_t guest = at_limit ? 0 : AllocateMirrorBlock(bytes_needed, &block);
+        if (guest == 0) {
+            // Reuse only when the bump allocator or mirror table has no room.
+            if (DirectMirror* spent = SpentMirror(env, bytes_needed); spent != nullptr) {
+                return reuse(spent, kept);
+            }
+            env->DeleteGlobalRef(kept);
             // Answering null is what the old code did for every host buffer, and
             // the guest dereferences it; there is nothing better to hand out.
             if (!mirror_refused) {
@@ -2155,25 +2179,18 @@ struct JniBridge::Impl {
         // The buffer is held for as long as its copy is reachable: the collector
         // frees the host memory as soon as the Java side lets go of it, and the
         // flush writes straight into that memory.
-        jobject kept = env->NewGlobalRef(buffer);
-        if (kept == nullptr) {
-            container.Heap().Release(guest);
-            return 0;
-        }
         const std::size_t moved =
             CopyForeign(arena.Ptr(guest), host, static_cast<std::size_t>(bytes_needed), true)
                 .moved;
         if (moved < bytes_needed) {
-            // Whatever could not be read is zeroed rather than left as the
-            // heap found it, and is read again by the first refresh after this
-            // hand-out is written back. The guest still needs an address it
-            // can use, so this hands over a whole copy rather than null: null
-            // is what the caller dereferences.
+            // Fresh pages are already zero past this; the first refresh retries it.
             std::memset(arena.Ptr(guest) + moved, 0,
                         static_cast<std::size_t>(bytes_needed) - moved);
         }
-        mirrors.push_back(DirectMirror{kept, host, guest, bytes_needed, true, MirrorThread()});
+        mirrors.push_back(
+            DirectMirror{kept, host, guest, bytes_needed, block, true, MirrorThread()});
         mirror_count.store(mirrors.size(), std::memory_order_release);
+        mirror_owned = true;
         ++mirror_pending;
         return guest;
     }
@@ -2306,11 +2323,17 @@ struct JniBridge::Impl {
     // newest bytes are Java's is copied: a mirror the guest was handed since the
     // last flush keeps what the guest wrote until it has been delivered.
     void RefreshDirectBuffers() {
-        if (mirror_count.load(std::memory_order_acquire) == 0) {
+        if (mirror_count.load(std::memory_order_acquire) == 0 || !mirror_owned) {
             return;
         }
+        const std::uintptr_t thread = MirrorThread();
         const std::lock_guard lock(mirrors_mutex);
         for (DirectMirror& mirror : mirrors) {
+            // Each mirror belongs to the thread whose guest code asked for it;
+            // refreshing another thread's copy only races with its owner.
+            if (mirror.owner != thread) {
+                continue;
+            }
             const std::size_t java_owned = JavaOwned(mirror);
             if (const ForeignCopy copied =
                     CopyForeign(arena.Ptr(mirror.guest), mirror.host, java_owned, true);
@@ -2630,25 +2653,12 @@ struct JniBridge::Impl {
             const std::uint32_t handle = call.Arg(1);
             const jstring text = static_cast<jstring>(Resolve(handle));
             if (text == nullptr) {
-                // The guest asked for the characters of a null string. JNI marks
-                // that as undefined, and on a device it takes the thread down:
-                // here it did exactly that, in the middle of a level load. Mono
-                // kept the dead thread in its list, the next collection stopped
-                // the world for a thread that could never answer, and the whole
-                // guest parked in futex with nothing left to restart it.
-                //
-                // A pointer is only null on failure, so the empty string is the
-                // honest answer to a caller that lost its reference: the copy it
-                // makes is empty, and it stays alive to finish its work.
+                // ART answers null and leaves isCopy alone. Unity relies on it:
+                // that is how a null string returned by Java stays null in C#.
                 ARMBAT_LOG_WARN("Armbat",
                                     "jni: GetStringUTFChars on a null string (handle=%u, at 0x%08x)",
                                     handle, current_env_lr);
-                const std::uint32_t empty = imports.AllocateData(1);
-                if (empty != 0) {
-                    *reinterpret_cast<char*>(arena.Ptr(empty)) = '\0';
-                }
-                WriteIsCopy(call);
-                call.Return(empty);
+                call.Return(0);
                 return;
             }
             const char* chars = env->GetStringUTFChars(text, nullptr);
@@ -5532,8 +5542,16 @@ std::uint64_t JniBridge::Impl::Dispatch(std::uint64_t* frame, std::uint64_t* sta
             // ART's own reference from the native method's frame: not ours to
             // delete. A plain object is interned: a device answers the same
             // value for it on the next call, and guests compare values.
-            args.push_back(Handle(env, reinterpret_cast<jobject>(next_pointer()), 0, false,
-                                  array_kind, /*intern=*/array_kind == 0));
+            const auto object = reinterpret_cast<jobject>(next_pointer());
+            if (env->IsSameObject(object, reinterpret_cast<jobject>(frame[1]))) {
+                // The receiver passed to itself is the one reference it already
+                // has. Before Android 4.0 the two were the same value and stayed
+                // good after the call, so old engines keep the argument.
+                args.push_back(args[1]);
+                break;
+            }
+            args.push_back(Handle(env, object, 0, false, array_kind,
+                                  /*intern=*/array_kind == 0));
             break;
         }
         case 'F':

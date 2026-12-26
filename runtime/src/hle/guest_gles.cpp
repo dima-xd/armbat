@@ -1806,6 +1806,14 @@ constexpr WithheldExtension kWithheldExtensions[] = {
 // its own: old games ship ETC1 pages and a newer GPU need not accept them.
 constexpr unsigned kEtc1Rgb8Oes = 0x8d64;
 
+// The decoded pages are uploaded as RGBA, and a driver refuses those in storage
+// of a compressed format: the storage has to be RGBA too.
+unsigned StorageFormat(unsigned format) {
+    const bool decoded =
+        format == kEtc1Rgb8Oes || IsPvrtcFormat(format) || IsDecodedS3tcFormat(format);
+    return decoded ? 0x8058 /* GL_RGBA8 */ : format;
+}
+
 // Four modifiers per table: the two index bits are magnitude and sign, so each
 // table holds +small, +large, -small, -large. A two-value table was both short
 // by half and had no negative arm at all, which turned every block into a
@@ -5389,7 +5397,14 @@ void RegisterGlesFunctions(HleRegistry& registry) {
         static const auto function =
             Gl<void (*)(unsigned int, int, unsigned int, int, int)>("glTexStorage2D");
         if (function == nullptr) return;
-        function(call.Arg(0), static_cast<int>(call.Arg(1)), call.Arg(2),
+        function(call.Arg(0), static_cast<int>(call.Arg(1)), StorageFormat(call.Arg(2)),
+                 static_cast<int>(call.Arg(3)), static_cast<int>(call.Arg(4)));
+    });
+    registry.Add("glTexStorage2DEXT", [](HleCall& call) {
+        static const auto function =
+            Gl<void (*)(unsigned int, int, unsigned int, int, int)>("glTexStorage2DEXT");
+        if (function == nullptr) return;
+        function(call.Arg(0), static_cast<int>(call.Arg(1)), StorageFormat(call.Arg(2)),
                  static_cast<int>(call.Arg(3)), static_cast<int>(call.Arg(4)));
     });
     registry.Add("glTexStorage3D", [](HleCall& call) {

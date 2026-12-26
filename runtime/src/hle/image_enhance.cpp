@@ -2,6 +2,7 @@
 
 #include <dlfcn.h>
 
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
@@ -11,6 +12,7 @@
 #include <thread>
 
 #include "armbat/log.h"
+#include "armbat/perf_stats.h"
 #include "smaa_tables.h"
 
 // What this file is for is in the header. The mechanics worth knowing before
@@ -55,6 +57,7 @@ constexpr unsigned kStencilAttachment = 0x8d20;
 constexpr unsigned kDepthComponent16 = 0x81a5;
 constexpr unsigned kDepthComponent24Oes = 0x81a6;
 constexpr unsigned kStencilIndex8 = 0x8d48;
+constexpr unsigned kDepth24Stencil8Oes = 0x88f0;
 constexpr unsigned kExtensions = 0x1f03;
 constexpr unsigned kVersionString = 0x1f02;
 constexpr unsigned kFramebufferComplete = 0x8cd5;
@@ -726,6 +729,32 @@ struct State {
 };
 
 State g_state;
+// Pending mode from the UI thread; -1 means no request. Applied on the GL thread.
+std::atomic<int> g_pending{-1};
+
+Mode ParseMode(int mode) {
+    if (mode == static_cast<int>(Mode::Sharpen)) {
+        return Mode::Sharpen;
+    }
+    if (mode == static_cast<int>(Mode::Smaa)) {
+        return Mode::Smaa;
+    }
+    return Mode::Off;
+}
+
+void ApplyPendingMode() {
+    const int pending = g_pending.exchange(-1, std::memory_order_acq_rel);
+    if (pending < 0) {
+        return;
+    }
+    const Mode next = ParseMode(pending);
+    if (next == g_state.mode) {
+        return;
+    }
+    g_state.mode = next;
+    const char* name = next == Mode::Smaa ? "smaa" : next == Mode::Sharpen ? "sharpen" : "off";
+    ARMBAT_LOG_INFO("Armbat", "image: output %s", name);
+}
 
 // Client version of the context this thread made current, as the guest asked
 // EGL for it. Anything below 2.0 keeps the pass away from GL entirely. It is
@@ -1032,7 +1061,17 @@ bool BuildTarget(Gl& gl, Target& target, int width, int height, int depth_bits,
     // Depth keeps the guest's precision where the driver has it, because a
     // 16-bit buffer turns distant geometry in an old 3D game into z-fighting.
     int built_depth = 0;
-    if (depth_bits > 0) {
+    // Mali accepts depth and stencil together only in one renderbuffer.
+    const bool packed = depth_bits > 0 && stencil_bits > 0 &&
+        HasExtension(gl, "GL_OES_packed_depth_stencil");
+    if (packed) {
+        built_depth = 24;
+        gl.GenRenderbuffers(1, &target.depth);
+        gl.BindRenderbuffer(kRenderbuffer, target.depth);
+        gl.RenderbufferStorage(kRenderbuffer, kDepth24Stencil8Oes, width, height);
+        gl.FramebufferRenderbuffer(kFramebuffer, kDepthAttachment, kRenderbuffer, target.depth);
+        gl.FramebufferRenderbuffer(kFramebuffer, kStencilAttachment, kRenderbuffer, target.depth);
+    } else if (depth_bits > 0) {
         const bool depth24 = depth_bits > 16 && HasExtension(gl, "GL_OES_depth24");
         built_depth = depth24 ? 24 : 16;
         gl.GenRenderbuffers(1, &target.depth);
@@ -1042,7 +1081,7 @@ bool BuildTarget(Gl& gl, Target& target, int width, int height, int depth_bits,
                                height);
         gl.FramebufferRenderbuffer(kFramebuffer, kDepthAttachment, kRenderbuffer, target.depth);
     }
-    if (stencil_bits > 0) {
+    if (stencil_bits > 0 && !packed) {
         gl.GenRenderbuffers(1, &target.stencil);
         gl.BindRenderbuffer(kRenderbuffer, target.stencil);
         gl.RenderbufferStorage(kRenderbuffer, kStencilIndex8, width, height);
@@ -1307,12 +1346,8 @@ bool EnsureEffect(Gl& gl, int width, int height) {
 }  // namespace
 
 void Configure(int mode) {
-    Mode next = Mode::Off;
-    if (mode == static_cast<int>(Mode::Sharpen)) {
-        next = Mode::Sharpen;
-    } else if (mode == static_cast<int>(Mode::Smaa)) {
-        next = Mode::Smaa;
-    }
+    g_pending.store(-1, std::memory_order_release);
+    const Mode next = ParseMode(mode);
     if (next == g_state.mode) {
         return;
     }
@@ -1321,6 +1356,10 @@ void Configure(int mode) {
     // where the library and the container disagree about the setting.
     const char* name = next == Mode::Smaa ? "smaa" : next == Mode::Sharpen ? "sharpen" : "off";
     ARMBAT_LOG_INFO("Armbat", "image: output %s", name);
+}
+
+void SetMode(int mode) {
+    g_pending.store(mode, std::memory_order_release);
 }
 
 Mode Current() {
@@ -1343,7 +1382,7 @@ bool Processable() {
 }  // namespace
 
 void SurfaceCreated(void* display, void* config, void* surface) {
-    if (!Enabled() || surface == nullptr) {
+    if (surface == nullptr) {
         return;
     }
     g_state.display = display;
@@ -1365,7 +1404,8 @@ void SurfaceCreated(void* display, void* config, void* surface) {
     // and the platform picks such a configuration for some surfaces. The frame
     // is redirected anyway: a slightly aliased edge is worth less than the
     // sharpening of every edge, and the setting is the user's to refuse.
-    if (egl.GetConfigAttrib(display, config, kEglSampleBuffers, &samples) != 0 && samples > 0) {
+    if (Enabled() && egl.GetConfigAttrib(display, config, kEglSampleBuffers, &samples) != 0 &&
+        samples > 0) {
         ARMBAT_LOG_WARN("Armbat",
                         "image: window is multisampled, the pass renders it without MSAA");
     }
@@ -1385,6 +1425,7 @@ void CurrentSurface(void* surface) {
 }
 
 unsigned FramebufferFor(unsigned requested) {
+    ApplyPendingMode();
     if (requested != 0 || !Enabled()) {
         return requested;
     }
@@ -1426,6 +1467,7 @@ void ReportEs1() {
 }
 
 void Present(void* /*display*/, void* surface) {
+    ApplyPendingMode();
     if (!Enabled()) {
         return;
     }
@@ -1531,6 +1573,8 @@ bool ContextIsModern(Gl& gl) {
 }  // namespace
 
 void PresentNow() {
+    perf::RecordFrame();
+    ApplyPendingMode();
     if (!Enabled()) {
         return;
     }
