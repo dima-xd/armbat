@@ -28,6 +28,8 @@ object GuestUserAgent {
     @Volatile
     private var agent: String? = null
 
+    private val shared = SharedCall<String>("guest-user-agent")
+
     @JvmStatic
     fun getDefaultUserAgent(context: Context?): String {
         agent?.let { return it }
@@ -35,12 +37,30 @@ object GuestUserAgent {
         if (Thread.currentThread() === main) {
             return WebSettings.getDefaultUserAgent(context).also { agent = it }
         }
-        val call = FutureTask { WebSettings.getDefaultUserAgent(context).also { agent = it } }
-        val helper = Thread(call, "guest-user-agent").apply { start() }
-        return awaitUnlessStuck(call, helper, main) ?: run {
+        val running = shared.join {
+            agent ?: WebSettings.getDefaultUserAgent(context).also { agent = it }
+        }
+        return awaitUnlessStuck(running.call, running.helper, main) ?: run {
             ArmbatLog.w("Armbat", "user agent: a thread is stuck at a lock, using http.agent")
             System.getProperty("http.agent").orEmpty()
         }
+    }
+}
+
+/** One call at a time on a helper thread: who asks while it runs waits for the same one. */
+internal class SharedCall<T>(private val name: String) {
+
+    class Running<T>(val call: FutureTask<T>, val helper: Thread)
+
+    private var last: Running<T>? = null
+
+    /** The call that runs, or a new one with [body]. A failed call is not kept. */
+    @Synchronized
+    fun join(body: () -> T): Running<T> {
+        last?.takeUnless { it.call.isDone }?.let { return it }
+        val call = FutureTask(body)
+        val helper = Thread(call, name).apply { start() }
+        return Running(call, helper).also { last = it }
     }
 }
 

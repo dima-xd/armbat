@@ -5,11 +5,15 @@ import com.android.tools.smali.dexlib2.iface.instruction.ReferenceInstruction
 import com.android.tools.smali.dexlib2.immutable.instruction.ImmutableInstruction35c
 import com.android.tools.smali.dexlib2.immutable.reference.ImmutableMethodReference
 import java.lang.reflect.Modifier
+import java.util.concurrent.CompletableFuture
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.ExecutionException
 import java.util.concurrent.FutureTask
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.concurrent.thread
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -136,6 +140,28 @@ class GuestUserAgentTest {
         assertThrows(IllegalStateException::class.java) {
             await(idle) { throw IllegalStateException("no web view") }
         }
+    }
+
+    @Test(timeout = 10_000)
+    fun callersShareTheCallThatRuns() {
+        val shared = SharedCall<String>("test")
+        val calls = AtomicInteger()
+        val go = CountDownLatch(1)
+        val body = { calls.incrementAndGet(); go.await(); "agent" }
+        val first = shared.join(body)
+        val answers = List(4) { CompletableFuture.supplyAsync { shared.join(body) } }
+        answers.forEach { assertSame(first, it.get()) }
+        go.countDown()
+        assertEquals("agent", first.call.get())
+        assertEquals(1, calls.get())
+    }
+
+    @Test(timeout = 10_000)
+    fun aFailedCallIsMadeAgain() {
+        val shared = SharedCall<String>("test")
+        val failed = shared.join { throw IllegalStateException("no web view") }
+        assertThrows(ExecutionException::class.java) { failed.call.get() }
+        assertEquals("agent", shared.join { "agent" }.call.get())
     }
 
     @Test
