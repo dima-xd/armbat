@@ -372,7 +372,7 @@ class GuestActivity : ComponentActivity() {
 
     @Suppress("DEPRECATION")
     override fun startActivityFromChild(child: Activity, intent: Intent, requestCode: Int) {
-        if (guest.startGuestActivity(intent, requestCode)) {
+        if (guest.startGuestActivity(child, intent, requestCode)) {
             return
         }
         super.startActivityFromChild(child, intent, requestCode)
@@ -385,7 +385,7 @@ class GuestActivity : ComponentActivity() {
         requestCode: Int,
         options: Bundle?,
     ) {
-        if (guest.startGuestActivity(intent, requestCode)) {
+        if (guest.startGuestActivity(child, intent, requestCode)) {
             return
         }
         super.startActivityFromChild(child, intent, requestCode, options)

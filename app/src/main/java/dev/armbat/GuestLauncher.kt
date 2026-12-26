@@ -1614,9 +1614,14 @@ class GuestLauncher(
         val activity: Activity,
         val window: Window,
         val frame: GuestFrame,
-        /** The code the caller asked for this activity's result with. */
+        /** The activity that waits for this one's result, wherever it is in the stack. */
+        val resultTo: Hosted?,
+        /** The code it asked with. */
         val requestCode: Int,
     ) {
+        /** The activities that ended with a result for this one, until it is started. */
+        val results = ArrayDeque<Hosted>()
+
         var started = false
         var resumed = false
 
@@ -1663,6 +1668,8 @@ class GuestLauncher(
         class Start(
             val className: String,
             val intent: Intent,
+            /** The activity that asked, for the result. */
+            val source: Activity?,
             val requestCode: Int,
         ) : Action
 
@@ -1948,7 +1955,7 @@ class GuestLauncher(
             requestCode: Int,
             options: android.os.Bundle?,
         ): Instrumentation.ActivityResult? {
-            if (startGuestActivity(intent, requestCode)) {
+            if (startGuestActivity(who as? Activity, intent, requestCode)) {
                 return null
             }
             ArmbatLog.i(TAG, "guest startActivity leaves the container: $intent")
@@ -2357,7 +2364,7 @@ class GuestLauncher(
             prepared.libraryDir,
             hostToken,
             prepared.packageName,
-            startGuest = { startGuestActivity(it, -1) },
+            startGuest = { startGuestActivity(null, it, -1) },
         )
         // The archive's own libraries are mapped here and not on the thread that
         // read the dex: mapping runs their initializers, and native code that
@@ -2475,6 +2482,7 @@ class GuestLauncher(
                 // the component it was started with sees the package its
                 // PackageManager knows, not the container's.
                 Intent().setClassName(prepared.packageName, prepared.name),
+                null,
                 -1,
             ),
         )
@@ -2651,8 +2659,8 @@ class GuestLauncher(
      * Brings an activity already in the task back to the front: everything
      * above it is finished (as the platform clears the task down to it), or
      * stays in the stack below it for FLAG_ACTIVITY_REORDER_TO_FRONT. Its window
-     * is shown again and the intent reaches it through onNewIntent() before it
-     * is started and resumed.
+     * is shown again and the intent reaches it through onNewIntent(), between
+     * its start and its resume. getIntent() keeps the old one, as on a device.
      */
     private fun bringToFront(session: Session, target: Hosted, start: Action.Start) {
         if (reordersToFront(target.info.launchMode, start.intent.flags)) {
@@ -2672,40 +2680,34 @@ class GuestLauncher(
             settle(target)
         }
         // An activity never gets an intent while it is resumed: the platform
-        // pauses it for the call. SBK15 starts itself once its engine is up and
-        // finishes its setup in the onResume() that follows.
-        if (target.resumed) {
+        // pauses it for the call.
+        val wasResumed = target.resumed
+        if (wasResumed) {
             lifecycle(target.activity, "onPause")
             target.resumed = false
         }
-        target.activity.setIntent(start.intent)
+        if (!target.started) {
+            startHosted(target)
+        }
         lifecycle(target.activity, "onNewIntent", start.intent)
         ArmbatLog.i(TAG, "lifecycle: onNewIntent returned")
         if (pending.isNotEmpty()) {
             return
         }
-        if (!target.started) {
-            startHosted(target)
-            if (pending.isNotEmpty()) {
-                return
-            }
-        }
         if (!target.resumed) {
-            resumeHosted(target)
+            resumeHosted(target, returning = !wasResumed)
         }
     }
 
     /**
-     * Ends an activity the archive finished and hands its result to the
-     * activity that asked for it, which is then resumed.
+     * Ends an activity the archive finished and drives the one on top of the
+     * stack to the screen. The result waits for the activity that asked for it
+     * (see destroyHosted), which need not be that one.
      */
     private fun close(session: Session, hosted: Hosted) {
-        if (hosted.destroyed) {
-            return
-        }
         if (session.stack.lastOrNull() !== hosted) {
-            // It finished while another activity was on top of it: it is
-            // already suspended, and nothing is waiting for its result yet.
+            // It finished while another activity was on top of it, or the start
+            // before this request has cleared it away already.
             session.stack.remove(hosted)
             destroyHosted(hosted)
             // The activity above it may have been created while this finish was
@@ -2718,11 +2720,13 @@ class GuestLauncher(
             if (top.finished || top.destroyed) {
                 return
             }
-            if (!top.started) {
+            if (top.started) {
+                deliverResults(top)
+            } else {
                 startHosted(top)
-                if (pending.isNotEmpty()) {
-                    return
-                }
+            }
+            if (pending.isNotEmpty()) {
+                return
             }
             if (!top.resumed) {
                 resumeHosted(top)
@@ -2746,10 +2750,11 @@ class GuestLauncher(
         // before it receives the result. An archive may initialize state there
         // that onActivityResult() and onDestroy() rely on; delivering the result
         // to a created-only activity left those fields uninitialized.
-        if (!caller.started && !caller.finished && !caller.destroyed) {
+        if (caller.started) {
+            deliverResults(caller)
+        } else if (!caller.finished && !caller.destroyed) {
             startHosted(caller)
         }
-        deliverResult(caller, hosted)
         // The result callback may have finished the caller itself. The platform
         // does not bring an activity back to the foreground after onActivityResult
         // when it asked to finish there; the queued finish below ends it instead.
@@ -2801,11 +2806,13 @@ class GuestLauncher(
         if (top.finished || top.destroyed) {
             return
         }
-        if (!top.started) {
+        if (top.started) {
+            deliverResults(top)
+        } else {
             startHosted(top)
-            if (pending.isNotEmpty()) {
-                return
-            }
+        }
+        if (pending.isNotEmpty()) {
+            return
         }
         if (!top.resumed) {
             resumeHosted(top)
@@ -3009,7 +3016,11 @@ class GuestLauncher(
         // behind it. Registered first, the same finish() becomes the ordinary
         // "finish while creating" the queue already supports.
         val frame = GuestFrame(host, session.virtualWidth, session.virtualHeight, activity)
-        val hosted = Hosted(hostedInfo(archive), activity, window, frame, request.requestCode)
+        val resultTo = session.stack.firstOrNull {
+            request.requestCode >= 0 && it.activity === request.source
+        }
+        val hosted =
+            Hosted(hostedInfo(archive), activity, window, frame, resultTo, request.requestCode)
         session.stack.addLast(hosted)
         try {
             lifecycle(activity, "onCreate", null)
@@ -3029,6 +3040,9 @@ class GuestLauncher(
     }
 
     private fun startHosted(hosted: Hosted) {
+        if (hosted.postCreated) {
+            lifecycle(hosted.activity, "onRestart")
+        }
         lifecycle(hosted.activity, "onStart")
         hosted.started = true
         ArmbatLog.i(TAG, "lifecycle: onStart returned")
@@ -3040,9 +3054,11 @@ class GuestLauncher(
             hosted.postCreated = true
             lifecycle(hosted.activity, "onPostCreate", null)
         }
+        deliverResults(hosted)
     }
 
-    private fun resumeHosted(hosted: Hosted) {
+    /** [returning] is false after a pause that only made room for a callback. */
+    private fun resumeHosted(hosted: Hosted, returning: Boolean = true) {
         lifecycle(hosted.activity, "onResume")
         hosted.resumed = true
         ArmbatLog.i(TAG, "lifecycle: onResume returned")
@@ -3055,7 +3071,9 @@ class GuestLauncher(
         // whatever the guest decided while resuming. Without it a title that
         // pinned landscape returned from the background portrait, and the guest
         // was given a portrait canvas to draw its landscape in.
-        if (hosted.info.screenOrientation != ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED) {
+        if (returning &&
+            hosted.info.screenOrientation != ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+        ) {
             runCatching {
                 host.requestedOrientation = hosted.info.screenOrientation
             }.onFailure { ArmbatLog.w(TAG, "guest orientation: $it") }
@@ -3189,6 +3207,7 @@ class GuestLauncher(
             return
         }
         hosted.destroyed = true
+        hosted.resultTo?.results?.addLast(hosted)
         if (this.hosted === hosted) {
             this.hosted = null
         }
@@ -3312,17 +3331,17 @@ class GuestLauncher(
      * Returns false for anything the guest does not own, including a class its
      * class loader did not define: that intent has to leave the container.
      */
-    fun startGuestActivity(intent: Intent, requestCode: Int): Boolean {
+    fun startGuestActivity(source: Activity?, intent: Intent, requestCode: Int): Boolean {
         val session = session ?: return false
         val component = intent.component ?: implicitGuestActivity(session, intent) ?: return false
         val className = resolveGuestActivity(session, component.className) ?: return false
         ArmbatLog.i(TAG, "guest activity requested: $className")
         // The copy carries the resolved class and the archive's package: the
-        // intent is handed to the guest through setIntent, so both halves have
-        // to describe the package GuestPackageManager answers for.
+        // guest reads the intent, so both halves have to describe the package
+        // GuestPackageManager answers for.
         val forwarded = Intent(intent)
         forwarded.component = ComponentName(session.prepared.packageName, className)
-        request(Action.Start(className, forwarded, requestCode))
+        request(Action.Start(className, forwarded, source, requestCode))
         return true
     }
 
@@ -3454,22 +3473,38 @@ class GuestLauncher(
     }
 
     /**
-     * Hands the result of a finished activity to the one that asked for it,
-     * which is the step ActivityThread takes before it resumes the caller.
+     * Hands a started activity the results that wait for it, as ActivityThread
+     * does before it resumes it. A resumed one is paused for the call.
      */
-    private fun deliverResult(caller: Hosted, finished: Hosted) {
-        val requestCode = finished.requestCode
-        if (requestCode < 0) {
+    private fun deliverResults(target: Hosted) {
+        if (target.results.isEmpty()) {
             return
         }
-        // The activity is destroyed by the time the result is delivered, so the
-        // result recorded when it called finish() is the one to hand back.
-        ArmbatLog.i(
-            TAG,
-            "guest activity result: ${finished.activity.javaClass.name} " +
-                "request=$requestCode result=${finished.resultCode}",
-        )
-        deliverActivityResult(caller.activity, requestCode, finished.resultCode, finished.resultData)
+        val wasResumed = target.resumed
+        if (wasResumed) {
+            lifecycle(target.activity, "onPause")
+            target.resumed = false
+        }
+        while (true) {
+            // The activity is destroyed by the time the result is delivered, so
+            // the result recorded when it called finish() is the one to hand
+            // back; one that was cleared away without it was canceled.
+            val ended = target.results.removeFirstOrNull() ?: break
+            ArmbatLog.i(
+                TAG,
+                "guest activity result: ${ended.activity.javaClass.name} " +
+                    "request=${ended.requestCode} result=${ended.resultCode}",
+            )
+            deliverActivityResult(
+                target.activity,
+                ended.requestCode,
+                ended.resultCode,
+                ended.resultData,
+            )
+        }
+        if (wasResumed && pending.isEmpty()) {
+            resumeHosted(target, returning = false)
+        }
     }
 
     /**
@@ -4989,13 +5024,21 @@ internal fun guestPreferenceName(guestPackage: String, name: String): String =
 
 private fun isSingleTask(launchMode: Int): Boolean =
     launchMode == ActivityInfo.LAUNCH_SINGLE_TASK ||
-        launchMode == ActivityInfo.LAUNCH_SINGLE_INSTANCE
+        launchMode == ActivityInfo.LAUNCH_SINGLE_INSTANCE ||
+        launchMode == ActivityInfo.LAUNCH_SINGLE_INSTANCE_PER_TASK
 
 /**
  * Whether a start moves the activity to the front past the ones above it.
- * Clearing the task down to it wins, as in ActivityStarter.complyActivityFlags().
+ *
+ * ActivityStarter looks at the launch modes and flags that clear the task, and
+ * at the ones that ask for a new task or document, before it looks at this flag.
  */
-internal fun reordersToFront(launchMode: Int, flags: Int): Boolean =
-    flags and Intent.FLAG_ACTIVITY_REORDER_TO_FRONT != 0 &&
-        flags and Intent.FLAG_ACTIVITY_CLEAR_TOP == 0 &&
+internal fun reordersToFront(launchMode: Int, flags: Int): Boolean {
+    val clears = Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_NEW_DOCUMENT
+    val otherTask = Intent.FLAG_ACTIVITY_CLEAR_TASK or Intent.FLAG_ACTIVITY_MULTIPLE_TASK
+    val newTask = flags and Intent.FLAG_ACTIVITY_NEW_TASK != 0
+    return flags and Intent.FLAG_ACTIVITY_REORDER_TO_FRONT != 0 &&
+        flags and clears == 0 &&
+        !(newTask && flags and otherTask != 0) &&
         !isSingleTask(launchMode)
+}
