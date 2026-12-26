@@ -1287,6 +1287,12 @@ int GuestKernel::ServeMaps() {
                       image.end, image.path.c_str());
         text += line;
     }
+    if (!apk_mapping_path_.empty() && apk_mapping_end_ > apk_mapping_begin_) {
+        char line[512];
+        std::snprintf(line, sizeof(line), "%08x-%08x r--p 00000000 00:00 0 %s\n",
+                      apk_mapping_begin_, apk_mapping_end_, apk_mapping_path_.c_str());
+        text += line;
+    }
     memory_.Describe(text, images);
     memory_.DescribeBreak(text);
 

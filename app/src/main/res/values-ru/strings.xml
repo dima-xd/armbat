@@ -8,6 +8,7 @@
     <string name="section_general">ОБЩИЕ</string>
     <string name="section_personalization">ПЕРСОНАЛИЗАЦИЯ</string>
     <string name="section_display">ЭКРАН</string>
+    <string name="section_services">СЕРВИСЫ</string>
     <string name="section_experimental">ЭКСПЕРИМЕНТАЛЬНОЕ</string>
     <string name="section_app">ЭТО ПРИЛОЖЕНИЕ</string>
     <string name="section_launch">ЗАПУСК</string>
@@ -204,4 +205,41 @@
     <string name="delete_confirm_detail">%1$s будет удалён из библиотеки. Данные и сохранения останутся на устройстве.</string>
     <string name="shortcut_title">Иконка на рабочем столе</string>
     <string name="shortcut_unsupported">Системный лаунчер не поддерживает закрепление иконок.</string>
+
+    <string name="microg_row_title" translatable="false">microG</string>
+    <string name="microg_row_installed">Установлено · опционально</string>
+    <string name="microg_row_absent">Не загружено</string>
+    <string name="microg_row_mismatch">Версия %1$s · рекомендуется %2$s</string>
+    <string name="microg_title">Сервисы Google Play (microG)</string>
+    <string name="microg_summary">Настоящие microG GmsCore и FakeStore, опционально и только по вашему нажатию. После загрузки игры смогут видеть сервисы Google Play и Play Store, включая сервис Play Games.</string>
+    <string name="microg_source_label">Источник</string>
+    <string name="microg_source_private">Приватное хранилище контейнера</string>
+    <string name="microg_source_device">Установлено на устройстве Android</string>
+    <string name="microg_version_label">Версия</string>
+    <string name="microg_size_label">Размер</string>
+    <string name="microg_size_value">около %1$s (GmsCore + FakeStore)</string>
+    <string name="microg_installed_date_label">Дата установки</string>
+    <string name="microg_installation_label">Установка</string>
+    <string name="microg_components_label">Компоненты</string>
+    <string name="microg_component_present">Установлено</string>
+    <string name="microg_component_absent">Отсутствует</string>
+    <string name="microg_gmscore_role">Основная реализация сервисов Google Play, включая Play Games.</string>
+    <string name="microg_fakestore_role">Замена Play Store: приложения видят установленный магазин.</string>
+    <string name="microg_warning">APK GmsCore и FakeStore берутся из официального релиза microG на GitHub. Armbat проверяет их закреплённые хэши SHA-256 перед использованием.</string>
+    <string name="microg_footer">microG - открытая альтернативная реализация сервисов Android. GmsCore и FakeStore - отдельные приложения под лицензией Apache 2.0; Armbat скачивает и использует их только после вашего подтверждения.</string>
+    <string name="microg_recommended_ok">Совпадает с рекомендуемым релизом.</string>
+    <string name="microg_recommended_diff">Установленная версия отличается от рекомендуемой %1$s.</string>
+    <string name="microg_install">Установить</string>
+    <string name="microg_install_recommended">Установить рекомендуемую</string>
+    <string name="microg_downloading">Загрузка… %1$d%%</string>
+    <string name="microg_failed">Ошибка загрузки: %1$s</string>
+    <string name="microg_download">Скачать</string>
+    <string name="microg_retry">Повторить загрузку</string>
+    <string name="microg_delete">Удалить microG</string>
+    <string name="microg_deleting">Удаление…</string>
+    <string name="microg_delete_title">Удалить microG?</string>
+    <string name="microg_delete_text">Скачанные APK GmsCore и FakeStore и их данные в контейнере будут удалены. Игры перестанут видеть сервисы Google Play и Play Store.</string>
+    <string name="microg_consent_title">Скачать microG?</string>
+    <string name="microg_consent_text">Armbat скачает около %1$s (GmsCore и FakeStore, релиз %2$s) с github.com/microg/GmsCore по HTTPS, проверит закреплённые хэши SHA-256 и сохранит их приватно в контейнере. Оба компонента распространяются как open-source под лицензией Apache 2.0.</string>
+    <string name="download_channel_name">Загрузки</string>
 </resources>

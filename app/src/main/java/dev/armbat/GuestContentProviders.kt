@@ -23,12 +23,17 @@ import android.content.pm.ProviderInfo
  * that instance. The authority list is the archive's own manifest, so any
  * archive that declares providers is served the same way.
  */
+interface GuestContentProviderSource {
+    fun acquire(authority: String): Any?
+    fun owns(transport: Any?): Boolean
+}
+
 class GuestContentProviders(
     private val context: Context,
     private val loader: ClassLoader,
     private val packageName: String,
     declared: Array<ProviderInfo>?,
-) {
+) : GuestContentProviderSource {
     /** Authority to declaration; a declaration can answer several authorities. */
     private val declarations: Map<String, ProviderInfo> = buildMap {
         declared.orEmpty().forEach { info ->
@@ -48,7 +53,7 @@ class GuestContentProviders(
     private val failed: MutableSet<String> = HashSet()
 
     /** The guest's own transport for [authority], or null when the archive does not declare one. */
-    fun acquire(authority: String): Any? {
+    override fun acquire(authority: String): Any? {
         val info = declarations[authority] ?: return null
         val name = info.name ?: return null
         synchronized(this) {
@@ -67,7 +72,7 @@ class GuestContentProviders(
     }
 
     /** Whether this transport belongs to a provider hosted here rather than to the system. */
-    fun owns(transport: Any?): Boolean {
+    override fun owns(transport: Any?): Boolean {
         if (transport == null) return false
         synchronized(this) { return transports.containsValue(transport) }
     }
@@ -94,4 +99,34 @@ class GuestContentProviders(
     private companion object {
         const val TAG = "Armbat"
     }
+}
+
+/**
+ * The guest's providers first, then providers of installed virtual packages
+ * such as microG when their authority is requested. The extra sources are
+ * created lazily so an unused package loads no code.
+ */
+class GuestProviderSources(
+    private val primary: GuestContentProviderSource,
+    private val extra: (String) -> List<GuestContentProviderSource>?,
+) : GuestContentProviderSource {
+    private val loaded = java.util.concurrent.CopyOnWriteArrayList<GuestContentProviderSource>()
+
+    override fun acquire(authority: String): Any? {
+        primary.acquire(authority)?.let { return it }
+        for (source in loaded) {
+            source.acquire(authority)?.let { return it }
+        }
+        val fresh = extra(authority) ?: return null
+        var answer: Any? = null
+        for (source in fresh) {
+            if (loaded.none { it === source }) loaded.add(source)
+            val transport = source.acquire(authority)
+            if (answer == null && transport != null) answer = transport
+        }
+        return answer
+    }
+
+    override fun owns(transport: Any?): Boolean =
+        primary.owns(transport) || loaded.any { it.owns(transport) }
 }

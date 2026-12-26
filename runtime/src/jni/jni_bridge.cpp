@@ -794,10 +794,21 @@ struct JniBridge::Impl {
     };
 
     struct MethodRef {
+        MethodRef(jmethodID method_value, const std::string& method_name,
+                  const std::string& method_signature, bool method_static,
+                  jclass method_owner)
+            : method(method_value),
+              name(method_name),
+              signature(method_signature),
+              is_static(method_static),
+              owner(method_owner) {}
+
         jmethodID method = nullptr;
         std::string name;
         std::string signature;
         bool is_static = false;
+        // Set when a platform method is redirected to a container implementation.
+        std::atomic<jclass> owner;
     };
 
     struct FieldRef {
@@ -2849,8 +2860,10 @@ struct JniBridge::Impl {
                 call.Return(0);
                 return;
             }
+            const jclass owner = ref->owner.load(std::memory_order_acquire);
+            const jclass target = owner != nullptr ? owner : type;
             jobject reflected =
-                env->ToReflectedMethod(type, ref->method, ref->is_static ? JNI_TRUE : JNI_FALSE);
+                env->ToReflectedMethod(target, ref->method, ref->is_static ? JNI_TRUE : JNI_FALSE);
             if (reflected == nullptr) {
                 env->ExceptionClear();
                 call.Return(0);
@@ -2935,13 +2948,17 @@ struct JniBridge::Impl {
             }
             const std::string name = ArgString(call, call.Arg(2));
             const std::string signature = ArgString(call, call.Arg(3));
-            jmethodID method = env->GetStaticMethodID(type, name.c_str(), signature.c_str());
-            if (method == nullptr) {
-                env->ExceptionClear();
-                call.Return(0);
-                return;
+            jclass owner = nullptr;
+            jmethodID method = nullptr;
+            if (!GuestActivityThreadMethod(type, name, signature, &owner, &method)) {
+                method = env->GetStaticMethodID(type, name.c_str(), signature.c_str());
+                if (method == nullptr) {
+                    env->ExceptionClear();
+                    call.Return(0);
+                    return;
+                }
             }
-            call.Return(AddMethod(env, method, name, signature, true));
+            call.Return(AddMethod(env, method, name, signature, true, owner));
         });
 
         add(JNI_IDX(GetFieldID), [this](HleCall& call) {
@@ -3298,12 +3315,22 @@ struct JniBridge::Impl {
     }
 
     std::uint32_t AddMethod(JNIEnv* env, jmethodID method, const std::string& name,
-                            const std::string& signature, bool is_static) {
+                            const std::string& signature, bool is_static,
+                            jclass owner = nullptr) {
         // The host method id is not usable from the guest, so the table position
         // is what the guest gets back.
         (void)env;
         const std::lock_guard lock(refs_mutex);
         if (const auto found = method_ids.find(method); found != method_ids.end()) {
+            if (owner != nullptr) {
+                MethodRef* existing =
+                    method_slots[found->second - 1].load(std::memory_order_acquire);
+                if (existing != nullptr) {
+                    jclass expected = nullptr;
+                    existing->owner.compare_exchange_strong(
+                        expected, owner, std::memory_order_acq_rel, std::memory_order_acquire);
+                }
+            }
             return found->second;
         }
         const std::uint32_t count = method_count.load(std::memory_order_relaxed);
@@ -3315,7 +3342,7 @@ struct JniBridge::Impl {
             }
             return 0;
         }
-        method_slots[count].store(new MethodRef{method, name, signature, is_static},
+        method_slots[count].store(new MethodRef{method, name, signature, is_static, owner},
                                   std::memory_order_relaxed);
         method_ids.emplace(method, count + 1);
         // The count is the publication: an id the guest already holds names a
@@ -4560,7 +4587,15 @@ struct JniBridge::Impl {
         }
         const std::string previous = current_call;
         current_call = ref.name + ref.signature;
-        InvokeCall(call, returns, family == 2, family == 1, object, type, ref.method,
+        jobject call_type = type;
+        jmethodID method = ref.method;
+        if (family == 2) {
+            const jclass owner = ref.owner.load(std::memory_order_acquire);
+            if (owner != nullptr) {
+                call_type = owner;
+            }
+        }
+        InvokeCall(call, returns, family == 2, family == 1, object, call_type, method,
                    values.empty() ? nullptr : values.data(), result_descriptor);
         current_call = previous;
     }
@@ -4682,6 +4717,55 @@ struct JniBridge::Impl {
                             mapped.c_str());
         }
         return translated;
+    }
+
+    // Native callers reach ActivityThread through JNI, bypassing the DEX rewrite that
+    // points currentApplication at the guest Application.
+    bool GuestActivityThreadMethod(jclass type, const std::string& name,
+                                   const std::string& signature, jclass* owner,
+                                   jmethodID* method) {
+        static constexpr char kSignature[] = "()Landroid/app/Application;";
+        if (name != "currentApplication" || signature != kSignature) {
+            return false;
+        }
+        JNIEnv* env = HostEnv();
+        struct Redirect {
+            jclass platform = nullptr;
+            jclass guest = nullptr;
+            jmethodID method = nullptr;
+        };
+        static const Redirect redirect = [this, env] {
+            Redirect found;
+            jclass platform = env->FindClass("android/app/ActivityThread");
+            if (platform == nullptr) {
+                env->ExceptionClear();
+            }
+            jclass guest = GuestClass("dev/armbat/GuestActivityThread");
+            if (platform != nullptr && guest != nullptr) {
+                found.method = env->GetStaticMethodID(guest, "currentApplication", kSignature);
+                if (found.method == nullptr) {
+                    env->ExceptionClear();
+                }
+            }
+            if (found.method != nullptr) {
+                found.platform = static_cast<jclass>(env->NewGlobalRef(platform));
+                found.guest = static_cast<jclass>(env->NewGlobalRef(guest));
+            }
+            if (platform != nullptr) {
+                env->DeleteLocalRef(platform);
+            }
+            if (guest != nullptr) {
+                env->DeleteLocalRef(guest);
+            }
+            return found;
+        }();
+        if (redirect.guest == nullptr || type == nullptr ||
+            env->IsSameObject(type, redirect.platform) != JNI_TRUE) {
+            return false;
+        }
+        *owner = redirect.guest;
+        *method = redirect.method;
+        return true;
     }
 
     // The constructor to run when the guest constructs a platform DexClassLoader

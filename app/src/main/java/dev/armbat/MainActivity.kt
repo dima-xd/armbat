@@ -73,6 +73,7 @@ class MainActivity : ComponentActivity() {
         data class SilenceEdit(val app: ApkInfo, val back: Screen = Details(app)) : Screen
         data object About : Screen
         data object Apps : Screen
+        data object MicroG : Screen
     }
 
     private lateinit var guest: GuestLauncher
@@ -107,6 +108,9 @@ class MainActivity : ComponentActivity() {
      * again on every resume rather than once at start.
      */
     private var storageReady by mutableStateOf(false)
+
+    /** Whether this activity is currently resumed, for foreground-only UI handoffs. */
+    private var hostResumed by mutableStateOf(false)
 
     override fun attachBaseContext(newBase: Context) {
         super.attachBaseContext(AppLocale.wrap(newBase))
@@ -199,6 +203,7 @@ class MainActivity : ComponentActivity() {
         super.onResume()
         ArmbatLog.i("Armbat", "host resume")
         storageReady = GuestStorage.isAvailable()
+        hostResumed = true
         guest.resume()
         keepScreenOn()
         hideSystemNav()
@@ -230,6 +235,7 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onPause() {
+        hostResumed = false
         // The platform decides when this happens and never says why: a dialog
         // above us, the shade, the keyguard, the screen going off and a switch
         // to another application all arrive here the same way, and the guest
@@ -449,6 +455,7 @@ class MainActivity : ComponentActivity() {
         // The offer whose file is already in the cache and only waits for the
         // platform's install permission.
         var pendingInstall by remember { mutableStateOf<Updates.Update?>(null) }
+        var installPermissionAsked by remember { mutableStateOf(false) }
         val version = remember(context) {
             runCatching {
                 context.packageManager.getPackageInfo(context.packageName, 0).versionName
@@ -490,6 +497,16 @@ class MainActivity : ComponentActivity() {
             }
         }
 
+        fun requestInstallAccess(update: Updates.Update) {
+            pendingInstall = update
+            installPermissionAsked = true
+            notice = Notice(
+                context.getString(R.string.install_permission_title),
+                context.getString(R.string.install_permission_detail),
+            )
+            Updates.requestInstallPermission(this@MainActivity)
+        }
+
         suspend fun deliverUpdate(update: Updates.Update) {
             val file = try {
                 Updates.download(this@MainActivity, update) { percent ->
@@ -506,8 +523,13 @@ class MainActivity : ComponentActivity() {
                 return
             }
             updateDownload = -1
+            if (!hostResumed) {
+                pendingInstall = update
+                return
+            }
             if (Updates.install(this@MainActivity, file)) {
                 pendingInstall = null
+                installPermissionAsked = false
                 updateOffer = null
                 Updates.dismiss(update)
                 return
@@ -515,12 +537,7 @@ class MainActivity : ComponentActivity() {
             // The platform wants its own switch flipped before it opens the
             // installer. The verified file stays in the cache, so coming back
             // from that screen installs it instead of fetching it again.
-            pendingInstall = update
-            notice = Notice(
-                context.getString(R.string.install_permission_title),
-                context.getString(R.string.install_permission_detail),
-            )
-            Updates.requestInstallPermission(this@MainActivity)
+            requestInstallAccess(update)
         }
 
         /** Fetches the offered build and hands it to the platform installer. */
@@ -528,6 +545,7 @@ class MainActivity : ComponentActivity() {
             if (updateDownload >= 0) {
                 return
             }
+            installPermissionAsked = false
             updateDownload = 0
             scope.launch { deliverUpdate(update) }
         }
@@ -677,18 +695,32 @@ class MainActivity : ComponentActivity() {
             apps.firstOrNull { it.packageName == target }?.let { run(it) }
         }
 
-        // The launcher is the only place the container is shown, so a start of
-        // it is the moment to ask whether a newer build exists.
+        // Resume an update download that survived process recreation;
+        // otherwise ask whether a newer build exists.
         LaunchedEffect(Unit) {
-            checkUpdates(manual = false)
+            val pending = withContext(Dispatchers.IO) {
+                Updates.pendingUpdate(this@MainActivity)
+            }
+            if (pending != null) {
+                updateOffer = pending
+                updateDownload = 0
+                deliverUpdate(pending)
+            } else {
+                checkUpdates(manual = false)
+            }
         }
 
         // The install permission is granted on a system screen, so the only
         // thing that tells this activity the answer changed is its own resume.
         DisposableEffect(Unit) {
             onResumed = {
-                if (pendingInstall != null && Updates.canInstall(this@MainActivity)) {
-                    scope.launch { resumeInstall() }
+                val pending = pendingInstall
+                if (pending != null && updateDownload < 0) {
+                    if (Updates.canInstall(this@MainActivity)) {
+                        scope.launch { resumeInstall() }
+                    } else if (!installPermissionAsked) {
+                        requestInstallAccess(pending)
+                    }
                 }
             }
             onDispose { onResumed = null }
@@ -983,7 +1015,8 @@ class MainActivity : ComponentActivity() {
         BackHandler(enabled = screen != Screen.Home) {
             screen = when (val current = screen) {
                 is Screen.SilenceEdit -> current.back
-                Screen.Themes, Screen.Wallpapers, Screen.OverlaySettings -> Screen.Settings
+                Screen.MicroG, Screen.Themes, Screen.Wallpapers, Screen.OverlaySettings ->
+                    Screen.Settings
                 else -> Screen.Home
             }
         }
@@ -1044,6 +1077,10 @@ class MainActivity : ComponentActivity() {
                             },
                         )
 
+                        Screen.MicroG -> MicroGScreen(
+                            onBack = { screen = Screen.Settings },
+                        )
+
                         Screen.Settings -> SettingsScreen(
                             localeTag = localeTag,
                             logLevel = logLevel,
@@ -1099,6 +1136,7 @@ class MainActivity : ComponentActivity() {
                                 GuestImage.setMode(this@MainActivity, picked)
                             },
                             onOverlaySettings = { screen = Screen.OverlaySettings },
+                            onMicroG = { screen = Screen.MicroG },
                             onChannel = { picked ->
                                 channel = picked
                                 Updates.setChannel(this@MainActivity, picked)
@@ -1107,6 +1145,7 @@ class MainActivity : ComponentActivity() {
                                 // answer about this one.
                                 updateOffer = null
                                 pendingInstall = null
+                                installPermissionAsked = false
                                 // The point of picking a channel is to see what
                                 // it offers, so the check follows the tap.
                                 scope.launch { checkUpdates(manual = true) }
@@ -1252,7 +1291,8 @@ class MainActivity : ComponentActivity() {
                     onBack = {
                         when (screen) {
                             Screen.Home -> finish()
-                            Screen.Themes, Screen.Wallpapers, Screen.OverlaySettings -> screen = Screen.Settings
+                            Screen.MicroG, Screen.Themes, Screen.Wallpapers,
+                            Screen.OverlaySettings -> screen = Screen.Settings
                             else -> screen = Screen.Home
                         }
                     },

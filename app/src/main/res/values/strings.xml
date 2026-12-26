@@ -10,6 +10,7 @@
     <string name="section_general">GENERAL</string>
     <string name="section_personalization">PERSONALIZATION</string>
     <string name="section_display">DISPLAY</string>
+    <string name="section_services">SERVICES</string>
     <string name="section_experimental">EXPERIMENTAL</string>
     <string name="section_app">THIS APP</string>
     <string name="section_launch">LAUNCH</string>
@@ -206,4 +207,41 @@
     <string name="delete_confirm_detail">%1$s is removed from the library. Its data and saves stay on the device.</string>
     <string name="shortcut_title">Home screen shortcut</string>
     <string name="shortcut_unsupported">The system launcher does not support pinned shortcuts.</string>
+
+    <string name="microg_row_title" translatable="false">microG</string>
+    <string name="microg_row_installed">Installed · optional</string>
+    <string name="microg_row_absent">Not downloaded</string>
+    <string name="microg_row_mismatch">Version %1$s · recommended %2$s</string>
+    <string name="microg_title">Google Play services (microG)</string>
+    <string name="microg_summary">Optional real microG GmsCore and FakeStore, downloaded only when you ask. Games can then see Google Play services and the Play Store, including the Play Games service.</string>
+    <string name="microg_source_label">Source</string>
+    <string name="microg_source_private">Private container storage</string>
+    <string name="microg_source_device">Installed on this Android device</string>
+    <string name="microg_version_label">Version</string>
+    <string name="microg_size_label">Size</string>
+    <string name="microg_size_value">about %1$s (GmsCore + FakeStore)</string>
+    <string name="microg_installed_date_label">Installed on</string>
+    <string name="microg_installation_label">Installation</string>
+    <string name="microg_components_label">Components</string>
+    <string name="microg_component_present">Installed</string>
+    <string name="microg_component_absent">Not present</string>
+    <string name="microg_gmscore_role">Core microG implementation of Google Play services, including Play Games.</string>
+    <string name="microg_fakestore_role">Play Store replacement that apps recognize as the store.</string>
+    <string name="microg_warning">The GmsCore and FakeStore APKs come from the official microG GitHub release. Armbat verifies their pinned SHA-256 hashes before using them.</string>
+    <string name="microg_footer">microG is an open-source alternative implementation of Android services. GmsCore and FakeStore are separate applications under the Apache License 2.0; Armbat downloads and hosts them only after you confirm.</string>
+    <string name="microg_recommended_ok">Matches the recommended release.</string>
+    <string name="microg_recommended_diff">Installed version differs from the recommended %1$s.</string>
+    <string name="microg_install">Install</string>
+    <string name="microg_install_recommended">Install recommended</string>
+    <string name="microg_downloading">Downloading… %1$d%%</string>
+    <string name="microg_failed">Download failed: %1$s</string>
+    <string name="microg_download">Download</string>
+    <string name="microg_retry">Retry download</string>
+    <string name="microg_delete">Delete microG</string>
+    <string name="microg_deleting">Deleting…</string>
+    <string name="microg_delete_title">Delete microG?</string>
+    <string name="microg_delete_text">The downloaded GmsCore and FakeStore APKs and their container data will be removed. Guest apps will stop seeing Google Play services and the Play Store.</string>
+    <string name="microg_consent_title">Download microG?</string>
+    <string name="microg_consent_text">Armbat will download about %1$s of GmsCore and FakeStore (release %2$s) from github.com/microg/GmsCore over HTTPS, verify their pinned SHA-256 hashes, and store them privately in the container. Both are open-source under Apache License 2.0.</string>
+    <string name="download_channel_name">Downloads</string>
 </resources>

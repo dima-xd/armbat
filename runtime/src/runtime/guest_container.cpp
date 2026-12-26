@@ -22,6 +22,7 @@
 #include "armbat/kernel_helpers.h"
 #include <dynarmic/interface/exclusive_monitor.h>
 #include <fcntl.h>
+#include <sys/mman.h>
 #include <sys/stat.h>
 #include <unistd.h>
 #include <array>
@@ -70,6 +71,10 @@ constexpr std::uint32_t kStubAddr = 0x00e00000;
 constexpr std::uint32_t kDataAddr = 0x00500000;
 constexpr std::uint32_t kMainStackAddr = 0x00800000;
 constexpr std::uint32_t kMainStackSize = 0x00040000;
+// Native maps readers expect the APK in /proc/self/maps; one read-only page
+// keeps that entry truthful without copying the whole archive at boot.
+constexpr std::uint32_t kApkMapAddr = 0x00a00000;
+constexpr std::uint32_t kApkMapSize = 0x00001000;
 constexpr std::uint32_t kHeapBase = 0x02000000;
 constexpr std::uint32_t kHeapSize = 0x04000000;      // 64 MiB
 constexpr std::uint32_t kDlopenBase = 0x06000000;    // images grow upward
@@ -1422,6 +1427,21 @@ struct GuestContainer::Impl {
             }
             return path;
         });
+        if (apk != nullptr && !apk->Path().empty() && arena.Map(kApkMapAddr, kApkMapSize)) {
+            void* const page = arena.Ptr(kApkMapAddr);
+            std::memset(page, 0, kApkMapSize);
+            const int apk_fd = ::open(apk->Path().c_str(), O_RDONLY | O_CLOEXEC);
+            if (apk_fd >= 0) {
+                ssize_t count = 0;
+                do {
+                    count = ::pread(apk_fd, page, kApkMapSize, 0);
+                } while (count < 0 && errno == EINTR);
+                ::close(apk_fd);
+            }
+            if (arena.Protect(kApkMapAddr, kApkMapSize, PROT_READ)) {
+                kernel->SetApkMapping(kApkMapAddr, kApkMapAddr + kApkMapSize, apk->Path());
+            }
+        }
         bionic = std::make_unique<BionicBoot>(*machine, arena);
         kernel->SetExecutablePath("/system/bin/armbat_boot");
         kernel->SetBootReadyHandler([this](std::uint32_t api) { bionic->OnReady(api); });
