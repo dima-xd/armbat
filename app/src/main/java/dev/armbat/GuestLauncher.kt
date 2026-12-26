@@ -504,6 +504,7 @@ class GuestLauncher(
          * that exception is on the main thread and ends the process.
          */
         override fun createPackageContext(packageName: String, flags: Int): Context {
+            if (packageName == guestPackage) return this
             if (microGPackages?.has(packageName) == true) {
                 return runCatching { microGRuntime?.contextFor(packageName) }.getOrNull()
                     ?: throw android.content.pm.PackageManager.NameNotFoundException(
