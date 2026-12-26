@@ -839,6 +839,9 @@ struct JniBridge::Impl {
         jsize length = 0;
         std::uint64_t bytes = 0;
         void (*refresh)(JNIEnv*, jobject, jsize, void*) = nullptr;
+        // Owned by the thread that acquired it; another thread refreshing this block
+        // would overwrite audio samples while the owner is still filling them.
+        std::uintptr_t owner = 0;
     };
     // A guest that holds a block for the whole session is the point of this; a
     // guest that leaks one per frame is not worth an unbounded table.
@@ -3641,7 +3644,8 @@ struct JniBridge::Impl {
                 evicted = aliases.front().array;
                 aliases.erase(aliases.begin());
             }
-            aliases.push_back(ElementsAlias{global, block, length, bytes, &RefreshElements<T>});
+            aliases.push_back(
+                ElementsAlias{global, block, length, bytes, &RefreshElements<T>, MirrorThread()});
             // Freed under the same lock that RefreshAliases pins its copy with: a
             // reference dropped outside it could be released between that copy and
             // the copies back into the blocks.
@@ -3691,11 +3695,13 @@ struct JniBridge::Impl {
             }
         }
         if (count != 0) {
+            const std::uintptr_t thread = MirrorThread();
             std::uint64_t budget = kAliasBudget;
             for (std::size_t i = 0; i < count; ++i) {
                 const ElementsAlias& alias = live[i];
-                if (alias.array == nullptr || alias.refresh == nullptr ||
-                    alias.bytes > budget || !arena.IsMapped(alias.block, alias.bytes)) {
+                if (alias.owner != thread || alias.array == nullptr ||
+                    alias.refresh == nullptr || alias.bytes > budget ||
+                    !arena.IsMapped(alias.block, alias.bytes)) {
                     continue;
                 }
                 budget -= alias.bytes;
