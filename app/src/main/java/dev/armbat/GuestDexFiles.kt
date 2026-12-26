@@ -17,31 +17,34 @@ import com.android.tools.smali.dexlib2.rewriter.ClassDefRewriter
 import com.android.tools.smali.dexlib2.rewriter.Rewriters
 
 /**
- * Points an archive's `new File(...)` at [GuestFile].
+ * Points an archive's `new File(...)`, and the classes that open a file by its
+ * name, at the container's subclasses; see [GuestFile].
  *
  * The verifier wants an allocation and its constructor call to name one class.
  * All of them change here, and so does the superclass of a class that extends
- * File, whose constructor calls File's: no code path can mix the two, and the
- * flow between the two instructions does not have to be followed.
+ * one of them, whose constructor calls its constructor: no code path can mix
+ * the two, and the flow between the two instructions does not have to be
+ * followed.
  */
 internal object GuestDexFiles {
-    const val FILE_CLASS = "Ljava/io/File;"
-    private const val GUEST_FILE = "Ldev/armbat/GuestFile;"
+    /** The platform's class, and the subclass that takes its place. */
+    val REPLACEMENTS = listOf(
+        "File", "FileInputStream", "FileOutputStream", "RandomAccessFile", "FileReader", "FileWriter",
+    ).associate { "Ljava/io/$it;" to "Ldev/armbat/Guest$it;" }
 
     /** The instruction to emit in place of [instruction], or null to keep it. */
     fun instruction(instruction: Instruction): Instruction? = when (instruction) {
-        is Instruction21c ->
-            if (instruction.opcode == Opcode.NEW_INSTANCE &&
-                (instruction.reference as? TypeReference)?.type == FILE_CLASS
-            ) {
+        is Instruction21c -> if (instruction.opcode == Opcode.NEW_INSTANCE) {
+            REPLACEMENTS[(instruction.reference as? TypeReference)?.type]?.let {
                 ImmutableInstruction21c(
                     instruction.opcode,
                     instruction.registerA,
-                    ImmutableTypeReference(GUEST_FILE),
+                    ImmutableTypeReference(it),
                 )
-            } else {
-                null
             }
+        } else {
+            null
+        }
         is Instruction35c -> constructor(instruction.reference as? MethodReference)?.let {
             ImmutableInstruction35c(
                 instruction.opcode,
@@ -66,21 +69,21 @@ internal object GuestDexFiles {
     }
 
     private fun constructor(method: MethodReference?): MethodReference? =
-        if (method != null && method.definingClass == FILE_CLASS && method.name == "<init>") {
-            ImmutableMethodReference(GUEST_FILE, method.name, method.parameterTypes, method.returnType)
-        } else {
+        if (method?.name != "<init>") {
             null
+        } else {
+            REPLACEMENTS[method.definingClass]?.let {
+                ImmutableMethodReference(it, method.name, method.parameterTypes, method.returnType)
+            }
         }
 
-    /** Moves a class that extends File below [GuestFile]. */
+    /** Moves a class that extends one of the platform's below its replacement. */
     class Classes(rewriters: Rewriters) : ClassDefRewriter(rewriters) {
-        override fun rewrite(classDef: ClassDef): ClassDef =
-            if (classDef.superclass != FILE_CLASS) {
-                super.rewrite(classDef)
-            } else {
-                object : RewrittenClassDef(classDef) {
-                    override fun getSuperclass(): String = GUEST_FILE
-                }
+        override fun rewrite(classDef: ClassDef): ClassDef {
+            val replacement = REPLACEMENTS[classDef.superclass] ?: return super.rewrite(classDef)
+            return object : RewrittenClassDef(classDef) {
+                override fun getSuperclass(): String = replacement
             }
+        }
     }
 }

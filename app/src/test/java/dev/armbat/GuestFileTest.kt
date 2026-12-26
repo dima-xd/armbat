@@ -5,6 +5,7 @@ import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.ObjectInputStream
 import java.io.ObjectOutputStream
+import java.nio.file.Files
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assume.assumeTrue
@@ -14,89 +15,17 @@ import org.junit.Test
 class GuestFileTest {
 
     private val game = "com.example.game"
-    private val data = File("/storage/armbat/android/data/com.example.game").absoluteFile
+    private val data = Files.createTempDirectory("armbat-file").toFile()
 
     @Before
-    fun bind() = GuestFile.bind(game, data)
+    fun bind() = GuestPaths.bind(
+        GuestPaths(game, data.path, "${data.path}/external", emptyList(), "/shared"),
+    )
 
     @After
-    fun unbind() = GuestFile.bind("", File(""))
-
-    private val guest = "/storage/armbat/android/data/com.example.game"
-
-    private fun map(path: String) = mapPrivatePath(path, game, guest)
-
-    @Test
-    fun movesThePrivateFolderAndWhatLiesInIt() {
-        assertEquals(guest, map("/data/data/com.example.game"))
-        assertEquals(guest, map("/data/data/com.example.game/"))
-        assertEquals("$guest/files/a", map("/data/data/com.example.game/files/a"))
-        assertEquals("$guest/files/a", map("/data/user/0/com.example.game/files/a"))
-        assertEquals("$guest/files/..a", map("/data/data/com.example.game/files/..a"))
-    }
-
-    @Test
-    fun movesAPathThatStaysInTheFolder() {
-        for (path in listOf(
-            "/data/data/com.example.game/files/../shared_prefs/a",
-            "/data/data/com.example.game/./files//../shared_prefs/a",
-            "/data/data/com.example.game/../com.example.game/shared_prefs/a",
-            "/data/data/com.example.other/../com.example.game/shared_prefs/a",
-            "//data/./data/com.example.game/shared_prefs/a",
-            "/../data/data/com.example.game/shared_prefs/a",
-        )) {
-            assertEquals(path, "$guest/shared_prefs/a", map(path))
-        }
-        assertEquals(guest, map("/data/data/com.example.game/files/.."))
-    }
-
-    @Test
-    fun keepsAPathThatLeavesTheFolder() {
-        for (root in listOf("/data/data", "/data/user/0")) {
-            for (path in listOf(
-                "$root/com.example.game/..",
-                "$root/com.example.game/../",
-                "$root/com.example.game/../../files/secret",
-                "$root/com.example.game/files/../../secret",
-                "$root/com.example.game/./.././secret",
-                "$root/com.example.game//..//secret",
-                "$root/com.example.game/../com.example.game2/files/a",
-                "$root/com.example.game/../dev.armbat/files/a",
-                "$root/com.example.game/../../../../../../secret",
-            )) {
-                assertEquals(path, map(path))
-            }
-        }
-    }
-
-    /** Two steps to the same place: the folder first, then a child that leaves it. */
-    @Test
-    fun aChildCannotLeaveTheMovedFolder() {
-        assertEquals("/data/files/secret", map("$guest/../../files/secret"))
-        assertEquals("/data/data/secret", map("$guest/files/../../secret"))
-        assertEquals("/data/data", map("$guest/.."))
-        assertEquals("/", map("$guest/../../../../../.."))
-        assertEquals("$guest/files/../shared_prefs/a", map("$guest/files/../shared_prefs/a"))
-        assertEquals("$guest/../com.example.game/files/a", map("$guest/../com.example.game/files/a"))
-    }
-
-    @Test
-    fun theExternalFilesStillLeadToTheSharedStorage() {
-        val path = "$guest/external/files/../../../../../../Download/a"
-        assertEquals(path, map(path))
-        assertEquals("/data/secret", map("$guest/externals/../../../secret"))
-    }
-
-    @Test
-    fun keepsEveryOtherPath() {
-        for (path in listOf(
-            "", "files/a", "/", "/data/data", "/data/data/com.example.game2/a",
-            "/data/data/com.example.gam", "/data/data/dev.armbat/files",
-            "/sdcard/data/data/com.example.game", "$guest/files/a", "${guest}2/../a",
-            "data/data/com.example.game/files/a", "../data/data/com.example.game/a",
-        )) {
-            assertEquals(path, map(path))
-        }
+    fun unbind() {
+        GuestPaths.bind(null)
+        data.deleteRecursively()
     }
 
     @Test
@@ -117,17 +46,32 @@ class GuestFileTest {
     @Test
     fun noConstructorLeadsOutOfTheFolder() {
         assumeTrue(File.separatorChar == '/')
-        val folder = GuestFile("/data/data/$game")
-        val outside = "/data/files/secret"
-        assertEquals(outside, GuestFile("/data/data/$game/../../files/secret").canonicalPath)
-        assertEquals(outside, GuestFile("/data/data/$game", "../../files/secret").canonicalPath)
-        assertEquals(outside, GuestFile(File("/data/data/$game"), "../../files/secret").canonicalPath)
-        assertEquals(outside, GuestFile(folder, "../../files/secret").canonicalPath)
-        assertEquals(outside, GuestFile(folder.path, "../../files/secret").canonicalPath)
-        assertEquals(
-            outside,
-            GuestFile(java.net.URI("file:///data/data/$game/../../files/secret")).canonicalPath,
-        )
+        val outside = File("/data/files/secret").canonicalPath
+        for (file in listOf(
+            GuestFile("/data/data/$game/../../files/secret"),
+            GuestFile("/data/data/$game", "../../files/secret"),
+            GuestFile(File("/data/data/$game"), "../../files/secret"),
+            GuestFile(java.net.URI("file:///data/data/$game/../../files/secret")),
+        )) {
+            assertEquals(outside, file.canonicalPath)
+        }
+    }
+
+    @Test
+    fun opensAFileByItsPath() {
+        val name = "/data/data/$game/a"
+        GuestFileOutputStream(name).use { it.write("ab".toByteArray()) }
+        GuestFileOutputStream(name, true).use { it.write("c".toByteArray()) }
+        assertEquals("abc", File(data, "a").readText())
+        assertEquals("abc", GuestFileInputStream(name).use { it.readBytes().decodeToString() })
+        GuestRandomAccessFile(name, "rw").use { it.setLength(1) }
+        assertEquals("a", GuestFileReader(name).use { it.readText() })
+        GuestFileWriter(name).use { it.write("d") }
+        GuestFileWriter(name, true).use { it.write("e") }
+        assertEquals("de", File(data, "a").readText())
+        GuestFileWriter(name, Charsets.UTF_16BE).use { it.write("f") }
+        GuestFileWriter(name, Charsets.UTF_16BE, true).use { it.write("g") }
+        assertEquals("fg", GuestFileReader(name, Charsets.UTF_16BE).use { it.readText() })
     }
 
     @Test

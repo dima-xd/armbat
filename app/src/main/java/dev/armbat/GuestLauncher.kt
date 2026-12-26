@@ -716,13 +716,9 @@ class GuestLauncher(
                 guestApplicationInfo.deviceProtectedDataDir = dataDir.path
             }
 
-        /**
-         * What the archive has outside the shared tree: the code it unpacks,
-         * which the platform only takes from a directory this uid owns, and the
-         * files whose names the shared tree rejects.
-         */
+        /** See [GuestStorage.privateDir]. */
         private val privateDirectory: File by lazy {
-            File(baseContext.filesDir, "guest/$guestPackage").apply { mkdirs() }
+            GuestStorage.privateDir(baseContext, guestPackage).apply { mkdirs() }
         }
 
         /**
@@ -2253,7 +2249,10 @@ class GuestLauncher(
         // the container, so the choice has to be in place before the kernel is
         // built, not when the first request arrives.
         GuestNatives.network(GuestNetwork.bind(host, prepared.packageName))
-        GuestFile.bind(prepared.packageName, GuestStorage.dataDir(prepared.packageName))
+        GuestPaths.bind(
+            prepared.packageName,
+            GuestStorage.privateDir(host, prepared.packageName),
+        )
         GuestNatives.s3tcTextures(S3TC_EXTENSION in ApkManifest.glTextures(prepared.apkPath))
         // How the finished frame is treated on its way to the panel. The mode
         // is read here and nowhere else: the guest's context is created later,

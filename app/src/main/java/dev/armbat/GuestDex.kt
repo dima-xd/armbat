@@ -64,7 +64,8 @@ import java.util.zip.ZipFile
  * exist, and File.list() answers null; an installer that scans its own data
  * folder dies on that before it can say what it needs. Native code does not
  * have the problem: the runtime maps these paths. Java has no such mapper, so
- * the string constants are replaced here.
+ * the string constants are replaced here. A path the archive only puts together
+ * at run time is mapped where it is used; see [GuestDexFiles].
  *
  * A string is referenced by index, and the dex requires the string table to be
  * sorted, so a longer replacement cannot be written in place. dexlib2 rebuilds
@@ -163,6 +164,10 @@ object GuestDex {
             "decodeResource", "decodeResourceStream",
         )
     private const val COPY_PIXELS = "copyPixelsToBuffer"
+
+    private const val SQLITE_CLASS = "Landroid/database/sqlite/SQLiteDatabase;"
+    private const val GUEST_DATABASES = "Ldev/armbat/GuestDatabases;"
+    private val DATABASE_OPENERS = setOf("openDatabase", "openOrCreateDatabase")
     private val BITMAP_OPTIONS = mapOf(
         "Landroid/graphics/BitmapFactory\$Options;" to "Ldev/armbat/GuestBitmaps\$Options;",
     )
@@ -414,7 +419,7 @@ object GuestDex {
                     ENVIRONMENT_CLASS,
                     ACTIVITY_THREAD_CLASS,
                     DEX_CLASS_LOADER_CLASS,
-                    GuestDexFiles.FILE_CLASS,
+                    SQLITE_CLASS,
                     CONNECTIVITY_MANAGER_CLASS,
                     DISPLAY_CLASS,
                     EGL10_CLASS,
@@ -436,7 +441,7 @@ object GuestDex {
                     URL_CLASS,
                     INET_ADDRESS_CLASS,
                     SSL_SOCKET_CLASS,
-                ) + HTTP_CONNECTION_CLASSES +
+                ) + GuestDexFiles.REPLACEMENTS.keys + HTTP_CONNECTION_CLASSES +
                     (if (legacyWebView) listOf(WEBVIEW_CLASS) else emptyList()) +
                     glSurfaceViewOwners.orEmpty() +
                     (if (readsPixels) listOf(BITMAP_FACTORY_CLASS) else emptyList()) +
@@ -999,6 +1004,8 @@ object GuestDex {
      *   [GuestCrypto] falls back to whichever provider still implements it.
      * BitmapFactory: an archive that reads the pixels may expect the format
      *   old platforms decoded to; see [GuestBitmaps].
+     * SQLiteDatabase: an archive that opens a database by the path of its
+     *   private folder; see [GuestDatabases].
      *
      * The replacement keeps the same name and prototype, so the call site
      * needs no other change.
@@ -1026,6 +1033,11 @@ object GuestDex {
                 }
             BITMAP_FACTORY_CLASS ->
                 GUEST_BITMAPS.takeIf { readsPixels && reference.name in BITMAP_DECODERS }
+            SQLITE_CLASS ->
+                GUEST_DATABASES.takeIf {
+                    reference.name in DATABASE_OPENERS &&
+                        reference.parameterTypes.firstOrNull()?.toString() == "Ljava/lang/String;"
+                }
             else -> null
         } ?: return null
         val target = ImmutableMethodReference(
