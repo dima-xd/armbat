@@ -1638,6 +1638,9 @@ class GuestLauncher(
          */
         var inputQueueDelivered = false
 
+        /** The owner of the window's surface was looked for (see addWindowSurface). */
+        var windowSurfaceAsked = false
+
         /** The window focus the activity and its views were last told about. */
         var windowFocused = false
 
@@ -3007,7 +3010,6 @@ class GuestLauncher(
             throw error
         }
         ArmbatLog.i(TAG, "lifecycle: onCreate returned")
-        addWindowSurface(activity, window)
         // The window's decor exists only once onCreate has set its content, so
         // it is transplanted into the frame after the callback, not before it.
         frame.addView(
@@ -3021,21 +3023,29 @@ class GuestLauncher(
     /**
      * Gives the owner named in Window.takeSurface() a surface of the window's size.
      *
-     * The platform asks the decor for the owner when it adds the window, hands it
-     * the window's own surface and stops drawing the views. The guest's decor is
-     * never added as a window, so a SurfaceView above the content stands in: it
-     * outlives setContentView() and covers the views. Unity takes the surface
-     * back with takeSurface(null), which leaves no owner here.
+     * The platform asks the decor for the owner when it adds the window, after the
+     * first onResume(), hands it the window's own surface and stops drawing the
+     * views. The guest's decor is never added as a window, so a SurfaceView above
+     * the content stands in: it outlives setContentView() and covers the views.
+     * Unity takes the surface back with takeSurface(null), which leaves no owner
+     * here.
      */
-    private fun addWindowSurface(activity: Activity, window: Window) {
-        val decor = window.decorView as ViewGroup
+    private fun addWindowSurface(hosted: Hosted) {
+        if (hosted.windowSurfaceAsked) {
+            return
+        }
+        hosted.windowSurfaceAsked = true
+        val decor = hosted.window.decorView as ViewGroup
         val owner = try {
             HiddenApiBypass.invoke(decor.javaClass, decor, "willYouTakeTheSurface")
         } catch (error: ReflectiveOperationException) {
             ArmbatLog.w(TAG, "window surface: no owner to read: $error")
             null
         } as? SurfaceHolder.Callback2 ?: return
-        val surface = SurfaceView(activity)
+        val surface = SurfaceView(hosted.activity)
+        // A SurfaceView of the content shows through the views as well, and the
+        // later one of two equal layers would win.
+        surface.setZOrderMediaOverlay(true)
         surface.holder.addCallback(owner)
         decor.addView(
             surface,
@@ -3128,6 +3138,7 @@ class GuestLauncher(
         // the virtual area while the guest still hit-tests from 0.
         frame.setOnApplyWindowInsetsListener { _, _ -> android.view.WindowInsets.CONSUMED }
         stage(LaunchStage.READY)
+        addWindowSurface(hosted)
         host.setContentView(frame)
         // The guest's window is on screen now; from here the platform may focus
         // the host and drive keys and touch into the archive (see launch).

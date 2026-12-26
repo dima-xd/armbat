@@ -20,7 +20,7 @@ import android.view.View;
  * android.app.NativeActivity to the class it is defining, and refuses anything
  * else. The container's guest class loader answers the name with this dex.
  */
-public class NativeActivity extends Activity {
+public class NativeActivity extends Activity implements SurfaceHolder.Callback2 {
     private static final String TAG = "Armbat";
 
     @Override
@@ -29,31 +29,7 @@ public class NativeActivity extends Activity {
 
         // The surface belongs to the window, as in the platform class: an archive
         // may replace the content view and still draws into the same surface.
-        getWindow().takeSurface(new SurfaceHolder.Callback2() {
-            @Override
-            public void surfaceCreated(SurfaceHolder holder) {
-                call("windowCreated", Surface.class, holder.getSurface());
-            }
-
-            @Override
-            public void surfaceChanged(SurfaceHolder holder, int format, int width, int height) {
-                // The platform reports a surface of a new shape to a native
-                // activity as resized plus redraw needed. The engine is told the
-                // same way, once surfaces exist and again whenever the window is
-                // re-laid out -- a rotation is exactly that.
-                call("windowResized", null, null);
-            }
-
-            @Override
-            public void surfaceDestroyed(SurfaceHolder holder) {
-                call("windowDestroyed", null, null);
-            }
-
-            @Override
-            public void surfaceRedrawNeeded(SurfaceHolder holder) {
-                // surfaceChanged already asks the engine to redraw.
-            }
-        });
+        getWindow().takeSurface(this);
         setContentView(new View(this));
 
         // The native side starts before the window exists, exactly as in the
@@ -98,6 +74,30 @@ public class NativeActivity extends Activity {
     public void onWindowFocusChanged(boolean hasFocus) {
         super.onWindowFocusChanged(hasFocus);
         send(6);
+    }
+
+    @Override
+    public void surfaceCreated(SurfaceHolder holder) {
+        call("windowCreated", Surface.class, holder.getSurface());
+    }
+
+    @Override
+    public void surfaceChanged(SurfaceHolder holder, int format, int width, int height) {
+        // The platform reports a surface of a new shape to a native activity as
+        // resized plus redraw needed. The engine is told the same way, once
+        // surfaces exist and again whenever the window is re-laid out -- a
+        // rotation is exactly that.
+        call("windowResized", null, null);
+    }
+
+    @Override
+    public void surfaceRedrawNeeded(SurfaceHolder holder) {
+        // surfaceChanged already asks the engine to redraw.
+    }
+
+    @Override
+    public void surfaceDestroyed(SurfaceHolder holder) {
+        call("windowDestroyed", null, null);
     }
 
     /**
