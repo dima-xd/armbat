@@ -4,7 +4,7 @@ import android.os.Bundle;
 import android.util.Log;
 import android.view.Surface;
 import android.view.SurfaceHolder;
-import android.view.SurfaceView;
+import android.view.View;
 
 /**
  * The container's android.app.NativeActivity.
@@ -20,39 +20,20 @@ import android.view.SurfaceView;
  * android.app.NativeActivity to the class it is defining, and refuses anything
  * else. The container's guest class loader answers the name with this dex.
  */
-public class NativeActivity extends Activity {
+public class NativeActivity extends Activity implements SurfaceHolder.Callback2 {
     private static final String TAG = "Armbat";
 
-    private SurfaceView surface;
+    private boolean hasWindow;
+    private boolean destroyed;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
 
-        SurfaceView view = new SurfaceView(this);
-        surface = view;
-        setContentView(view);
-
-        view.getHolder().addCallback(new SurfaceHolder.Callback() {
-            @Override
-            public void surfaceCreated(SurfaceHolder holder) {
-                call("windowCreated", Surface.class, holder.getSurface());
-            }
-
-            @Override
-            public void surfaceChanged(SurfaceHolder holder, int format, int width, int height) {
-                // The platform reports a surface of a new shape to a native
-                // activity as resized plus redraw needed. The engine is told the
-                // same way, once surfaces exist and again whenever the window is
-                // re-laid out -- a rotation is exactly that.
-                call("windowResized", null, null);
-            }
-
-            @Override
-            public void surfaceDestroyed(SurfaceHolder holder) {
-                call("windowDestroyed", null, null);
-            }
-        });
+        // The surface belongs to the window, as in the platform class: an archive
+        // may replace the content view and still draws into the same surface.
+        getWindow().takeSurface(this);
+        setContentView(new View(this));
 
         // The native side starts before the window exists, exactly as in the
         // platform class: the engine sets itself up here and waits for the
@@ -88,15 +69,55 @@ public class NativeActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        // The native half frees its state in onDestroy, so the window goes first
+        // and nothing follows. The surface itself ends later, with the view.
+        if (hasWindow) {
+            hasWindow = false;
+            call("windowDestroyed", null, null);
+        }
+        destroyed = true;
         send(5);
-        surface = null;
         super.onDestroy();
     }
 
     @Override
     public void onWindowFocusChanged(boolean hasFocus) {
         super.onWindowFocusChanged(hasFocus);
-        send(6);
+        if (!destroyed) {
+            send(6);
+        }
+    }
+
+    @Override
+    public void surfaceCreated(SurfaceHolder holder) {
+        if (!destroyed) {
+            hasWindow = true;
+            call("windowCreated", Surface.class, holder.getSurface());
+        }
+    }
+
+    @Override
+    public void surfaceChanged(SurfaceHolder holder, int format, int width, int height) {
+        // The platform reports a surface of a new shape to a native activity as
+        // resized plus redraw needed. The engine is told the same way, once
+        // surfaces exist and again whenever the window is re-laid out -- a
+        // rotation is exactly that.
+        if (!destroyed) {
+            call("windowResized", null, null);
+        }
+    }
+
+    @Override
+    public void surfaceRedrawNeeded(SurfaceHolder holder) {
+        // surfaceChanged already asks the engine to redraw.
+    }
+
+    @Override
+    public void surfaceDestroyed(SurfaceHolder holder) {
+        hasWindow = false;
+        if (!destroyed) {
+            call("windowDestroyed", null, null);
+        }
     }
 
     /**
