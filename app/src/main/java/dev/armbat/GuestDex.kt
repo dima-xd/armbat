@@ -92,7 +92,7 @@ import java.util.zip.ZipFile
 object GuestDex {
 
     /** Bump when the rewrite rules or the cache layout change. */
-    private const val CACHE_VERSION = 44
+    private const val CACHE_VERSION = 45
 
     private const val CACHE_MARKER = ".ok"
     private const val DEX_CLASS_LOADER_CLASS = "Ldalvik/system/DexClassLoader;"
@@ -153,6 +153,18 @@ object GuestDex {
     private const val SIGNATURE_CLASS = "Ljava/security/Signature;"
     private const val GUEST_CRYPTO = "Ldev/armbat/GuestCrypto;"
     private val SIGNATURE_FACTORY = listOf("Ljava/lang/String;", "Ljava/lang/String;")
+
+    private const val BITMAP_FACTORY_CLASS = "Landroid/graphics/BitmapFactory;"
+    private const val GUEST_BITMAPS = "Ldev/armbat/GuestBitmaps;"
+    private val BITMAP_DECODERS =
+        setOf(
+            "decodeStream", "decodeFile", "decodeByteArray", "decodeFileDescriptor",
+            "decodeResource", "decodeResourceStream",
+        )
+    private const val COPY_PIXELS = "copyPixelsToBuffer"
+    private val BITMAP_OPTIONS = mapOf(
+        "Landroid/graphics/BitmapFactory\$Options;" to "Ldev/armbat/GuestBitmaps\$Options;",
+    )
 
     private const val CONNECTIVITY_MANAGER_CLASS = "Landroid/net/ConnectivityManager;"
     private const val GUEST_CONNECTIVITY = "Ldev/armbat/GuestConnectivity;"
@@ -384,6 +396,7 @@ object GuestDex {
         webViewOwners: Set<String>? = null,
         glSurfaceViewOwners: Set<String>? = null,
         legacySparseArrays: Boolean = false,
+        readsPixels: Boolean = readsPixels(listOf(file)),
     ) {
         if (normalizeVersion(file)) {
             ArmbatLog.i("Armbat", "dex version: ${file.name} 036 -> 035")
@@ -424,6 +437,7 @@ object GuestDex {
                 ) + HTTP_CONNECTION_CLASSES +
                     (if (legacyWebView) listOf(WEBVIEW_CLASS) else emptyList()) +
                     glSurfaceViewOwners.orEmpty() +
+                    (if (readsPixels) listOf(BITMAP_FACTORY_CLASS) else emptyList()) +
                     (if (legacySparseArrays) LEGACY_SPARSE_ARRAYS.keys else emptySet()),
             )
         ) {
@@ -454,8 +468,9 @@ object GuestDex {
         val rewriter = DexRewriter(object : RewriterModule() {
             override fun getInstructionRewriter(rewriters: Rewriters): Rewriter<Instruction> {
                 val allocations = GuestDexAllocations(
-                    if (legacySparseArrays) DEX_LOADER_REPLACEMENT + LEGACY_SPARSE_ARRAYS
-                    else DEX_LOADER_REPLACEMENT,
+                    DEX_LOADER_REPLACEMENT +
+                        (if (legacySparseArrays) LEGACY_SPARSE_ARRAYS else emptyMap()) +
+                        (if (readsPixels) BITMAP_OPTIONS else emptyMap()),
                 )
                 return object : InstructionRewriter(rewriters) {
                     override fun rewrite(instruction: Instruction): Instruction {
@@ -481,7 +496,7 @@ object GuestDex {
                         packageCall(instruction)?.let { return it }
                         adNetwork(instruction)?.let { return it }
                         taskControl(instruction)?.let { return it }
-                        redirect(instruction)?.let { return it }
+                        redirect(instruction, readsPixels)?.let { return it }
                         if (legacyWebView) {
                             webViewDispatch(instruction, legacyOwners)?.let { return it }
                         }
@@ -907,10 +922,12 @@ object GuestDex {
             }
             val glSurfaceViewOwners =
                 collectSubclassOwners(allTargets, GL_SURFACE_VIEW_CLASS)
+            // The dex that decodes a bitmap need not be the one that reads it.
+            val readsPixels = readsPixels(allTargets)
             for ((_, target) in targets) {
                 rewrite(
                     target, packageName, data, obb, cpuInfo, onStage, legacyWebView,
-                    webViewOwners, glSurfaceViewOwners, legacySparseArrays,
+                    webViewOwners, glSurfaceViewOwners, legacySparseArrays, readsPixels,
                 )
                 target.setReadOnly()
             }
@@ -974,11 +991,13 @@ object GuestDex {
      * Signature: an archive built against an older platform asks for an
      *   algorithm by provider name; the provider may have dropped it since.
      *   [GuestCrypto] falls back to whichever provider still implements it.
+     * BitmapFactory: an archive that reads the pixels may expect the format
+     *   old platforms decoded to; see [GuestBitmaps].
      *
      * The replacement keeps the same name and prototype, so the call site
      * needs no other change.
      */
-    private fun redirect(instruction: Instruction): Instruction? {
+    internal fun redirect(instruction: Instruction, readsPixels: Boolean): Instruction? {
         val reference = (instruction as? ReferenceInstruction)?.reference
             as? MethodReference ?: return null
         val helper = when (reference.definingClass) {
@@ -999,6 +1018,8 @@ object GuestDex {
                     reference.name == "getInstance" &&
                         reference.parameterTypes == SIGNATURE_FACTORY
                 }
+            BITMAP_FACTORY_CLASS ->
+                GUEST_BITMAPS.takeIf { readsPixels && reference.name in BITMAP_DECODERS }
             else -> null
         } ?: return null
         val target = ImmutableMethodReference(
@@ -1197,6 +1218,10 @@ object GuestDex {
             }
             else -> null
         }
+
+    /** Whether an archive with these dex files reads the pixels of a bitmap. */
+    internal fun readsPixels(files: List<File>): Boolean =
+        files.any { GuestDexScan.containsAny(it, listOf(COPY_PIXELS)) }
 
     /** Resolves descriptors of archive classes deriving from a framework class. */
     private fun collectSubclassOwners(files: List<File>, baseClass: String): Set<String> {
