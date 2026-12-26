@@ -834,6 +834,7 @@ struct GlesState {
         std::uint32_t buffer = 0;
         unsigned int target = 0;
         bool writable = false;
+        bool explicit_flush = false;  // GL_MAP_FLUSH_EXPLICIT_BIT
     };
     // The tables below are keyed by BufferKey: a buffer's name means
     // something in its share group only.
@@ -3268,7 +3269,7 @@ void RegisterGlesFunctions(HleRegistry& registry) {
     });
     const auto map_buffer = [&registry, state](unsigned int target, std::intptr_t offset,
                                                std::intptr_t length, bool read, bool keep,
-                                               bool writable) {
+                                               bool writable, bool explicit_flush) {
         if (offset < 0 || length <= 0 ||
             static_cast<std::uint64_t>(offset) + static_cast<std::uint64_t>(length) >
                 0x7fffffffull ||
@@ -3286,15 +3287,13 @@ void RegisterGlesFunctions(HleRegistry& registry) {
         }
         std::memset(staging, 0, static_cast<std::size_t>(length));
         // Only the driver has what the GPU wrote, a glReadPixels into the buffer for
-        // one. The rest is not worth the wait for it.
-        const bool gpu_written = IsGpuWritten(state, BoundBuffer(target));
-        const bool filled = (read || (keep && gpu_written)) &&
-                            ReadBackRange(target, offset, length, staging);
-        if (!filled && keep && gpu_written) {
-            registry.ReleaseData(cell);
-            return 0u;
-        }
-        if (!filled && keep) {
+        // one. A mapping that only writes is not worth the wait for the rest.
+        if (read || (keep && IsGpuWritten(state, BoundBuffer(target)))) {
+            if (!ReadBackRange(target, offset, length, staging)) {
+                registry.ReleaseData(cell);
+                return 0u;
+            }
+        } else if (keep) {
             CopyBufferData(state, target, static_cast<std::size_t>(offset),
                            static_cast<std::size_t>(length), staging);
         }
@@ -3311,6 +3310,7 @@ void RegisterGlesFunctions(HleRegistry& registry) {
             mapping.buffer = owner;
             mapping.target = target;
             mapping.writable = writable;
+            mapping.explicit_flush = explicit_flush;
         }
         if (replaced != 0) {
             registry.ReleaseData(replaced);
@@ -3331,7 +3331,8 @@ void RegisterGlesFunctions(HleRegistry& registry) {
         if (!mapped || mapping.cell == 0) {
             return 0;  // the driver answers GL_FALSE for an unmapped target
         }
-        if (mapping.writable) {
+        // An explicit mapping was uploaded flush by flush.
+        if (mapping.writable && !mapping.explicit_flush) {
             UploadMappedRange(registry, state, target, mapping, 0, mapping.length);
         }
         registry.ReleaseData(mapping.cell);
@@ -3340,9 +3341,9 @@ void RegisterGlesFunctions(HleRegistry& registry) {
     // glMapBufferRange and glMapBufferOES hand the guest a pointer into the
     // driver's buffer. That memory is host memory the guest cannot address, so
     // the range is mapped through a staging cell instead, uploaded back on unmap.
-    // The whole cell goes back, so it starts with the old contents even for a
-    // guest that only writes: what it leaves alone stays, as in the driver's own
-    // mapping, unless it invalidates the range.
+    // The whole cell goes back, or all of a flushed range, so it starts with the old
+    // contents even for a guest that only writes: what it leaves alone stays, as in
+    // the driver's own mapping, unless it invalidates the range.
     // Answering null here lost everything an engine wrote through the pointer --
     // dynamic geometry never reached the GPU while every call counter looked
     // healthy.
@@ -3355,7 +3356,8 @@ void RegisterGlesFunctions(HleRegistry& registry) {
         const bool writable = (access & 0x0002u) != 0;   // GL_MAP_WRITE_BIT
         // GL_MAP_INVALIDATE_RANGE_BIT and GL_MAP_INVALIDATE_BUFFER_BIT
         const bool keep = (access & (0x0004u | 0x0008u)) == 0;
-        call.Return(map_buffer(target, offset, length, read, keep, writable));
+        const bool explicit_flush = (access & 0x0010u) != 0;  // GL_MAP_FLUSH_EXPLICIT_BIT
+        call.Return(map_buffer(target, offset, length, read, keep, writable, explicit_flush));
     });
     registry.Add("glUnmapBuffer", [unmap_buffer](HleCall& call) {
         call.Return(unmap_buffer(call.Arg(0)));
@@ -3388,7 +3390,7 @@ void RegisterGlesFunctions(HleRegistry& registry) {
             return;
         }
         call.Return(map_buffer(target, 0, size, access != kWriteOnlyOes, true,
-                               access != kReadOnlyOes));
+                               access != kReadOnlyOes, false));
     });
     registry.Add("glUnmapBufferOES", [unmap_buffer](HleCall& call) {
         call.Return(unmap_buffer(call.Arg(0)));
