@@ -652,7 +652,7 @@ private fun NavSlot(
 }
 
 @Composable
-private fun HoloDivider() {
+internal fun HoloDivider() {
     val line = rememberNinePatch(R.drawable.list_divider_holo_dark)
     Box(Modifier.fillMaxWidth().height(1.dp).ninePatchBackground(line))
 }
@@ -1227,6 +1227,7 @@ fun SettingsScreen(
     onRefreshRate: (Int) -> Unit,
     onImageMode: (Int) -> Unit,
     onOverlaySettings: () -> Unit,
+    onMicroG: () -> Unit,
     onChannel: (String) -> Unit,
     onCheckUpdates: () -> Unit,
     onAbout: () -> Unit,
@@ -1243,6 +1244,8 @@ fun SettingsScreen(
     var refreshRateOpen by remember { mutableStateOf(false) }
     var imageModeOpen by remember { mutableStateOf(false) }
     var channelOpen by remember { mutableStateOf(false) }
+    val context = LocalContext.current
+    val microG = remember { MicroGComponents.active(context) }
     val overlayShownCount = PerfOverlay.shown(LocalContext.current).size
 
     Box(Modifier.fillMaxSize()) {
@@ -1329,6 +1332,20 @@ fun SettingsScreen(
                         PerfOverlay.Part.entries.size,
                     ),
                     onClick = onOverlaySettings,
+                )
+                SectionLabel(stringResource(R.string.section_services))
+                SettingsRow(
+                    title = stringResource(R.string.microg_row_title),
+                    summary = when {
+                        microG == null -> stringResource(R.string.microg_row_absent)
+                        !microG.recommended -> stringResource(
+                            R.string.microg_row_mismatch,
+                            microG.version,
+                            MicroGComponents.VERSION,
+                        )
+                        else -> stringResource(R.string.microg_row_installed)
+                    },
+                    onClick = onMicroG,
                 )
                 SectionLabel(stringResource(R.string.section_experimental))
                 ToggleRow(
@@ -1994,7 +2011,7 @@ private fun PackageStandaloneDialog(
  * background still starts applications is not modal.
  */
 @Composable
-private fun Modifier.scrim(): Modifier {
+internal fun Modifier.scrim(): Modifier {
     val input = remember { MutableInteractionSource() }
     return clickable(interactionSource = input, indication = null, onClick = {})
 }

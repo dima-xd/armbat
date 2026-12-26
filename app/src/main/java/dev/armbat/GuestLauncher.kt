@@ -392,6 +392,10 @@ class GuestLauncher(
          * an SDK reads its own <meta-data> and its own version through this, and
          * the platform would answer both from the container's manifest.
          */
+        private val microGPackages: MicroGPackages? by lazy {
+            MicroGPackages.create(baseContext, baseContext.packageManager, baseContext.packageName)
+        }
+
         private val guestPackageManager: GuestPackageManager by lazy {
             GuestPackageManager(
                 baseContext.packageManager,
@@ -402,6 +406,7 @@ class GuestLauncher(
                 { dataDir.path },
                 baseContext.packageName,
                 GuestServicesFramework.shown(baseContext, guestPackage),
+                microGPackages,
             )
         }
 
@@ -452,16 +457,37 @@ class GuestLauncher(
 
         /** Ends the services the guest left running, before its world goes. */
         fun destroyGuestServices() {
+            if (microGRuntimeDelegate.isInitialized()) {
+                microGRuntimeDelegate.value?.destroy()
+            }
             guestServicesHosted?.destroyAll()
         }
+
+        private val microGRuntimeDelegate = lazy {
+            MicroGRuntime.create(baseContext, this, guestPackageManager, microGPackages)
+        }
+
+        private val microGRuntime: MicroGRuntime? by microGRuntimeDelegate
+
+        private fun microGTargets(intent: Intent): Boolean = microGPackages?.targets(intent) == true
 
         /**
          * A resolver that answers the archive's own authorities from those
          * hosted providers and everything else from the system, as the guest
          * would get on a device with the package installed.
          */
+        private val guestProviderSources: GuestProviderSources by lazy {
+            GuestProviderSources(guestContentProviders) { authority ->
+                if (microGPackages?.authorityOwner(authority) != null) {
+                    runCatching { microGRuntime?.providerHostsFor(authority) }.getOrNull()
+                } else {
+                    null
+                }
+            }
+        }
+
         private val guestContentResolver: ContentResolver by lazy {
-            GuestContentResolver(this, baseContext.contentResolver, guestContentProviders)
+            GuestContentResolver(this, baseContext.contentResolver, guestProviderSources)
         }
 
         override fun getContentResolver(): ContentResolver = guestContentResolver
@@ -478,6 +504,12 @@ class GuestLauncher(
          * that exception is on the main thread and ends the process.
          */
         override fun createPackageContext(packageName: String, flags: Int): Context {
+            if (microGPackages?.has(packageName) == true) {
+                return runCatching { microGRuntime?.contextFor(packageName) }.getOrNull()
+                    ?: throw android.content.pm.PackageManager.NameNotFoundException(
+                        "$packageName is not available",
+                    )
+            }
             if (guestPackageManager.isAbsentPackage(packageName)) {
                 throw android.content.pm.PackageManager.NameNotFoundException(
                     "$packageName is not installed",
@@ -1099,6 +1131,11 @@ class GuestLauncher(
         }
 
         override fun bindService(service: Intent, conn: ServiceConnection, flags: Int): Boolean {
+            if (microGTargets(service)) {
+                if (microGRuntime?.bindService(service, conn, flags) == true) return true
+                refuseService("bindService", service)
+                return false
+            }
             if (guestServices.handles(service)) {
                 return guestServices.bind(service, conn, flags)
             }
@@ -1127,6 +1164,11 @@ class GuestLauncher(
         }
 
         override fun unbindService(conn: ServiceConnection) {
+            if (microGRuntimeDelegate.isInitialized() &&
+                microGRuntimeDelegate.value?.unbindService(conn) == true
+            ) {
+                return
+            }
             if (guestServicesHosted?.unbind(conn) == true) {
                 return
             }
@@ -1141,6 +1183,12 @@ class GuestLauncher(
         }
 
         override fun startService(service: Intent): ComponentName? {
+            if (microGTargets(service)) {
+                val started = microGRuntime?.startService(service)
+                if (started != null) return started
+                refuseService("startService", service)
+                return null
+            }
             if (guestServices.handles(service)) {
                 return guestServices.start(service)
             }
@@ -1153,6 +1201,12 @@ class GuestLauncher(
 
         /** A newer archive asks for a foreground service by a call of its own. */
         override fun startForegroundService(service: Intent): ComponentName? {
+            if (microGTargets(service)) {
+                val started = microGRuntime?.startService(service)
+                if (started != null) return started
+                refuseService("startForegroundService", service)
+                return null
+            }
             if (guestServices.handles(service)) {
                 return guestServices.start(service)
             }
@@ -1164,6 +1218,11 @@ class GuestLauncher(
         }
 
         override fun stopService(service: Intent): Boolean {
+            if (microGTargets(service)) {
+                if (microGRuntime?.stopService(service) == true) return true
+                refuseService("stopService", service)
+                return false
+            }
             if (guestServices.handles(service)) {
                 return guestServices.stop(service)
             }

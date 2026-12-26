@@ -73,6 +73,7 @@ class MainActivity : ComponentActivity() {
         data class SilenceEdit(val app: ApkInfo, val back: Screen = Details(app)) : Screen
         data object About : Screen
         data object Apps : Screen
+        data object MicroG : Screen
     }
 
     private lateinit var guest: GuestLauncher
@@ -1014,7 +1015,8 @@ class MainActivity : ComponentActivity() {
         BackHandler(enabled = screen != Screen.Home) {
             screen = when (val current = screen) {
                 is Screen.SilenceEdit -> current.back
-                Screen.Themes, Screen.Wallpapers, Screen.OverlaySettings -> Screen.Settings
+                Screen.MicroG, Screen.Themes, Screen.Wallpapers, Screen.OverlaySettings ->
+                    Screen.Settings
                 else -> Screen.Home
             }
         }
@@ -1075,6 +1077,10 @@ class MainActivity : ComponentActivity() {
                             },
                         )
 
+                        Screen.MicroG -> MicroGScreen(
+                            onBack = { screen = Screen.Settings },
+                        )
+
                         Screen.Settings -> SettingsScreen(
                             localeTag = localeTag,
                             logLevel = logLevel,
@@ -1130,6 +1136,7 @@ class MainActivity : ComponentActivity() {
                                 GuestImage.setMode(this@MainActivity, picked)
                             },
                             onOverlaySettings = { screen = Screen.OverlaySettings },
+                            onMicroG = { screen = Screen.MicroG },
                             onChannel = { picked ->
                                 channel = picked
                                 Updates.setChannel(this@MainActivity, picked)
@@ -1284,7 +1291,8 @@ class MainActivity : ComponentActivity() {
                     onBack = {
                         when (screen) {
                             Screen.Home -> finish()
-                            Screen.Themes, Screen.Wallpapers, Screen.OverlaySettings -> screen = Screen.Settings
+                            Screen.MicroG, Screen.Themes, Screen.Wallpapers,
+                            Screen.OverlaySettings -> screen = Screen.Settings
                             else -> screen = Screen.Home
                         }
                     },
