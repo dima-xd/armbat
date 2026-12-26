@@ -3,8 +3,9 @@
 // record of the guest's own calls gets wrong: the arrays and the element buffer
 // belong to the bound vertex array object, the other bindings to the current
 // context, a GLES 1.x context has no pixel buffers, and an enabled array the
-// draw does not read is no reason to refuse it. The OES blend calls are here for
-// the same two kinds of context: the driver has them under another name in each.
+// draw does not read is no reason to refuse it. A base vertex moves the part of a
+// client array the draw reads. The OES blend calls are here for the same two kinds
+// of context: the driver has them under another name in each.
 //
 // A case that fails can end the process: the driver then reads an array past its
 // mapping.
@@ -13,6 +14,7 @@
 #include <stdio.h>
 #include <string.h>
 
+#include <array>
 #include <initializer_list>
 #include <string>
 
@@ -142,6 +144,9 @@ struct Triangle {
 struct Indices {
     std::uint16_t values[6] = {0, 0, 0, 0, 1, 2};
 };
+struct LateIndices {
+    std::uint16_t values[3] = {3, 4, 5};
+};
 
 }  // namespace
 
@@ -239,6 +244,101 @@ int main() {
     guest.Call("glVertexAttribPointer", {0, 3, GL_FLOAT, 0, 0, triangle});
     guest.Call("glDrawArrays", {GL_TRIANGLES, 0, 3});
     Check(Drawn(), "a client array is drawn");
+
+    printf("a base vertex\n");
+    // The indices reach the triangle only with the base added to them.
+    struct {
+        float unused[9] = {};
+        Triangle triangle;
+    } shifted;
+    const std::uint32_t shifted_corners = guest.Put(0x500, shifted);
+    guest.Call("glBindBuffer", {GL_ELEMENT_ARRAY_BUFFER, 0});
+    for (const char* name : {"glDrawElementsBaseVertex", "glDrawElementsBaseVertexEXT",
+                             "glDrawElementsBaseVertexOES"}) {
+        guest.Call("glVertexAttribPointer", {0, 3, GL_FLOAT, 0, 0, shifted_corners});
+        Clear();
+        guest.Call(name, {GL_TRIANGLES, 3, GL_UNSIGNED_SHORT, indices + 6, 3});
+        const bool added = Drawn();
+        const std::uint64_t before = armbat::GraphicsRejectedBuffers();
+        guest.Call(name, {GL_TRIANGLES, 3, GL_UNSIGNED_SHORT, indices + 6, 60000});
+        Check(added && armbat::GraphicsRejectedBuffers() == before + 1, name);
+    }
+    // A negative one: indices 3 to 5 for vertices 0 to 2.
+    const std::uint32_t late_indices = guest.Put(0x600, LateIndices{});
+    const auto based = [&](std::uint32_t address, std::int32_t base) {
+        Clear();
+        guest.Call("glDrawElementsBaseVertex", {GL_TRIANGLES, 3, GL_UNSIGNED_SHORT, address,
+                                                static_cast<std::uint32_t>(base)});
+        return Drawn();
+    };
+    const auto underflows = [&](std::uint32_t address) {
+        const std::uint64_t before = armbat::GraphicsRejectedBuffers();
+        return !based(address, -4) && armbat::GraphicsRejectedBuffers() == before + 1;
+    };
+    guest.Call("glVertexAttribPointer", {0, 3, GL_FLOAT, 0, 0, triangle});
+    Check(based(late_indices, -3), "a negative one that stays in the array is drawn");
+    Check(underflows(late_indices), "one that ends before it is refused");
+    guest.Call("glBindBuffer", {GL_ELEMENT_ARRAY_BUFFER, guest.Name("glGenBuffers")});
+    guest.Call("glBufferData", {GL_ELEMENT_ARRAY_BUFFER, sizeof(LateIndices), late_indices,
+                                GL_STATIC_DRAW});
+    Check(based(0, -3), "the first one also with an element buffer");
+    Check(underflows(0), "and so is the second");
+    Check(underflows(2), "even for indices past the end of that buffer");
+    guest.Call("glBindBuffer", {GL_ELEMENT_ARRAY_BUFFER, 0});
+
+    printf("a primitive restart\n");
+    // The last corners in the guest's memory: any index past them is refused.
+    const std::uint32_t last_corners = guest.Put(kDataSize - sizeof(Triangle), Triangle{});
+    guest.Call("glVertexAttribPointer", {0, 3, GL_FLOAT, 0, 0, last_corners});
+    const auto restarts = [&](auto last_value, GLenum type) {
+        using Index = decltype(last_value);
+        const std::uint32_t list = guest.Put(
+            0x600, std::array<Index, 7>{3, 4, 5, last_value, 3, 4, 5});
+        const auto draw = [&](std::uint32_t address, int count, int base) {
+            Clear();
+            const std::uint64_t before = armbat::GraphicsRejectedBuffers();
+            guest.Call("glDrawElementsBaseVertex",
+                       {GL_TRIANGLES, static_cast<std::uint32_t>(count), type, address,
+                        static_cast<std::uint32_t>(base)});
+            return armbat::GraphicsRejectedBuffers() == before ? (Drawn() ? 'd' : 'e') : 'r';
+        };
+        const std::uint32_t marker = list + 3 * sizeof(Index);
+        const auto run = [&](std::uint32_t whole, std::uint32_t only) {
+            return std::string{draw(whole, 7, -3), draw(whole, 7, -4), draw(only, 1, -3)};
+        };
+        const auto both = [&](std::uint32_t whole, std::uint32_t only) {
+            guest.Call("glDisable", {GL_PRIMITIVE_RESTART_FIXED_INDEX});
+            const std::string off = run(whole, only);
+            guest.Call("glEnable", {GL_PRIMITIVE_RESTART_FIXED_INDEX});
+            const std::string on = run(whole, only);
+            guest.Call("glDisable", {GL_PRIMITIVE_RESTART_FIXED_INDEX});
+            // Drawn, refused for the base only, nothing to draw. Without the restart
+            // the value is an index far past the array.
+            return off == "rrr" && on == "dre";
+        };
+        const bool client = both(list, marker);
+        guest.Call("glBindBuffer", {GL_ELEMENT_ARRAY_BUFFER, guest.Name("glGenBuffers")});
+        guest.Call("glBufferData",
+                   {GL_ELEMENT_ARRAY_BUFFER, 7 * sizeof(Index), list, GL_STATIC_DRAW});
+        const bool buffer = both(0, 3 * sizeof(Index));
+        // The driver has more than the container saw, which leaves only the bounds of
+        // the upload.
+        guest.Call("glBufferData",
+                   {GL_ELEMENT_ARRAY_BUFFER, 4 * sizeof(Index), list, GL_STATIC_DRAW});
+        glBufferData(GL_ELEMENT_ARRAY_BUFFER, 7 * sizeof(Index), guest.Host(list),
+                     GL_STATIC_DRAW);
+        guest.Call("glDisable", {GL_PRIMITIVE_RESTART_FIXED_INDEX});
+        const char refused = draw(0, 7, -3);
+        guest.Call("glEnable", {GL_PRIMITIVE_RESTART_FIXED_INDEX});
+        const bool bounds = refused == 'r' && draw(0, 7, -3) == 'd' && draw(0, 7, -4) == 'r';
+        guest.Call("glDisable", {GL_PRIMITIVE_RESTART_FIXED_INDEX});
+        guest.Call("glBindBuffer", {GL_ELEMENT_ARRAY_BUFFER, 0});
+        return client && buffer && bounds;
+    };
+    Check(restarts(std::uint8_t{0xff}, GL_UNSIGNED_BYTE), "is no vertex, for bytes");
+    Check(restarts(std::uint16_t{0xffff}, GL_UNSIGNED_SHORT), "for shorts");
+    Check(restarts(std::uint32_t{0xffffffff}, GL_UNSIGNED_INT), "and for ints");
+    guest.Call("glVertexAttribPointer", {0, 3, GL_FLOAT, 0, 0, triangle});
 
     printf("an enabled array the program does not read\n");
     Clear();
