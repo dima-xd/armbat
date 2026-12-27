@@ -1099,6 +1099,7 @@ std::mutex g_context_mutex;
 // here tracks the group, so the count is the only honest signal that the
 // objects are gone.
 int g_contexts = 0;
+std::atomic<std::uint64_t> g_context_generation{0};
 
 // Where this run writes down the GL API the guest asked EGL for, and what it
 // has written so far. Every context here is owned by one thread, but the file
@@ -2069,6 +2070,7 @@ void PresentNow() {
 }
 
 void Forget() {
+    g_context_generation.fetch_add(1, std::memory_order_relaxed);
     // No GL calls: the context these objects lived in is gone, and a delete
     // without a current context is undefined.
     g_state.target = Target{};
@@ -2080,12 +2082,14 @@ void Forget() {
 }
 
 void JavaContextCreated() {
+    g_context_generation.fetch_add(1, std::memory_order_relaxed);
     if (EglTable().GetCurrentContext != nullptr) {
         DropJavaWindow(EglTable().GetCurrentContext());
     }
 }
 
 void ContextCreated(void* context, int client_version) {
+    g_context_generation.fetch_add(1, std::memory_order_relaxed);
     // What the guest asked for is worth recording even when the pass is off:
     // the library shows it before the user decides whether to turn it on.
     NoteApi(client_version);
@@ -2103,6 +2107,7 @@ void ContextCreated(void* context, int client_version) {
 }
 
 void ContextDestroyed(void* context) {
+    g_context_generation.fetch_add(1, std::memory_order_relaxed);
     DropJavaWindow(context);
     const std::lock_guard<std::mutex> lock(g_context_mutex);
     for (ContextEntry& entry : g_context_versions) {
@@ -2120,6 +2125,14 @@ void ContextDestroyed(void* context) {
     if (g_contexts == 0) {
         Forget();
     }
+}
+
+void JavaContextChanged() {
+    g_context_generation.fetch_add(1, std::memory_order_relaxed);
+}
+
+std::uint64_t ContextGeneration() {
+    return g_context_generation.load(std::memory_order_relaxed);
 }
 
 void CurrentContext(void* context) {

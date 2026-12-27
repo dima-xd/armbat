@@ -98,6 +98,9 @@ void PresentNow();
 // address of one that is gone, and what was built there went with it.
 void JavaContextCreated();
 
+// A Java EGL call created, destroyed, or terminated a context.
+void JavaContextChanged();
+
 // The context is gone. The objects went with it, so forget them silently.
 void Forget();
 
@@ -112,6 +115,9 @@ void Forget();
 // anything below 2.0.
 void ContextCreated(void* context, int client_version);
 void ContextDestroyed(void* context);
+
+// Bumped whenever an EGL context is created or gone, including Java contexts.
+std::uint64_t ContextGeneration();
 
 // The file this run records the guest's GL API into, so the library can say
 // what an archive draws with before the user turns the setting on for it.

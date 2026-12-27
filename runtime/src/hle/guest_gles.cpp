@@ -27,6 +27,7 @@
 #include "armbat/image_enhance.h"
 #include "armbat/pvrtc.h"
 #include "armbat/s3tc.h"
+#include "armbat/trace.h"
 
 // GLES is forwarded to the host driver. The guest address space is the
 // arena and the arena is ordinary host memory, so a guest pointer is already a
@@ -154,17 +155,37 @@ int CurrentContextVersion() {
     return version;
 }
 
-// Major version of the current context by the driver's own words: "OpenGL ES 3.2
-// ..." where CurrentContextVersion says 2, and 1 for "OpenGL ES-CM 1.1 ...". 0
-// without a context. Cheap enough for every draw, which asking EGL is not.
+// Major version of the current context by the driver's own words. glGetString
+// costs microseconds, so the answer is cached per EGL context and thread.
+void* CurrentEglContext();
+
 int DriverContextVersion() {
+    ARMBAT_ZONE("gles.driver_version");
+    void* const context = CurrentEglContext();
+    thread_local void* cached_context = nullptr;
+    thread_local int cached_version = -1;
+    thread_local std::uint64_t cached_generation = 0;
+    if (context == nullptr) {
+        cached_context = nullptr;
+        cached_version = -1;
+        cached_generation = 0;
+        return 0;
+    }
+    const std::uint64_t generation = image::ContextGeneration();
+    if (context == cached_context && generation == cached_generation && cached_version >= 0) {
+        return cached_version;
+    }
     static const auto get_string =
         Gl<const unsigned char* (*)(unsigned int)>("glGetString");
     const char* const text =
         get_string != nullptr ? reinterpret_cast<const char*>(get_string(0x1f02 /* GL_VERSION */))
                               : nullptr;
     const char* const digit = text != nullptr ? std::strpbrk(text, "0123456789") : nullptr;
-    return digit != nullptr ? *digit - '0' : 0;
+    const int version = digit != nullptr ? *digit - '0' : 0;
+    cached_context = context;
+    cached_version = version;
+    cached_generation = generation;
+    return version;
 }
 
 // Whether the current context has an extension.
@@ -953,6 +974,7 @@ unsigned int BufferBindingQuery(unsigned int target) {
 // once either is switched: an offset passes for a guest address, or a guest
 // address for an offset.
 std::uint32_t BoundBuffer(unsigned int target) {
+    ARMBAT_ZONE("gles.bound_buffer");
     static const auto get_integer = Gl<void (*)(unsigned int, int*)>("glGetIntegerv");
     const unsigned int query = BufferBindingQuery(target);
     int bound = 0;
@@ -1337,26 +1359,53 @@ std::vector<ClientArray> FixedClientArrays() {
     return arrays;
 }
 
+// GL_MAX_VERTEX_ATTRIBS belongs to the current context; the query is cached per
+// thread and EGL context because it costs more than the attribute queries.
+int MaxVertexAttribs() {
+    static const auto get_integer = Gl<void (*)(unsigned int, int*)>("glGetIntegerv");
+    void* const context = CurrentEglContext();
+    thread_local void* cached_context = nullptr;
+    thread_local int cached_limit = -1;
+    thread_local std::uint64_t cached_generation = 0;
+    if (context == nullptr) {
+        cached_context = nullptr;
+        cached_limit = -1;
+        cached_generation = 0;
+        return 0;
+    }
+    if (get_integer == nullptr) {
+        return 0;
+    }
+    const std::uint64_t generation = image::ContextGeneration();
+    if (context == cached_context && generation == cached_generation && cached_limit >= 0) {
+        return cached_limit;
+    }
+    int limit = 0;
+    get_integer(0x8869 /* GL_MAX_VERTEX_ATTRIBS */, &limit);
+    cached_context = context;
+    cached_limit = limit;
+    cached_generation = generation;
+    return limit;
+}
+
 // The client arrays of the next draw, asked of the driver: they belong to the
 // current context and its vertex array object, and a record of the guest's calls
 // can miss one after either is switched.
 std::vector<ClientArray> ClientArrays() {
+    ARMBAT_ZONE("gles.client_arrays");
     static const auto get_attrib =
         Gl<void (*)(unsigned int, unsigned int, int*)>("glGetVertexAttribiv");
     static const auto get_pointer =
         Gl<void (*)(unsigned int, unsigned int, void**)>("glGetVertexAttribPointerv");
-    static const auto get_integer = Gl<void (*)(unsigned int, int*)>("glGetIntegerv");
     std::vector<ClientArray> arrays;
     const int version = DriverContextVersion();
     if (version == 1) {
         return FixedClientArrays();
     }
-    if (version == 0 || get_attrib == nullptr || get_pointer == nullptr ||
-        get_integer == nullptr) {
+    if (version == 0 || get_attrib == nullptr || get_pointer == nullptr) {
         return arrays;
     }
-    int count = 0;
-    get_integer(0x8869 /* GL_MAX_VERTEX_ATTRIBS */, &count);
+    const int count = MaxVertexAttribs();
     for (int i = 0; i < count; ++i) {
         const auto index = static_cast<unsigned int>(i);
         int enabled = 0;
@@ -1463,6 +1512,7 @@ bool DrawReads(const ClientArray& array) {
 // check belongs here, with the largest vertex index the draw can reach.
 bool ValidateDrawArrays(HleCall& call, GuestArena& arena, const std::vector<ClientArray>& arrays,
                         const char* name, std::uint64_t max_index) {
+    ARMBAT_ZONE("gles.validate_draw");
     for (const ClientArray& array : arrays) {
         const std::size_t element = AttributeElementSize(static_cast<unsigned int>(array.type));
         if (element == 0 || array.size <= 0) {

@@ -266,6 +266,10 @@ object GuestDex {
     /** The interfaces that declare the Java `eglSwapBuffers`. */
     private val EGL_SWAP_CLASSES = setOf(EGL10_CLASS, EGL11_CLASS)
 
+    /** Java EGL calls that create or destroy a context handle. */
+    private val JAVA_EGL_LIFECYCLE_METHODS =
+        setOf("eglCreateContext", "eglDestroyContext", "eglTerminate")
+
     /**
      * The calls that tell an archive which way its screen stands. Both answer
      * the rotation in 90 degree steps; see [GuestDisplay].
@@ -1166,6 +1170,22 @@ object GuestDex {
         reference: MethodReference,
         glSurfaceViewOwners: Set<String>,
     ): MethodReference? = when {
+        reference.name in JAVA_EGL_LIFECYCLE_METHODS &&
+            reference.definingClass in EGL_SWAP_CLASSES ->
+            ImmutableMethodReference(
+                GUEST_PRESENT,
+                reference.name,
+                listOf(EGL10_CLASS) + reference.parameterTypes,
+                reference.returnType,
+            )
+        reference.name in JAVA_EGL_LIFECYCLE_METHODS &&
+            reference.definingClass == EGL14_CLASS ->
+            ImmutableMethodReference(
+                GUEST_PRESENT,
+                reference.name,
+                reference.parameterTypes,
+                reference.returnType,
+            )
         reference.name == "eglSwapBuffers" && reference.definingClass in EGL_SWAP_CLASSES ->
             ImmutableMethodReference(
                 GUEST_PRESENT,
