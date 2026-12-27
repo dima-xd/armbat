@@ -1193,7 +1193,7 @@ fun PackageSettingsScreen(app: ApkInfo, onBack: () -> Unit, onSilence: () -> Uni
 }
 
 /** Languages offered by Settings, in the order the selector shows them. */
-private val LANGUAGE_TAGS = listOf("", "en", "ru", "es", "zh", "hi")
+private val LANGUAGE_TAGS = listOf("", "en", "ru", "es", "zh", "hi", "id", "ar", "pt-BR")
 
 @Composable
 private fun languageName(tag: String): String = when (tag) {
@@ -1203,6 +1203,9 @@ private fun languageName(tag: String): String = when (tag) {
     "es" -> "Español"
     "zh" -> "中文"
     "hi" -> "हिन्दी"
+    "id" -> "Bahasa Indonesia"
+    "ar" -> "العربية"
+    "pt-BR" -> "Português (Brasil)"
     else -> tag
 }
 
