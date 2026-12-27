@@ -1,21 +1,25 @@
 package dev.armbat
 
+import java.io.ByteArrayInputStream
 import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
+import java.net.HttpURLConnection
 import java.net.InetAddress
 import java.net.URL
 import java.net.URLConnection
 import java.util.concurrent.ConcurrentHashMap
 
 /**
- * Answers the archive's ad requests as if the ad network were unreachable.
+ * Answers the archive's ad requests with an empty response.
  *
  * Games that ship an ad SDK often stop at the first screen while the SDK waits
  * for a fill. The request itself is ordinary Java networking, so it is visible
  * in the dex and can be pointed here: the archive keeps running, the SDK gets
- * an immediate network error (or a loopback address), and its own "no ad" path
- * takes over instead of an invisible interstitial holding the game hostage.
+ * an empty successful response (or a loopback address), and its own "no ad"
+ * path takes over instead of an invisible interstitial holding the game
+ * hostage. A thrown network error makes some SDKs schedule a retry that later
+ * crashes on missing ad UI, so the response itself has to look complete.
  *
  * The block is deliberately general -- a list of ad networks, not a list of
  * packages -- because the container has no business knowing which game is
@@ -139,7 +143,7 @@ object GuestAds {
     }
 
     /**
-     * Blocks the connection before any DNS lookup happens. Almost every SDK
+     * Answers an ad request before any DNS lookup happens. Almost every SDK
      * builds its request through `URL.openConnection`, so this is the earliest
      * and cheapest place to stop it.
      */
@@ -148,7 +152,7 @@ object GuestAds {
         val host = url.host
         if (isAdHost(host)) {
             report(host)
-            throw IOException("armbat: ad host blocked: $host")
+            return EmptyHttpConnection(url)
         }
         return url.openConnection()
     }
@@ -198,10 +202,36 @@ object GuestAds {
     }
 
     private fun check(connection: URLConnection) {
+        if (connection is EmptyHttpConnection) return
         val host = connection.url?.host ?: return
         if (isAdHost(host)) {
             report(host)
             throw IOException("armbat: ad host blocked: $host")
+        }
+    }
+
+    /** A completed HTTP exchange with no headers and an empty body. */
+    private class EmptyHttpConnection(url: URL) : HttpURLConnection(url) {
+        override fun connect() {
+            connected = true
+        }
+
+        override fun disconnect() = Unit
+
+        override fun usingProxy(): Boolean = false
+
+        override fun getResponseCode(): Int = HTTP_OK
+
+        override fun getResponseMessage(): String = "OK"
+
+        override fun getHeaderFields(): Map<String, List<String>> = emptyMap()
+
+        override fun getInputStream(): InputStream = ByteArrayInputStream(ByteArray(0))
+
+        override fun getOutputStream(): OutputStream = object : OutputStream() {
+            override fun write(value: Int) = Unit
+
+            override fun write(buffer: ByteArray, offset: Int, length: Int) = Unit
         }
     }
 

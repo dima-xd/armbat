@@ -91,6 +91,10 @@ android {
         buildConfig = true
     }
 
+    testOptions {
+        unitTests.isReturnDefaultValues = true
+    }
+
     // The container's android.app.NativeActivity is compiled and dexed on its own
     // (see dexGuestPlatform below): the class has to be defined by the guest
     // class loader and has to keep the platform name, so it cannot live in the

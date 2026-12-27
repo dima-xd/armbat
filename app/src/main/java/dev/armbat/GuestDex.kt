@@ -1491,14 +1491,7 @@ object GuestDex {
         )
     }
 
-    /**
-     * Sends the archive's ad traffic to [GuestAds].
-     *
-     * `URL.openConnection` is the door almost every bundled SDK uses, and
-     * `InetAddress` is what OkHttp-style clients call below it. Every host that
-     * is not an ad network passes through untouched, so the game's own servers
-     * keep working; only a request to an ad network is answered as unreachable.
-     */
+    /** Sends `URL.openConnection` and `InetAddress` calls on ad hosts to [GuestAds]. */
     private fun adNetwork(
         instruction: Instruction,
         reference: MethodReference,
