@@ -2750,9 +2750,11 @@ class GuestLauncher(
         val mode = archive.launchMode
         val singleTop = mode == ActivityInfo.LAUNCH_SINGLE_TOP ||
             start.intent.flags and Intent.FLAG_ACTIVITY_SINGLE_TOP != 0
-        val top = session.stack.lastOrNull { !it.finished && !it.destroyed }
         if (!isSingleTask(mode) && !reordersToFront(mode, start.intent.flags)) {
-            return if (singleTop && top != null && top.info.name == start.className) top else null
+            // One that called finish() after this start is still the top one here.
+            return session.stack.lastOrNull()?.takeIf {
+                singleTop && !it.finished && !it.destroyed && it.info.name == start.className
+            }
         }
         return session.stack.lastOrNull {
             !it.finished && !it.destroyed && it.info.name == start.className
@@ -3147,6 +3149,9 @@ class GuestLauncher(
     private fun startHosted(hosted: Hosted) {
         if (hosted.postCreated) {
             lifecycle(hosted.activity, "onRestart")
+            if (hosted.finished) {
+                return
+            }
         }
         lifecycle(hosted.activity, "onStart")
         hosted.started = true
@@ -5172,7 +5177,7 @@ private fun isSingleTask(launchMode: Int): Boolean =
  * Whether a start moves the activity to the front past the ones above it.
  *
  * ActivityStarter looks at the launch modes and flags that clear the task, and
- * at the ones that ask for a new task or document, before it looks at this flag.
+ * at the ones that always open a new task or document, before it looks at this flag.
  */
 internal fun reordersToFront(launchMode: Int, flags: Int): Boolean {
     val clears = Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_NEW_DOCUMENT
