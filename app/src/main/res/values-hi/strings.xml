@@ -118,6 +118,7 @@
     <string name="image_effect_sharpen">शार्पन</string>
     <string name="image_effect_off">बंद</string>
     <string name="image_effect_smaa">SMAA</string>
+    <string name="image_effect_xbrz">xBRZ</string>
     <string name="overlay_sections">ओवरले अनुभाग</string>
     <string name="overlay_sections_count">कुल %2$d में से %1$d दिख रहे हैं</string>
     <string name="overlay_section_label">दिखाए गए अनुभाग</string>

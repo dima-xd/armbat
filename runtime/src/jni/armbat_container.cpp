@@ -28,6 +28,7 @@
 #include <utility>
 #include <vector>
 
+#include "armbat/frame_diagnostics.h"
 #include "armbat/guest_arena.h"
 #include "armbat/guest_container.h"
 #include "armbat/guest_input.h"
@@ -1640,6 +1641,7 @@ Java_dev_armbat_GuestNatives_imageMode(JNIEnv* /*env*/, jclass /*self*/, jint mo
 extern "C" JNIEXPORT void JNICALL
 Java_dev_armbat_GuestPresent_nativePresent(JNIEnv* /*env*/, jobject /*self*/) {
     armbat::image::PresentNow();
+    armbat::frame::ProbeFrame("java");
 }
 
 extern "C" JNIEXPORT void JNICALL

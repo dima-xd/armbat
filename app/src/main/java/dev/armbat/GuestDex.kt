@@ -92,7 +92,7 @@ import java.util.zip.ZipFile
 object GuestDex {
 
     /** Bump when the rewrite rules or the cache layout change. */
-    private const val CACHE_VERSION = 45
+    private const val CACHE_VERSION = 47
 
     private const val CACHE_MARKER = ".ok"
     private const val DEX_CLASS_LOADER_CLASS = "Ldalvik/system/DexClassLoader;"
@@ -166,8 +166,31 @@ object GuestDex {
         "Landroid/graphics/BitmapFactory\$Options;" to "Ldev/armbat/GuestBitmaps\$Options;",
     )
 
+    private const val WEB_SETTINGS_CLASS = "Landroid/webkit/WebSettings;"
+    private const val GUEST_USER_AGENT = "Ldev/armbat/GuestUserAgent;"
+
     private const val CONNECTIVITY_MANAGER_CLASS = "Landroid/net/ConnectivityManager;"
     private const val GUEST_CONNECTIVITY = "Ldev/armbat/GuestConnectivity;"
+    private const val STORAGE_MANAGER_CLASS = "Landroid/os/storage/StorageManager;"
+    private const val GUEST_OBB = "Ldev/armbat/GuestObb;"
+    private val OBB_SIGNATURES: Map<String, Pair<List<String>, String>> = mapOf(
+        "isObbMounted" to (listOf("Ljava/lang/String;") to "Z"),
+        "getMountedObbPath" to (listOf("Ljava/lang/String;") to "Ljava/lang/String;"),
+        "mountObb" to (
+            listOf(
+                "Ljava/lang/String;",
+                "Ljava/lang/String;",
+                "Landroid/os/storage/OnObbStateChangeListener;",
+            ) to "Z"
+        ),
+        "unmountObb" to (
+            listOf(
+                "Ljava/lang/String;",
+                "Z",
+                "Landroid/os/storage/OnObbStateChangeListener;",
+            ) to "Z"
+        ),
+    )
 
     /**
      * Play services is not bundled: these descriptors only match guest
@@ -413,7 +436,9 @@ object GuestDex {
                     ENVIRONMENT_CLASS,
                     ACTIVITY_THREAD_CLASS,
                     DEX_CLASS_LOADER_CLASS,
+                    WEB_SETTINGS_CLASS,
                     CONNECTIVITY_MANAGER_CLASS,
+                    STORAGE_MANAGER_CLASS,
                     DISPLAY_CLASS,
                     EGL10_CLASS,
                     EGL11_CLASS,
@@ -490,6 +515,7 @@ object GuestDex {
                         }
                         presentation(instruction, glOwners)?.let { return it }
                         connectivityQuery(instruction)?.let { return it }
+                        obb(instruction)?.let { return it }
                         tlsProtocols(instruction)?.let { return it }
                         displayRotation(instruction)?.let { return it }
                         playServices(instruction)?.let { return it }
@@ -993,6 +1019,8 @@ object GuestDex {
      *   [GuestCrypto] falls back to whichever provider still implements it.
      * BitmapFactory: an archive that reads the pixels may expect the format
      *   old platforms decoded to; see [GuestBitmaps].
+     * WebSettings.getDefaultUserAgent: waits for the main thread, which can be
+     *   waiting for the caller; see [GuestUserAgent].
      *
      * The replacement keeps the same name and prototype, so the call site
      * needs no other change.
@@ -1020,6 +1048,8 @@ object GuestDex {
                 }
             BITMAP_FACTORY_CLASS ->
                 GUEST_BITMAPS.takeIf { readsPixels && reference.name in BITMAP_DECODERS }
+            WEB_SETTINGS_CLASS ->
+                GUEST_USER_AGENT.takeIf { reference.name == "getDefaultUserAgent" }
             else -> null
         } ?: return null
         val target = ImmutableMethodReference(
@@ -1446,6 +1476,28 @@ object GuestDex {
             }
             else -> null
         }
+    }
+
+    /** Redirects OBB mount calls to [GuestObb] for the guest's virtual tree. */
+    private fun obb(instruction: Instruction): Instruction? {
+        val reference = (instruction as? ReferenceInstruction)?.reference
+            as? MethodReference ?: return null
+        if (reference.definingClass != STORAGE_MANAGER_CLASS) {
+            return null
+        }
+        val signature = OBB_SIGNATURES[reference.name] ?: return null
+        if (reference.parameterTypes != signature.first ||
+            reference.returnType != signature.second
+        ) {
+            return null
+        }
+        val target = ImmutableMethodReference(
+            GUEST_OBB,
+            reference.name,
+            listOf(STORAGE_MANAGER_CLASS) + reference.parameterTypes,
+            reference.returnType,
+        )
+        return asStatic(instruction, target)
     }
 
     /**

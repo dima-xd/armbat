@@ -81,6 +81,8 @@ object GuestPresent {
      */
     @JvmStatic
     fun setRenderer(view: GLSurfaceView, renderer: GLSurfaceView.Renderer) {
+        // Keep the archive's EGL objects alive while another activity covers it.
+        view.setPreserveEGLContextOnPause(true)
         // A second call with the same renderer must not wrap what is already a
         // wrapper: the frame would be sharpened twice.
         if (renderer is Presenting) {

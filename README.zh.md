@@ -1,48 +1,57 @@
-[English](README.md) · 中文 · [网站](https://armbat.dev/zh/) · [Discord](https://discord.gg/dSpQ7XamWT)
+[English](README.md) · 中文 · [网站](https://armbat.dev/) · [Discord](https://discord.gg/dSpQ7XamWT)
 
 [![最新版本](https://img.shields.io/github/v/release/dima-xd/armbat?sort=semver&label=release)](https://github.com/dima-xd/armbat/releases/latest)
 [![下载量](https://img.shields.io/github/downloads/dima-xd/armbat/total?label=downloads)](https://github.com/dima-xd/armbat/releases)
 [![F-Droid](https://img.shields.io/f-droid/v/dev.armbat?label=F-Droid)](https://f-droid.org/packages/dev.armbat/)
 [![许可证](https://img.shields.io/badge/license-GPL--3.0-blue)](LICENSE)
-[![Android](https://img.shields.io/badge/Android-12%2B%20%C2%B7%20arm64--v8a-3DDC84?logo=android&logoColor=white)](#设备要求)
+[![Android](https://img.shields.io/badge/Android-12%2B%20%C2%B7%20arm64--v8a-3DDC84?logo=android&logoColor=white)](#环境要求)
 [![Stars](https://img.shields.io/github/stars/dima-xd/armbat?label=stars)](https://github.com/dima-xd/armbat/stargazers)
 
 # Armbat
 
-Armbat 让 32 位 ARM 的 Android 游戏运行在已经不支持它们的手机上。导入 APK，点一下，
-开玩。不需要 root，不需要重新打包，也不需要装第二个 Android。
+Armbat 让 32 位 ARM Android 游戏在已经不再支持它们的手机上运行。
+导入 APK，点按，开始游戏。无需 root，无需重新打包，也不需要内置第二个 Android。
 
-最近几年出厂的很多手机彻底取消了 32 位 ABI：`armeabi-v7a` 的 APK 根本装不上，Play 会
-直接说游戏与设备不兼容。Armbat 给这些归档一个运行的地方。经过它的游戏仍然只是文件夹里
-的一个文件，用任何文件管理器都能打开，不会被修改，也不会被安装。
+近几年发布的很多手机已经完全移除了 32 位 ABI：`armeabi-v7a` APK 无法安装，
+Play 也会提示游戏与设备不兼容。Armbat 为这些旧游戏包提供运行环境。经过
+Armbat 的游戏仍然只是文件夹里的一个文件，可以从任意文件管理器打开；不会
+修改游戏，也不会真正安装它。
 
 ## 下载
 
-| 构建 | 位置 |
+| 版本 | 位置 |
 |---|---|
 | F-Droid | [f-droid.org/packages/dev.armbat](https://f-droid.org/packages/dev.armbat/) |
 | 稳定版 | [releases/latest](https://github.com/dima-xd/armbat/releases/latest) |
-| 每日构建 | [releases/tag/nightly](https://github.com/dima-xd/armbat/releases/tag/nightly) |
-| 所有构建与更新日志 | [armbat.dev](https://armbat.dev/zh) |
-
-应用内也可以在设置里切换这两个通道。
+| 夜间版 | [releases/tag/nightly](https://github.com/dima-xd/armbat/releases/tag/nightly) |
+| 所有版本与更新日志 | [armbat.dev/builds](https://armbat.dev/builds) |
 
 ## 功能
 
-- 运行未修改的 32 位 ARM 归档：`armeabi-v7a` 和较旧的 `armeabi`（ARMv6）。64 位包不会被翻译。
-- 游戏保持自己的分辨率，屏幕旋转正常工作。
-- 触摸以平台投递的原样到达访客：指针 id、action index、压力和时间都保留，因此游戏里的
-  多点触控和仍有 32 位支持的设备上表现一致。
+- 运行未经修改的 32 位 ARM 游戏包，包括 `armeabi-v7a` 和较旧的 `armeabi`
+  (ARMv6)。不翻译 64 位包。
+- 分辨率、刷新率、显示缩放、宽屏模式和独立窗口模式可以在全局或单个应用内
+  调整。
+- 显示缩放包括 ES 2.0+ 的 Sharpen（FidelityFX CAS）、SMAA 和 xBRZ。
+- 触摸事件按平台原始方式传递：保留指针 ID、action index、压力和时序，
+  因此游戏中的多点触控与仍支持 32 位 ABI 的设备上一致。
 - 运动传感器可用。
-- 音频经 OpenSLES 输出。
-- 存档、设置和扩展文件都在 `/sdcard/armbat/` 下，可以在首次启动前放入存档，也可以随时
-  备份出来。
-- 带保护 SDK、拒绝自身运行环境的游戏，可以按应用关掉这套检查
-  （[guides/silence.md](guides/silence.md)）。
+- 音频通过 OpenSLES 输出。
+- 存档、设置和数据包保存在 `/sdcard/armbat/`，可以在首次启动前复制存档，
+  也可以随时备份。
+- 可以在启动器中选择扩展数据包或缓存压缩包，并由容器放到游戏期望的位置，
+  不需要文件管理器
+  ([guides/game-data.md](guides/game-data.md))。
+- 网络使用宿主机的真实网络栈：支持真实套接字、DNS 和用于局域网发现的多播。
+  单个应用可以单独切换为离线模式。
+- 带有保护 SDK 且拒绝当前环境的游戏可以按应用单独跳过检查
+  ([guides/silence.md](guides/silence.md))。
+- 可以通过 microG 启用 Google Play 服务。microG 是可选的开源替代实现，
+  可以按需下载，也可以复用设备上已安装的版本。
 
 ## 截图
 
-下面这些都运行在完全没有 32 位 ABI 的手机上。
+以下游戏都在完全没有 32 位 ABI 的手机上运行。
 
 | N.O.V.A. 3 | Subway Surfers | The Sims 3 |
 |:---:|:---:|:---:|
@@ -50,128 +59,173 @@ Armbat 让 32 位 ARM 的 Android 游戏运行在已经不支持它们的手机�
 
 ## 兼容性
 
-游戏是在真机上逐个验证的，报告收集在网站上：
-[armbat.dev/compatibility](https://armbat.dev/zh/compatibility)。
-如果你跑通了列表里没有的游戏，可以用
+游戏均在真实设备上逐一检查，结果汇总在网站上：
+[armbat.dev/compatibility](https://armbat.dev/compatibility)。
+如果某个游戏可以运行但不在列表中，请使用
 [游戏兼容性模板](https://github.com/dima-xd/armbat/issues/new?template=game_compatibility.yml)
-提交报告。失败游戏的日志和成功游戏的一样有用。
+提交报告。无法运行的日志和成功运行的报告同样重要。
 
-## 设备要求
+## 环境要求
 
-- Android 12（API 31）或更高，`arm64-v8a`。设备完全可以没有任何 32 位 ABI；这正是
-  容器存在的场景。
-- GPU 驱动需支持 EGL 和 GLES 2.0 或更高；渲染会转发给宿主驱动。
-- 需要授予应用“所有文件访问权限”：应用库、游戏数据及其扩展文件都位于共享存储中。
-- 支持 32 位 ARM 归档：`armeabi-v7a` 和较旧的 `armeabi`（ARMv6）。
+- Android 12 (API 31) 或更高版本，`arm64-v8a`。设备本身可以完全没有 32 位
+  ABI，这正是本容器存在的场景。
+- GPU 驱动支持 EGL 和 GLES 2.0 或更高版本；渲染会转发给宿主驱动。
+  图像后处理需要 GLES 2.0 或更高版本。
+- 需要授予应用“所有文件访问权限”：游戏库、游戏数据和扩展数据包都位于共享
+  存储中。
+- 支持 32 位 ARM 游戏包：`armeabi-v7a` 和较旧的 `armeabi` (ARMv6)。
 
 ## 安装
 
 1. 从 [F-Droid](https://f-droid.org/packages/dev.armbat/) 安装，或者从
-   [releases](https://github.com/dima-xd/armbat/releases/latest) 下载 APK 并安装，
-   允许来自该来源的安装。
-2. 应用请求时授予“所有文件访问权限”。没有这个授权，应用库会一直是空的。
-3. 把游戏 APK 放进 `/sdcard/armbat/`，或者在应用里用导入功能。
-4. 在应用库里点击游戏。
+   [releases](https://github.com/dima-xd/armbat/releases/latest) 下载 APK
+   并允许从此来源安装。
+2. 应用请求时授予“所有文件访问权限”。未授权时游戏库会保持为空。
+3. 将游戏 APK 放入 `/sdcard/armbat/`，使用应用内导入，或者从文件管理器打开
+   APK；以这种方式打开的 APK 会加入游戏库。
+4. 点按游戏库中的游戏。
 
-归档可以直接从导入它的卡片上删除。删除只移除 `/sdcard/armbat/` 里的 APK，不会动存档。
+从文件管理器打开或用底部栏数据导入按钮选择的 `.zip` 会打开数据包放置面板，
+而不是作为游戏加入游戏库。
+
+可以在导入卡片上删除游戏包。删除只会移除 `/sdcard/armbat/` 中的 APK，
+不会删除存档数据。
 
 ## 文件位置
 
-容器把所有内容放在共享存储的一个文件夹下：用户存储根目录中的 `armbat`，在大多数设备上
-是 `/sdcard/armbat`。私有应用目录不行，因为导入的 APK、存档和扩展文件必须能从文件管理
-器访问。访客看到的自己的 `/sdcard` 就是同一个文件夹。
+容器把所有内容都放在共享存储中的一个文件夹下：用户存储根目录下的 `armbat`，
+大多数设备上是 `/sdcard/armbat`。私有应用目录不合适，因为导入的 APK、存档和
+扩展数据包必须能从文件管理器访问。客户机也会把这个文件夹视为自己的
+`/sdcard`。
 
 ```
 /sdcard/armbat/
-  logs/                            运行时和访客日志文件
-  <package>-<version>.apk          导入的归档
-  silence/<package>                Bypass checks 的条目
+  logs/                            runtime and guest log files
+  <package>-<version>.apk          imported archives
+  silence/<package>                entries for Bypass checks
   android/data/<package>/
     files/                         Context.getFilesDir()
     cache/                         Context.getCacheDir()
-    databases/                     SQLite 数据库
+    databases/                     SQLite databases
     shared_prefs/                  SharedPreferences
     external/files/                Context.getExternalFilesDir()
     external/cache/                Context.getExternalCacheDir()
-  android/obb/<package>/           扩展文件，main.*.obb 和 patch.*.obb
+  android/obb/<package>/           expansion files, main.*.obb and patch.*.obb
 ```
 
-导入的归档保存为 `<packageName>-<versionName>.apk`，例如
-`com.example.game-1.2.3.apk`。导入同一包名的另一个版本会删除之前的文件，因此应用库每个
-包只保留一份。手动复制到该文件夹的 APK 也会被识别。
+导入的游戏包保存为 `<packageName>-<versionName>.apk`，例如
+`com.example.game-1.2.3.apk`。导入同一包名的其他版本会删除旧文件，因此游戏库
+每个包只保留一份。手动复制到该文件夹中的 APK 也会被识别。
 
-可以在首次启动前把数据放好：这些目录会在导入归档时创建，并在访客每次请求时再次创建。
-obb 只需复制到 `android/obb/<package>/`，存档复制到 `files/` 或 `external/files/`。
+可以在首次启动前放置数据：这些目录会在导入游戏包时创建，也会在客户机请求时
+再次创建。OBB 只需复制到 `android/obb/<package>/`，存档复制到 `files/` 或
+`external/files/`。
 
-没有“所有文件访问权限”，就无法读取该文件夹，应用库会一直为空，直到获得授权。
+底部栏还提供专门用于这两类文件的数据导入：选择 `.obb` 或 `.zip` 后，容器会把
+它放到正确位置，并把 `.obb` 重命名为游戏查找的版本号。`.zip` 可以解包到内部
+文件、外部文件、数据文件夹，或按原样放置。详细说明和四种目标位置见
+[guides/game-data.md](guides/game-data.md)。
+
+没有“所有文件访问权限”时无法读取该文件夹，游戏库会一直为空，直到授予权限。
 
 ## 权限
 
-导入的归档从不安装，因此它的清单不属于任何已安装的包。访客以容器的包名运行，向平台
-询问自身信息时，答案来自容器自己的清单。这就是为什么清单声明了 ARMv7 时代归档常用权限
-的并集：网络、电话状态、位置、相机、麦克风、Wi-Fi、蓝牙、存储等等。容器没有声明的
-权限，根本无法授予访客。
+导入的游戏包不会被安装，因此它的清单不属于任何已安装的包。客户机以容器的
+包名运行并向平台查询自己，平台则根据容器自己的清单回答。因此容器清单声明了
+ARMv7 时代游戏包所需权限的并集：网络、电话状态、定位、相机、麦克风、
+Wi-Fi、蓝牙、存储等。容器未声明的权限无法授予客户机。
 
-启动时不会请求任何权限。在访客离开启动器之前，容器会把归档的权限与自己的权限求交集，
-去掉自己已持有的，再通过一个对话框请求剩余的危险权限。访客无法自己请求：权限对话框
-属于真实的 activity 和真实的 `ActivityThread`，访客若等待它就会永远等下去。之后，
-访客自己的 `checkPermission` 调用会看到平台给出的答案。
+启动时不会请求任何权限。客户机离开启动器前，容器会把游戏包声明的权限与自身
+清单取交集，去掉已经获得的权限，把剩余的敏感权限合并到一个对话框中请求。
+客户机无法自己发起请求：权限对话框属于真实的 activity 和真实的
+`ActivityThread`，客户机等待它只会永久卡住。之后客户机自己的
+`checkPermission` 调用会看到平台的回答。
 
-只有交集会进入请求。框架会拒绝包含包未声明名称的批次，并且连同整批一起拒绝，因此容器
-从未声明的相机权限会悄悄连累旁边的电话状态请求。交集之外的名称会记录一次日志并保持
-拒绝，与从未声明它们的包完全相同。
+只有交集内的权限会进入请求。框架会拒绝包含未声明权限名的批次，并因此拒绝
+整个批次，所以容器从未声明的相机权限会连带拒绝旁边的电话状态请求。交集之外
+的权限名只会记录一次并保持拒绝，与从未声明它们的包表现一致。
 
-存储是例外。在当前版本上，`READ`/`WRITE_EXTERNAL_STORAGE` 受 target SDK 限制，对每个
-应用都回答“拒绝”，这会让旧归档卡在它自己的权限界面上。容器无论如何都需要所有文件访问
-权限，因为应用库、游戏数据及扩展文件都在共享存储上，所以访客会从该授权得到答案，而这两
-个旧权限名根本不会被请求。
+存储权限是例外。在当前版本上，`READ`/`WRITE_EXTERNAL_STORAGE` 会按目标 SDK
+受限，对所有应用都回答“拒绝”，这会让旧游戏停留在自己的权限请求界面。容器
+本来就需要所有文件访问权限，因为游戏库、数据包和存档都在共享存储上，因此
+客户机直接从该授权获得回答，容器也不会请求这两个旧权限名。
 
 ## 工作原理
 
-访客的 Java 代码由平台自带的 ART 执行，访客机器码由基于 Dynarmic 的 JIT 从 A32 翻译为
-ARM64。没有模拟的 Android，也没有虚拟磁盘：游戏面对的是真实的框架、真实的 GPU 驱动和
-真实的文件系统。
+客户机 Java 代码运行在平台的 ART 上。客户机机器码由基于 Dynarmic 的 JIT 从
+A32 翻译为 ARM64。没有模拟的 Android 系统，也没有虚拟磁盘：游戏直接与真实的
+框架、GPU 驱动和文件系统交互。
 
-- **一块扁平的 4 GiB 地址空间。** 访客地址就是其中的 32 位偏移，因此 fastmem 无需转换
-  指针即可工作。
-- **真正的 bionic 用户态。** 访客不是跑在 libc 的重实现上：`runtime/sysroot` 带有官方
-  `armeabi-v7a` 系统镜像中的 linker、libc、libm、libdl 和 libstdc++，由容器负责启动
-  它们。
-- **系统调用** 走 `SVC #0`，Linux ARM EABI，按 `r7` 分发。
-- **只在平台无法复用时使用 HLE：** JNI、`AAssetManager`、EGL 与 GLES（转发给宿主
-  驱动）、`liblog`、`ANativeWindow`、OpenSLES。导入这些符号的访客库会得到跳板，按
-  符号名陷入容器。
-- **输入** 是 `MotionEvent` 直通：decor 视图缩放到访客表面，框架逐指将窗口坐标换算为
-  访客像素，保留 id、action index、压力和时间。
+- **单一平坦的 4 GiB 地址空间。** 客户机地址是其 32 位偏移，因此 fastmem
+  无需翻译指针。
+- **真实 bionic 用户空间。** 客户机不使用重新实现的 libc：`runtime/sysroot`
+  包含来自官方 `armeabi-v7a` 系统镜像的 linker、libc、libm、libdl 和
+  libstdc++，由容器启动它们。
+- **系统调用** 通过 `SVC #0`、Linux ARM EABI 按 `r7` 分发。
+- **仅在无法复用平台时使用 HLE：** JNI、`AAssetManager`、EGL 和 GLES
+  （转发给宿主驱动）、`liblog`、`ANativeWindow`、OpenSLES。导入这些库的
+  客户机库会获得按符号名跳入容器的 trampoline。
+- **网络** 使用真实宿主套接字、`AF_NETLINK` 接口枚举、`sendmsg`/`recvmsg`、
+  `epoll_pwait` 和 DNS 解析辅助模块；应用活动期间会持有多播锁，使局域网发现
+  可用。
+- **输入** 直接传递 `MotionEvent`：decor view 缩放到客户机表面，框架按指针
+  把窗口坐标转换为客户机像素，同时保留 ID、action index、压力和时间。
 - **ELF32 加载器** 处理段、`DT_NEEDED`、`dlopen`/`dlsym`、ARM 重定位
-  （`R_ARM_RELATIVE`、`ABS32`、`GLOB_DAT`、`JUMP_SLOT`、`PREL31`）和
+  (`R_ARM_RELATIVE`、`ABS32`、`GLOB_DAT`、`JUMP_SLOT`、`PREL31`) 和
   `DT_INIT_ARRAY`。
 
-访客崩溃时会留下带模块相对偏移的故障报告，不用重跑也能读懂：
-见 [docs/debugging.md](docs/debugging.md)。
+客户机崩溃时会生成带模块相对偏移的故障报告，因此无需再次运行即可分析崩溃。
 
-## Bypass checks
+## 绕过检查
 
-带保护 SDK 的归档可以按应用让它跳过检查。开关在应用卡片的最后一行（长按图标）；文件
-格式、内置默认值和限制见 [guides/silence.md](guides/silence.md)。
+带有保护 SDK 的游戏包可以按应用设置为不运行该 SDK。开关位于应用设置中
+（长按图标 → “设置”）；文件格式、默认规则和限制见
+[guides/silence.md](guides/silence.md)。
+
+## 通过 microG 使用 Google 服务
+
+Armbat 不内置 Google Play 服务，但可以通过 microG 启用。microG 是 Google Play
+服务的开源实现。在“设置 → 服务 → microG”中，应用会提供下载官方 microG
+GmsCore 和 FakeStore APK（版本 `v0.3.19.252432`，总计约 113 MB）。下载只会在
+确认对话框中同意后开始，使用 HTTPS，校验固定的 SHA-256 哈希，并把 APK 保存在
+容器私有存储中；不会安装到系统分区。
+
+如果设备上已经安装了 microG（和 FakeStore），Armbat 也可以复用该副本。两种
+情况下，microG 组件都会以 Google Play 服务和 Play 商店的身份呈现给客户机，
+并使用旧游戏所期望的包签名，因此游戏可以使用 microG 提供的 Google Play 服务，
+包括 Play Games 服务。对于检查 Google Services Framework 的旧游戏，可以按
+应用启用 `com.google.android.gsf` 的可见性。
+
+可以在同一界面移除 microG；移除后客户机将不再看到 Google Play 服务和 Play
+商店。移除操作也会删除已下载的 APK 及其容器数据。
+
+microG 是独立项目（Apache-2.0），不是 Google 官方组件。即使启用 microG，
+需要真实 Google 账户、Play Integrity/设备认证、Google Play 付费或服务器端
+Google 服务的游戏仍可能无法运行。
 
 ## 已知限制
 
-- 运行 32 位 ARM 归档：`armeabi-v7a` 和 `armeabi`（ARMv6）。`arm64-v8a` 的游戏本来就不需要
-  Armbat，也不会被翻译。
-- 没有 Google 服务。需要 Play 账号、许可校验或在线登录的游戏走不远；能离线运行的归档才
-  是能跑起来的那些。
-- 仍有部分启动器和引擎会失败。每一个都是从日志里查原因，而不是按包名做特殊处理。
+- 仅运行 32 位 ARM 游戏包：`armeabi-v7a` 和 `armeabi` (ARMv6)。`arm64-v8a`
+  游戏不需要 Armbat，也不会被翻译。
+- 未启用 microG 时没有 Google 服务。启用 microG 后，许多依赖 Google Play
+  服务的游戏可以运行，但依赖真实 Google 账户、Play Integrity/设备认证、
+  Google 支付或服务器端 Google 检查的游戏仍可能失败。详见上文
+  “通过 microG 使用 Google 服务”。
+- 部分启动器和引擎仍然无法运行。每个问题都从日志出发调查，而不是按包名做
+  特殊兼容处理。
+- 宽屏模式仍为实验性功能。
 
 ## 构建要求
 
-JDK 21、带 NDK 29.0.13113456 和 CMake 3.31.6 的 Android SDK、Python 3.8+。NDK 与
-build-tools 版本固定在 `app/build.gradle.kts`；Gradle 通过 SDK 找到它们。
+JDK 21、带 NDK 29.0.13113456 和 CMake 3.31.6 的 Android SDK、Python 3.8+。
+NDK 和 build-tools 版本固定在 `app/build.gradle.kts` 中；Gradle 会通过 SDK
+找到它们。
 
 ## 构建
 
-需要子模块：Dynarmic（分支）和 Boost。访客 bionic sysroot 在构建时从官方
-Android 7.0 系统镜像生成，只有首次构建需要下载。
+需要初始化子模块：Dynarmic（fork）、Boost 和 Tracy（可选分析器，debug 构建
+默认启用，release 默认禁用）。客户机 bionic sysroot 由官方 Android 7.0 系统
+镜像生成，只有首次构建需要下载。
 
 ```bash
 git clone https://github.com/dima-xd/armbat.git
@@ -182,13 +236,13 @@ runtime/sysroot/tools/fetch-sysroot.sh   # Windows: pwsh runtime/sysroot/tools/f
 ./gradlew :app:assembleRelease
 ```
 
-APK 输出到 `app/build/outputs/apk/release/app-release.apk`。在
-`app/build.gradle.kts` 中设置 `versionCode`/`versionName`；运行时会在第一行日志中报告
-相同编号，C++ 中没有第二份副本。
+APK 输出到 `app/build/outputs/apk/release/app-release.apk`。修改
+`app/build.gradle.kts` 中的 `versionCode`/`versionName` 即可；运行时会在首行
+日志中报告相同版本号，C++ 中没有第二份副本。
 
-### CLI 构建
+### 命令行构建
 
-自测套件会交叉编译，并设计为在设备上运行：
+自测套件交叉编译后在设备上运行：
 
 ```bash
 export ANDROID_NDK_ROOT=<sdk>/ndk/29.0.13113456
@@ -197,55 +251,62 @@ cmake --preset arm64
 cmake --build --preset arm64
 ```
 
-生成的二进制位于 `build/arm64/tests/`。这些套件及其夹具（访客库、测试 APK、libc++）
-不属于 APK 构建。要获得应用内的 `Native.runSelfTest` 入口，请使用
+二进制文件生成在 `build/arm64/tests/`。测试套件及其夹具（客户机库、测试 APK、
+libc++）不包含在 APK 构建中。如需应用内 `Native.runSelfTest` 入口，请使用
 `-DARMBAT_SELFTEST_IN_APK=ON` 配置。
 
 ## 仓库结构
 
 ```
-app/                  Kotlin/Compose UI，以及掌管窗口、EGL 表面、输入和
-                      屏幕方向的启动器
-platform/             为访客编译并 dex 化的 android.app.NativeActivity
+app/                  Kotlin/Compose 界面，以及管理窗口、EGL 表面、输入和方向的启动器
+platform/             为客户端编译并 dex 化的 android.app.NativeActivity
 runtime/
   include/armbat/     公共头文件：arena、A32Machine、loader、reports
-  src/bionic/         启动栈和 kuser helper 页
-  src/cpu/            arena 和 Dynarmic 封装
-  src/heap/           访客 malloc/free/calloc/realloc
+  src/armbat/         运行时版本
+  src/bionic/         启动栈和 kuser 辅助页
+  src/cpu/            arena 与 Dynarmic 封装
+  src/debug/          调试服务器与诊断
+  src/heap/           客户机 malloc/free/calloc/realloc
   src/hle/            平台导入的宿主实现
-  src/kernel/         Linux ARM 系统调用和访客内存
+  src/kernel/         Linux ARM 系统调用与客户机内存
   src/loader/         ELF32：段、动态段、重定位、dlopen
-  src/jni/            JNI 桥和面向 Java 的入口
-  src/runtime/        容器、线程、看门狗、崩溃处理
-  src/selftest/       JIT 和加载器套件
-  sysroot/            sysroot 生成脚本、校验和与许可证；二进制在构建时生成
+  src/jni/            JNI 桥与面向 Java 的入口
+  src/runtime/        容器、线程、watchdog、崩溃处理
+  src/selftest/       JIT 与加载器测试
+  sysroot/            sysroot 生成器、校验和与许可证；二进制文件按需生成
 tests/guest/          ARMv7 测试程序、原生测试库、基线
 tools/                生成器、日志分析、APK 打包
-third_party/          dynarmic 和 boost 子模块
+third_party/          dynarmic、boost 和 tracy 子模块
 ```
 
-## Dynarmic 分支
+## Dynarmic fork
 
-JIT 修复（运行边界处的 FPSR、整寄存器 `VLD1`/`VST1`、`VADDHN` 等）以提交形式位于
-`https://github.com/dima-xd/dynarmic`，并作为 `third_party/dynarmic` 子模块引入。
+JIT 修复（运行边界处的 FPSR、整寄存器 `VLD1`/`VST1`、`VADDHN` 等）保存在
+`https://github.com/dima-xd/dynarmic` 的提交中，并通过 `third_party/dynarmic`
+子模块引入。
 
-## 访客 sysroot 来源
+## 客户机 sysroot 来源
 
-`runtime/sysroot` 不保存二进制。`runtime/sysroot/tools/fetch-sysroot.sh` 通过
-Android SDK manager 安装官方 Android 7.0 `armeabi-v7a` 系统镜像
-`system-images;android-24;default;armeabi-v7a`，确认它是修订版 7（包
-`armeabi-v7a-24_r07.zip`，SHA-1 `3454546b4eed2d6c3dd06d47757d6da9f4176033`），再用
-`debugfs` 提取 `linker`、`libc`、`libm`、`libdl`、`libc++`、`libstdc++`、`libz` 和
-`libcutils`。`runtime/sysroot/CHECKSUMS.txt` 固定每个文件，Google 换了镜像就会失败。
-F-Droid 配方在 `prebuild` 中运行同一个脚本；本地构建运行一次即可。所有内容都是
-Apache-2.0 下的 AOSP bionic；参见 `NOTICE`。
+`runtime/sysroot` 不包含二进制文件。`runtime/sysroot/tools/fetch-sysroot.sh`
+通过 Android SDK manager 安装官方 Android 7.0 `armeabi-v7a` 系统镜像
+`system-images;android-24;default;armeabi-v7a`，校验其为 revision 7
+（包 `armeabi-v7a-24_r07.zip`，SHA-1
+`3454546b4eed2d6c3dd06d47757d6da9f4176033`），并使用 `debugfs` 提取
+`linker`、`libc`、`libm`、`libdl`、`libc++`、`libstdc++`、`libz` 和
+`libcutils`。`libcrypto` 和 `libssl` 以相同方式来自 Android 5.1 镜像
+（`system-images;android-22;default;armeabi-v7a`，包
+`armeabi-v7a-22_r02.zip`，SHA-1 `2114ec015dbf3a16cbcb4f63e8a84a1b206a07a1`）。
+`runtime/sysroot/CHECKSUMS.txt` 固定了每个提取文件的校验和，因此如果 Google
+发布不同镜像，脚本会失败。F-Droid 配方在 `prebuild` 中运行同一脚本；本地构建
+只需运行一次。`libcrypto` 和 `libssl` 是 OpenSSL 1.0.1j，采用 OpenSSL 和
+SSLeay 许可证，其余部分为 Apache-2.0 的 AOSP；见 `NOTICE`。
 
-从 AOSP 源码为 `armeabi-v7a` API 24 构建这些库是计划中的下一步。在此之前，固定的官方
-镜像是唯一事实来源，本仓库中没有任何二进制来自别处。
+下一步计划是从 AOSP 源码为 `armeabi-v7a` API 24 构建这些库。在此之前，固定
+版本的官方镜像就是唯一来源，仓库中的任何二进制文件都不会来自其他地方。
 
 ## 支持
 
-Armbat 是在业余时间开发的。如果它对你有用：
+Armbat 在业余时间开发。如果它对你有帮助：
 
 - 月度订阅：[boosty.to/dev.armbat](https://boosty.to/dev.armbat)
 - 一次性捐赠：[dalink.to/dimaxddd](https://dalink.to/dimaxddd)
@@ -253,17 +314,20 @@ Armbat 是在业余时间开发的。如果它对你有用：
 
 ## 社区
 
-- 网站：[armbat.dev](https://armbat.dev/zh/)
+- 网站：[armbat.dev](https://armbat.dev/)
 - Discord：[discord.gg/dSpQ7XamWT](https://discord.gg/dSpQ7XamWT)
-- 缺陷与游戏报告：[issues](https://github.com/dima-xd/armbat/issues)
+- Bug 与游戏报告：[issues](https://github.com/dima-xd/armbat/issues)
 
-游戏失败时请附上 `/sdcard/armbat/logs/` 里的日志。日志里已经是模块相对偏移，不需要
-原始 APK 也能读。
+游戏运行失败时，请附上 `/sdcard/armbat/logs/` 中的日志。日志已经包含模块相对
+偏移，无需精确的 APK 即可分析。
 
 ## 许可证
 
-Armbat 按 GNU General Public License 3.0 或更高版本（GPL-3.0-or-later）授权；见 `LICENSE`。
+Armbat 采用 GNU 通用公共许可证第 3 版或更高版本（GPL-3.0-or-later）；见
+`LICENSE`。
 
-捆绑组件保留各自条款：Dynarmic 为 0BSD，Boost 来自 `Vita3K/ext-boost`
-（BSL-1.0），生成的 `runtime/sysroot` 为 AOSP bionic（Apache-2.0），逐字节复制自
-Android 7.0 `armeabi-v7a` 系统镜像。其余子模块固定在具体提交上；`NOTICE` 列出了它们。
+捆绑组件保留各自的许可证：Dynarmic 为 0BSD，Boost 来自 `Vita3K/ext-boost`
+（BSL-1.0），Tracy 为 BSD-3-Clause；生成的 `runtime/sysroot` 为 AOSP bionic
+（Apache-2.0）和 OpenSSL（OpenSSL 与 SSLeay 许可证），逐字节复制自 Android 7.0
+和 5.1 的 `armeabi-v7a` 系统镜像。其余子模块固定在指定提交；`NOTICE` 列出了
+它们。用户按需下载的 microG 是独立的 Apache-2.0 组件，不包含在 APK 中。

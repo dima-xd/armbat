@@ -77,6 +77,13 @@ public:
     // name shows up in every loader warning.
     void SetExecutablePath(std::string path) { executable_path_ = std::move(path); }
 
+    // Native maps readers expect the APK in /proc/self/maps, so expose its mapping.
+    void SetApkMapping(std::uint32_t begin, std::uint32_t end, std::string path) {
+        apk_mapping_begin_ = begin;
+        apk_mapping_end_ = end;
+        apk_mapping_path_ = std::move(path);
+    }
+
     // What the kernel has to hand a new guest thread when the guest calls
     // clone(): the parent's register file exactly as the syscall left it, the
     // child's entry point, stack and TLS. `clear_tid` is CLONE_CHILD_CLEARTID.
@@ -303,6 +310,9 @@ private:
     GuestMemory memory_;
     PathMapper path_mapper_;
     std::string executable_path_;
+    std::uint32_t apk_mapping_begin_ = 0;
+    std::uint32_t apk_mapping_end_ = 0;
+    std::string apk_mapping_path_;
     std::function<void(std::uint32_t)> boot_ready_;
     std::unordered_set<int> log_sockets_;
     // Bumped by every write to a regular file; a window carries the generation it

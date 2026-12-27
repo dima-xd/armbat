@@ -15,6 +15,7 @@
 #include <unordered_map>
 
 #include "armbat/a32_machine.h"
+#include "armbat/frame_diagnostics.h"
 #include "armbat/guest_arena.h"
 #include "armbat/guest_memory.h"
 #include "armbat/log.h"
@@ -603,12 +604,12 @@ bool HleRegistry::Dispatch(std::uint32_t svc, A32Machine& machine) {
 }
 
 bool HleRegistry::DispatchIndex(std::uint32_t index, A32Machine& machine) {
+    const std::string& hle_name = names_[index];
+    const bool graphics = hle_name.rfind("gl", 0) == 0 || hle_name.rfind("egl", 0) == 0;
 #if defined(ARMBAT_TRACY)
     // One zone per platform call, named after the import. Graphics entry points
     // run thousands of times per frame and the call census already covers them
     // by name, so they are left out: a zone each would bury the timeline.
-    const std::string& hle_name = names_[index];
-    const bool graphics = hle_name.rfind("gl", 0) == 0 || hle_name.rfind("egl", 0) == 0;
     ARMBAT_ZONE_IF("hle", !graphics);
     if (!graphics) {
         ARMBAT_ZONE_RENAME_IF(armbat_zone, hle_name.c_str(), hle_name.size());
@@ -622,8 +623,19 @@ bool HleRegistry::DispatchIndex(std::uint32_t index, A32Machine& machine) {
     Record(index, machine.Reg(14), false);
     machine.SetHleCall(names_[index].c_str());
     CensusCall(index);
+    const bool watch = graphics && frame::HleTraceEnabled() &&
+                       hle_name != "glGetError" && hle_name != "eglGetError";
+    std::uint32_t watched[8] = {};
+    if (watch) {
+        for (std::size_t i = 0; i < 8; ++i) {
+            watched[i] = call.Arg(i);
+        }
+    }
     functions_[index](call);
     machine.SetHleCall(nullptr);
+    if (watch) {
+        frame::ObserveGraphicsCall(hle_name.c_str(), watched, 8, call.Arg(0));
+    }
     return true;
 }
 
