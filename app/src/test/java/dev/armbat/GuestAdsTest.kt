@@ -3,6 +3,7 @@ package dev.armbat
 import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
+import java.net.UnknownHostException
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
@@ -57,5 +58,31 @@ class GuestAdsTest {
     fun adHostResolvesToLoopback() {
         assertTrue(GuestAds.getByName("googleads.g.doubleclick.net").isLoopbackAddress)
         assertNotNull(GuestAds.getAllByName("pubads.g.doubleclick.net").firstOrNull())
+    }
+
+    @Test
+    fun offlineArchiveRefusesPublicHostsImmediately() {
+        GuestNetwork.blocked = true
+        try {
+            assertThrows(IOException::class.java) {
+                GuestAds.openConnection(URL("http://54.227.247.235:8080/SonicDash/GetOffer.hl"))
+            }
+            assertThrows(IOException::class.java) {
+                GuestAds.connect(URL("http://example.com/").openConnection())
+            }
+            assertThrows(UnknownHostException::class.java) { GuestAds.getByName("example.com") }
+            assertThrows(UnknownHostException::class.java) {
+                GuestAds.getAllByName("example.com")
+            }
+            assertThrows(IOException::class.java) {
+                GuestAds.openConnection(URL("http://example.com/"))
+            }
+            assertTrue(GuestAds.getByName("127.0.0.1").isLoopbackAddress)
+            assertTrue(GuestAds.getAllByName("localhost").first().isLoopbackAddress)
+            assertNotNull(GuestAds.openConnection(URL("file:/tmp/test")))
+            assertNotNull(GuestAds.openConnection(URL("http://127.0.0.1:1/")))
+        } finally {
+            GuestNetwork.blocked = false
+        }
     }
 }

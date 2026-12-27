@@ -8,6 +8,7 @@ import java.net.HttpURLConnection
 import java.net.InetAddress
 import java.net.URL
 import java.net.URLConnection
+import java.net.UnknownHostException
 import java.util.concurrent.ConcurrentHashMap
 
 /**
@@ -78,6 +79,9 @@ object GuestAds {
 
     /** Callbacks with no matching method, reported once each. */
     private val missed = ConcurrentHashMap.newKeySet<String>()
+
+    /** Public peers refused while this archive's network switch is off. */
+    private val offlineReported = ConcurrentHashMap.newKeySet<String>()
 
     /** Whether [host] belongs to an ad network. */
     @JvmStatic
@@ -150,6 +154,7 @@ object GuestAds {
     @JvmStatic
     fun openConnection(url: URL): URLConnection {
         val host = url.host
+        refuseOffline(host)
         if (isAdHost(host)) {
             report(host)
             return EmptyHttpConnection(url)
@@ -184,6 +189,7 @@ object GuestAds {
      */
     @JvmStatic
     fun getByName(host: String): InetAddress {
+        refuseOfflineHost(host)
         if (isAdHost(host)) {
             report(host)
             return InetAddress.getLoopbackAddress()
@@ -194,6 +200,7 @@ object GuestAds {
     /** The multi-address form used by OkHttp and other clients. */
     @JvmStatic
     fun getAllByName(host: String): Array<InetAddress> {
+        refuseOfflineHost(host)
         if (isAdHost(host)) {
             report(host)
             return arrayOf(InetAddress.getLoopbackAddress())
@@ -204,10 +211,42 @@ object GuestAds {
     private fun check(connection: URLConnection) {
         if (connection is EmptyHttpConnection) return
         val host = connection.url?.host ?: return
+        refuseOffline(host)
         if (isAdHost(host)) {
             report(host)
             throw IOException("armbat: ad host blocked: $host")
         }
+    }
+
+    private fun refuseOffline(host: String?) {
+        if (!GuestNetwork.blocked || host.isNullOrEmpty() || isLoopbackHost(host)) {
+            return
+        }
+        if (offlineReported.add(host)) {
+            ArmbatLog.i(TAG, "offline $host")
+        }
+        throw IOException("armbat: network disabled: $host")
+    }
+
+    private fun refuseOfflineHost(host: String) {
+        if (!GuestNetwork.blocked || isLoopbackHost(host)) {
+            return
+        }
+        if (offlineReported.add(host)) {
+            ArmbatLog.i(TAG, "offline $host")
+        }
+        throw UnknownHostException("armbat: network disabled: $host")
+    }
+
+    private fun isLoopbackHost(host: String): Boolean {
+        val name = host.lowercase().removePrefix("[").removeSuffix("]")
+        if (name == "localhost" || name == "::1") {
+            return true
+        }
+        val parts = name.split('.')
+        return parts.size == 4 &&
+            parts[0] == "127" &&
+            parts.all { part -> part.toIntOrNull() in 0..255 }
     }
 
     /** A completed HTTP exchange with no headers and an empty body. */

@@ -131,6 +131,29 @@ Function GlExtension(const char* name) {
     return reinterpret_cast<Function>(GlExtensionSymbol(name));
 }
 
+int CurrentContextVersion();
+
+bool DriverHasExtension(const char* name);
+
+// GLES 2.0 exposes program binaries only through OES when the extension is present;
+// core entry points are valid in an ES 3 context alone.
+template <typename Function>
+Function GlProgramBinaryEntry(const char* extension, const char* core) {
+    const bool es3 = CurrentContextVersion() >= 3;
+    if (!es3 && !DriverHasExtension("GL_OES_get_program_binary")) {
+        return nullptr;
+    }
+    if (es3) {
+        if (Function function = Gl<Function>(core)) {
+            return function;
+        }
+    }
+    if (!DriverHasExtension("GL_OES_get_program_binary")) {
+        return nullptr;
+    }
+    return GlExtension<Function>(extension);
+}
+
 // GLES 1.x entry points live in a different host library than the ES2 ones, and
 // the fixed-function calls below exist only there. The guest asks EGL for a 1.0
 // context, so the driver state those calls touch is the state its draw uses.
@@ -3991,7 +4014,8 @@ void RegisterGlesFunctions(HleRegistry& registry) {
         }
         const Buffer binary = GuestBuffer(call, call.Arg(2), static_cast<std::size_t>(length));
         if (!CheckBuffer("glProgramBinary", call.Arg(2), binary,
-                         static_cast<std::size_t>(length))) {
+                         static_cast<std::size_t>(length)) ||
+            (length > 0 && binary.bytes == nullptr)) {
             return;
         }
         function(call.Arg(0), call.Arg(1), binary.bytes, length);
@@ -4014,9 +4038,60 @@ void RegisterGlesFunctions(HleRegistry& registry) {
                 ? reinterpret_cast<unsigned int*>(call.Mapped(call.Arg(3), sizeof(unsigned int)))
                 : nullptr;
         const Buffer binary = GuestBuffer(call, call.Arg(4), static_cast<std::size_t>(size));
-        if ((call.Arg(2) != 0 && length == nullptr) || (call.Arg(3) != 0 && format == nullptr) ||
+        if (call.Arg(3) == 0 || format == nullptr ||
+            (call.Arg(2) != 0 && length == nullptr) ||
             !CheckBuffer("glGetProgramBinary", call.Arg(4), binary,
-                         static_cast<std::size_t>(size))) {
+                         static_cast<std::size_t>(size)) ||
+            (size > 0 && binary.bytes == nullptr)) {
+            return;
+        }
+        function(call.Arg(0), size, length, format, binary.bytes);
+    });
+    // GLES2 engines store and reload programs through the OES aliases; leaving
+    // them as zero-return stubs makes every cached program read as a link failure.
+    registry.Add("glProgramBinaryOES", [](HleCall& call) {
+        const auto function =
+            GlProgramBinaryEntry<void (*)(unsigned int, unsigned int, const void*, int)>(
+                "glProgramBinaryOES", "glProgramBinary");
+        if (function == nullptr) {
+            return;
+        }
+        const int length = static_cast<int>(call.Arg(3));
+        if (length < 0) {
+            return;
+        }
+        const Buffer binary = GuestBuffer(call, call.Arg(2), static_cast<std::size_t>(length));
+        if (!CheckBuffer("glProgramBinaryOES", call.Arg(2), binary,
+                         static_cast<std::size_t>(length)) ||
+            (length > 0 && binary.bytes == nullptr)) {
+            return;
+        }
+        function(call.Arg(0), call.Arg(1), binary.bytes, length);
+    });
+    registry.Add("glGetProgramBinaryOES", [](HleCall& call) {
+        const auto function =
+            GlProgramBinaryEntry<void (*)(unsigned int, int, int*, unsigned int*, void*)>(
+                "glGetProgramBinaryOES", "glGetProgramBinary");
+        if (function == nullptr) {
+            return;
+        }
+        const int size = static_cast<int>(call.Arg(1));
+        if (size < 0) {
+            return;
+        }
+        int* length = call.Arg(2) != 0
+                          ? reinterpret_cast<int*>(call.Mapped(call.Arg(2), sizeof(int)))
+                          : nullptr;
+        unsigned int* format =
+            call.Arg(3) != 0
+                ? reinterpret_cast<unsigned int*>(call.Mapped(call.Arg(3), sizeof(unsigned int)))
+                : nullptr;
+        const Buffer binary = GuestBuffer(call, call.Arg(4), static_cast<std::size_t>(size));
+        if (call.Arg(3) == 0 || format == nullptr ||
+            (call.Arg(2) != 0 && length == nullptr) ||
+            !CheckBuffer("glGetProgramBinaryOES", call.Arg(4), binary,
+                         static_cast<std::size_t>(size)) ||
+            (size > 0 && binary.bytes == nullptr)) {
             return;
         }
         function(call.Arg(0), size, length, format, binary.bytes);
