@@ -9,6 +9,7 @@
     <string name="section_personalization">PERSONALIZACIÓN</string>
     <string name="section_display">PANTALLA</string>
     <string name="section_experimental">EXPERIMENTAL</string>
+    <string name="section_debug">DEPURACIÓN</string>
     <string name="section_app">ESTA APLICACIÓN</string>
     <string name="section_launch">INICIO</string>
     <string name="section_updates">ACTUALIZACIONES</string>
@@ -99,6 +100,9 @@
     <string name="log_level_info">Normal</string>
     <string name="log_level_debug">Detallado</string>
     <string name="log_level_trace">Todo</string>
+
+    <string name="gl_frame">Diagnóstico glFrame</string>
+    <string name="gl_frame_summary">Solo depuración. Puede afectar al rendimiento.</string>
 
     <string name="widescreen">Pantalla ancha</string>
     <string name="widescreen_on">Activado: ocupa toda la pantalla</string>

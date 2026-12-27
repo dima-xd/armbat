@@ -433,6 +433,7 @@ class MainActivity : ComponentActivity() {
         var waitingForPermission by remember { mutableStateOf<ApkInfo?>(null) }
         var localeTag by remember { mutableStateOf(AppLocale.current(context)) }
         var logLevel by remember { mutableStateOf(ArmbatLog.level()) }
+        var glFrame by remember { mutableStateOf(FrameDiagnostics.enabled(context)) }
         var widescreen by remember { mutableStateOf(GuestScreen.widescreen(context)) }
         var standalone by remember { mutableStateOf(LaunchMode.standalone(context)) }
         var resolution by remember { mutableStateOf(GuestScreen.resolution(context, null)) }
@@ -1084,6 +1085,7 @@ class MainActivity : ComponentActivity() {
                         Screen.Settings -> SettingsScreen(
                             localeTag = localeTag,
                             logLevel = logLevel,
+                            glFrame = glFrame,
                             widescreen = widescreen,
                             standalone = standalone,
                             resolution = resolution,
@@ -1114,6 +1116,10 @@ class MainActivity : ComponentActivity() {
                             onLogLevel = { level ->
                                 logLevel = level
                                 ArmbatLog.setLevel(level)
+                            },
+                            onGlFrame = { on ->
+                                glFrame = on
+                                FrameDiagnostics.setEnabled(this@MainActivity, on)
                             },
                             onWidescreen = { on ->
                                 widescreen = on

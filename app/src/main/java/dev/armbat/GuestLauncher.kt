@@ -2326,6 +2326,8 @@ class GuestLauncher(
         // built, not when the first request arrives.
         GuestNatives.network(GuestNetwork.bind(host, prepared.packageName))
         GuestNatives.s3tcTextures(S3TC_EXTENSION in ApkManifest.glTextures(prepared.apkPath))
+        // glFrame diagnostics are opt-in and read before the guest world exists.
+        GuestNatives.frameDiagnostics(FrameDiagnostics.enabled(host))
         // How the finished frame is treated on its way to the panel. The mode
         // is read here and nowhere else: the guest's context is created later,
         // and the native side takes it before that happens. The path is where

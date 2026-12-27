@@ -10,7 +10,10 @@ void QueueHostGlError(unsigned int error);
 
 namespace frame {
 
-// True when the opt-in frame diagnostics property is enabled for this run.
+// Enables or disables frame diagnostics before a guest starts.
+void Configure(bool enabled);
+
+// True when the caller opted into frame diagnostics.
 bool HleTraceEnabled();
 
 // Logs and preserves an error produced by one graphics HLE call.

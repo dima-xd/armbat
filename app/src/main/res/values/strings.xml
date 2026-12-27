@@ -12,6 +12,7 @@
     <string name="section_display">DISPLAY</string>
     <string name="section_services">SERVICES</string>
     <string name="section_experimental">EXPERIMENTAL</string>
+    <string name="section_debug">DEBUG</string>
     <string name="section_app">THIS APP</string>
     <string name="section_launch">LAUNCH</string>
     <string name="section_updates">UPDATES</string>
@@ -103,6 +104,9 @@
     <string name="log_level_info">Normal</string>
     <string name="log_level_debug">Detailed</string>
     <string name="log_level_trace">Everything</string>
+
+    <string name="gl_frame">glFrame diagnostics</string>
+    <string name="gl_frame_summary">Debug only. May affect performance.</string>
 
     <string name="widescreen">Widescreen</string>
     <string name="widescreen_on">On - fills the whole screen</string>

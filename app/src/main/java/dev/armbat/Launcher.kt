@@ -1210,6 +1210,7 @@ private fun languageName(tag: String): String = when (tag) {
 fun SettingsScreen(
     localeTag: String,
     logLevel: Int,
+    glFrame: Boolean,
     widescreen: Boolean,
     standalone: Boolean,
     resolution: GuestScreen.Resolution,
@@ -1222,6 +1223,7 @@ fun SettingsScreen(
     wallpaperName: String,
     onLocale: (String) -> Unit,
     onLogLevel: (Int) -> Unit,
+    onGlFrame: (Boolean) -> Unit,
     onWidescreen: (Boolean) -> Unit,
     onStandalone: (Boolean) -> Unit,
     onResolution: (GuestScreen.Resolution) -> Unit,
@@ -1368,6 +1370,15 @@ fun SettingsScreen(
                     ),
                     onClick = { onWidescreen(!widescreen) },
                     trailing = { SettingsCheckMark(widescreen) },
+                )
+                SectionLabel(stringResource(R.string.section_debug))
+                // Diagnostics stay opt-in and warn about their cost right in the row.
+                AospSettingsRow(
+                    icon = R.drawable.ic_settings_development,
+                    title = stringResource(R.string.gl_frame),
+                    summary = stringResource(R.string.gl_frame_summary),
+                    onClick = { onGlFrame(!glFrame) },
+                    trailing = { SettingsCheckMark(glFrame) },
                 )
                 // Rows for the updater only exist where it can act: a debug
                 // package cannot replace the release one, see Updates.enabled.
