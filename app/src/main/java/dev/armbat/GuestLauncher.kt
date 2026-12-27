@@ -3910,6 +3910,9 @@ class GuestLauncher(
                 field.isAccessible = true
                 field.setBoolean(null, assigned)
             }
+            val zero = Class.forName("android.view.View").getDeclaredField("sCanFocusZeroSized")
+            zero.isAccessible = true
+            zero.setBoolean(null, assigned)
         }.onFailure { ArmbatLog.w(TAG, "guest initial focus: $it") }.isSuccess
 
     /** Sets UtilConfig's switch as ActivityThread does at bind; false if it could not. */
