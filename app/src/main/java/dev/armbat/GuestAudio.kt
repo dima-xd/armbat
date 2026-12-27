@@ -38,6 +38,7 @@ object GuestAudio {
         for (path in found) {
             val track = follow(receiver, path) as? AudioTrack ?: continue
             repair(track)
+            if (path.size == 1) GluAudio.prepare(receiver, path[0], track)
         }
     }
 
