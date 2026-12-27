@@ -197,6 +197,70 @@ object ApkResources {
      * density when it binds the application and before it reports a changed
      * configuration (ConfigurationController.updateDefaultDensity).
      */
+    /**
+     * Rebuilds the guest screen in place for a live resolution or widescreen
+     * change and returns the configuration guest code should see.
+     */
+    fun reconfigure(
+        resources: Resources,
+        screen: Screen,
+        hostMetrics: DisplayMetrics,
+        base: Configuration,
+    ): Configuration? {
+        val metrics = DisplayMetrics()
+        metrics.setTo(hostMetrics)
+        setScreenMetrics(metrics, screen.width, screen.height)
+        val fontScale = hostMetrics.scaledDensity /
+            (hostMetrics.density.takeIf { it > 0f } ?: 1f)
+        val density = screen.densityDpi / 160f
+        metrics.densityDpi = screen.densityDpi
+        metrics.density = density
+        metrics.scaledDensity = density * fontScale
+        metrics.xdpi = screen.densityDpi.toFloat()
+        metrics.ydpi = screen.densityDpi.toFloat()
+        val guest = Configuration(base)
+        guest.densityDpi = screen.densityDpi
+        guest.screenWidthDp = screen.width * 160 / screen.densityDpi
+        guest.screenHeightDp = screen.height * 160 / screen.densityDpi
+        guest.smallestScreenWidthDp = minOf(guest.screenWidthDp, guest.screenHeightDp)
+        guest.orientation = if (screen.width > screen.height) {
+            Configuration.ORIENTATION_LANDSCAPE
+        } else {
+            Configuration.ORIENTATION_PORTRAIT
+        }
+        val shortDp = guest.smallestScreenWidthDp
+        val size = when {
+            shortDp >= 720 -> Configuration.SCREENLAYOUT_SIZE_XLARGE
+            shortDp >= 480 -> Configuration.SCREENLAYOUT_SIZE_LARGE
+            shortDp >= 320 -> Configuration.SCREENLAYOUT_SIZE_NORMAL
+            else -> Configuration.SCREENLAYOUT_SIZE_SMALL
+        }
+        guest.screenLayout = (guest.screenLayout and
+            Configuration.SCREENLAYOUT_SIZE_MASK.inv()) or size
+        setWindowBounds(guest, screen.width, screen.height)
+        val scaled = Configuration(guest)
+        scaled.densityDpi = hostMetrics.densityDpi
+        val compatibility = compatibilityInfo(screen.densityDpi, hostMetrics)
+        val updated = compatibility != null && runCatching {
+            val type = Class.forName("android.content.res.CompatibilityInfo")
+            val method = Resources::class.java.getDeclaredMethod(
+                "updateConfiguration",
+                Configuration::class.java,
+                DisplayMetrics::class.java,
+                type,
+            )
+            method.isAccessible = true
+            method.invoke(resources, scaled, metrics, compatibility)
+        }.onFailure { ArmbatLog.w(TAG, "guest configuration: $it") }.isSuccess
+        if (!updated) {
+            applyScreen(resources, guest, screen, hostMetrics)
+            runCatching { resources.updateConfiguration(scaled, metrics) }
+                .onFailure { ArmbatLog.w(TAG, "guest configuration: $it") }
+        }
+        applyScreen(resources, guest, screen)
+        return guest
+    }
+
     fun setDefaultDensity(densityDpi: Int) {
         runCatching {
             hiddenField(DisplayMetrics::class.java, "DENSITY_DEVICE").setInt(null, densityDpi)

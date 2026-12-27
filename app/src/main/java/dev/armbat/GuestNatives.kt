@@ -449,7 +449,8 @@ internal object GuestNatives {
 
     /**
      * How the finished frame reaches the panel: zero leaves it exactly as the
-     * guest drew it, one sharpens it, two runs SMAA over it (see GuestImage).
+     * guest drew it, one sharpens it, two runs SMAA over it, three runs the
+     * xBRZ corner blend (see GuestImage).
      * Called before the guest starts, because the native side reads it when the
      * guest's context is created.
      *
@@ -458,6 +459,15 @@ internal object GuestNatives {
      * pass can do anything for it.
      */
     external fun imageEnhance(mode: Int, probePath: String)
+
+    /** Switches the post-processing pass at the next frame without relaunching. */
+    external fun imageMode(mode: Int)
+
+    /** Enables the native frame recorder for the performance overlay. */
+    external fun perfOverlay(enabled: Boolean)
+
+    /** Copies the most recent frame timestamps in nanoseconds; returns the count. */
+    external fun perfFrames(out: LongArray): Int
 
     private val directReleases = ReferenceQueue<ByteBuffer>()
     private val directBlocks = HashMap<PhantomReference<ByteBuffer>, Long>()

@@ -794,10 +794,21 @@ struct JniBridge::Impl {
     };
 
     struct MethodRef {
+        MethodRef(jmethodID method_value, const std::string& method_name,
+                  const std::string& method_signature, bool method_static,
+                  jclass method_owner)
+            : method(method_value),
+              name(method_name),
+              signature(method_signature),
+              is_static(method_static),
+              owner(method_owner) {}
+
         jmethodID method = nullptr;
         std::string name;
         std::string signature;
         bool is_static = false;
+        // Set when a platform method is redirected to a container implementation.
+        std::atomic<jclass> owner;
     };
 
     struct FieldRef {
@@ -828,6 +839,9 @@ struct JniBridge::Impl {
         jsize length = 0;
         std::uint64_t bytes = 0;
         void (*refresh)(JNIEnv*, jobject, jsize, void*) = nullptr;
+        // Owned by the thread that acquired it; another thread refreshing this block
+        // would overwrite audio samples while the owner is still filling them.
+        std::uintptr_t owner = 0;
     };
     // A guest that holds a block for the whole session is the point of this; a
     // guest that leaks one per frame is not worth an unbounded table.
@@ -998,6 +1012,8 @@ struct JniBridge::Impl {
         std::byte* host = nullptr;
         std::uint32_t guest = 0;
         std::uint64_t capacity = 0;
+        // Guest block size; stays fixed when a smaller buffer reuses it.
+        std::uint64_t block = 0;
         // Handed to the guest and not yet fully written back. Only these are
         // written back.
         // A mirror the guest did not ask for holds whatever Java had when it was
@@ -1039,6 +1055,8 @@ struct JniBridge::Impl {
     }
     // Handed out by this thread and not yet written back.
     static inline thread_local std::size_t mirror_pending = 0;
+    // Set once this thread creates or adopts a mirror; stale true only costs a scan.
+    static inline thread_local bool mirror_owned = false;
     std::vector<DirectMirror> mirrors;
     ARMBAT_LOCKABLE(std::mutex, mirrors_mutex);
     // Buffers are pinned, so every one of them holds its memory until the world
@@ -1051,6 +1069,10 @@ struct JniBridge::Impl {
     // every guest JNI call takes.
     std::atomic<std::size_t> mirror_count{0};
     bool mirror_refused = false;
+    // Direct-mirror blocks are pinned for the run, so they live outside the
+    // guest heap in a lazy-mapped range guests never map themselves.
+    static constexpr std::uint64_t kMirrorBlockAlign = 0x10000u;
+    std::uint32_t mirror_next = GuestArena::kMirrorBase;  // guarded by mirrors_mutex
 
     // Re-entrant on one thread. RegisterExports binds Java_* symbols by asking
     // the guest loader for their classes, and Class.forName runs static
@@ -2015,43 +2037,51 @@ struct JniBridge::Impl {
 
     // ---- direct buffers ---------------------------------------------------
 
-    // Finds a mirror that has nothing left to mirror, for a new buffer of the
-    // same size to take over.
-    //
-    // A mirror is spent when nobody is in a call with it and its host range is
-    // gone: MediaCodec unmaps the buffers of a decoder it has torn down, and
-    // the engine that failed to set one up builds another and asks for fresh
-    // buffers at fresh addresses, so the old copies would sit in the heap for
-    // the rest of the run. Four attempts at a 7 MiB buffer is 28 MiB of a
-    // 64 MiB heap, and the attempt after that gets nothing.
-    //
-    // The block is handed to the new buffer rather than back to the heap. The
-    // guest may still hold its address, and a later allocation landing there
-    // would be far worse than reading a copy of another buffer of the same
-    // shape. Only reached when the heap has already refused, so a run that
-    // never comes under pressure never pays for any of this.
-    //
-    // Caller holds mirrors_mutex.
-    DirectMirror* SpentMirror(JNIEnv* env, std::uint64_t capacity) {
+    // Finds a spent mirror with a block that fits, smallest first; caller holds mirrors_mutex.
+    // The block stays in the mirror table so a stale guest address never overlaps heap.
+    DirectMirror* SpentMirror(JNIEnv* env, std::uint64_t bytes_needed) {
+        DirectMirror* best = nullptr;
         for (DirectMirror& mirror : mirrors) {
-            if (mirror.handed_out || mirror.capacity != capacity || mirror.host == nullptr) {
+            if (mirror.handed_out || mirror.block < bytes_needed || mirror.host == nullptr) {
                 continue;
             }
-            // Every page is asked, not just the ends: a copy that stops speaks
-            // only for the page it stopped at, and one the kernel refused says
-            // nothing at all, so neither makes a mirror spent. A buffer that is
-            // still mapped answers on its first page, and this runs only once
-            // the heap has refused.
+            if (best != nullptr && mirror.block >= best->block) {
+                continue;
+            }
+            // Every page is asked: a short copy speaks only for the page it stopped at.
             if (!NothingReachable(mirror.host, static_cast<std::size_t>(mirror.capacity))) {
                 continue;
             }
-            if (mirror.ref != nullptr) {
-                env->DeleteGlobalRef(mirror.ref);
-                mirror.ref = nullptr;
+            best = &mirror;
+            if (mirror.block == bytes_needed) {
+                break;
             }
-            return &mirror;
         }
-        return nullptr;
+        if (best == nullptr) {
+            return nullptr;
+        }
+        if (best->ref != nullptr) {
+            env->DeleteGlobalRef(best->ref);
+            best->ref = nullptr;
+        }
+        return best;
+    }
+
+    // Bump-allocates a page-aligned block for a pinned mirror; caller holds
+    // mirrors_mutex. Blocks are mapped once and never unmapped.
+    std::uint32_t AllocateMirrorBlock(std::uint64_t bytes, std::uint64_t* block) {
+        const std::uint64_t rounded = (bytes + kMirrorBlockAlign - 1) & ~(kMirrorBlockAlign - 1);
+        if (bytes == 0 || rounded < bytes ||
+            rounded > static_cast<std::uint64_t>(GuestArena::kMirrorEnd) - mirror_next) {
+            return 0;
+        }
+        const std::uint32_t guest = mirror_next;
+        if (!arena.MapReserved(guest, rounded)) {
+            return 0;
+        }
+        mirror_next += static_cast<std::uint32_t>(rounded);
+        *block = rounded;
+        return guest;
     }
 
     // The arena address of a direct buffer's contents. A buffer that already
@@ -2105,42 +2135,50 @@ struct JniBridge::Impl {
                 copied.moved < java_owned) {
                 NoteRefreshShort(mirror, copied.moved, java_owned);
             }
+            mirror_owned = true;
             return mirror.guest;
         }
-        const bool at_limit = mirrors.size() >= kMirrorLimit;
-        const std::uint32_t guest =
-            at_limit ? 0 : container.Heap().Allocate(static_cast<std::uint32_t>(bytes_needed));
-        if (guest == 0) {
-            // Nothing left to give. A mirror of this size whose own buffer is
-            // gone is worth more as this one's block than as a copy of
-            // something nobody can read.
-            if (DirectMirror* spent = SpentMirror(env, bytes_needed); spent != nullptr) {
-                jobject held = env->NewGlobalRef(buffer);
-                if (held == nullptr) {
-                    return 0;
-                }
-                if (LogAllowed("mirror-reuse", 8)) {
-                    ARMBAT_LOG_INFO("Armbat",
-                                    "jni: reusing a spent %llu-byte direct buffer mirror",
-                                    static_cast<unsigned long long>(bytes_needed));
-                }
-                spent->ref = held;
-                spent->host = host;
-                spent->handed_out = true;
-                spent->owner = thread;
-                const std::size_t moved =
-                    CopyForeign(arena.Ptr(spent->guest), host,
-                                static_cast<std::size_t>(bytes_needed), true).moved;
-                if (moved < bytes_needed) {
-                    // Only the part that was not there: what did arrive is this
-                    // buffer's own bytes and is worth keeping, and the rest has
-                    // to stop being the last buffer's.
-                    std::memset(arena.Ptr(spent->guest) + moved, 0,
-                                static_cast<std::size_t>(bytes_needed) - moved);
-                }
-                ++mirror_pending;
-                return spent->guest;
+        auto reuse = [&](DirectMirror* spent, jobject held) -> std::uint32_t {
+            if (LogAllowed("mirror-reuse", 8)) {
+                ARMBAT_LOG_INFO("Armbat",
+                                "jni: reusing a spent %llu-byte direct buffer mirror "
+                                "for a %llu-byte buffer",
+                                static_cast<unsigned long long>(spent->block),
+                                static_cast<unsigned long long>(bytes_needed));
             }
+            spent->ref = held;
+            spent->host = host;
+            spent->capacity = bytes_needed;
+            spent->handed_out = true;
+            spent->owner = thread;
+            spent->written = 0;
+            mirror_owned = true;
+            const std::size_t moved =
+                CopyForeign(arena.Ptr(spent->guest), host,
+                            static_cast<std::size_t>(bytes_needed), true).moved;
+            if (moved < spent->block) {
+                // Clear the unfilled part and the block's tail so no bytes
+                // from the old buffer remain readable through a stale address.
+                std::memset(arena.Ptr(spent->guest) + moved, 0,
+                            static_cast<std::size_t>(spent->block) - moved);
+            }
+            ++mirror_pending;
+            return spent->guest;
+        };
+        // Hold the buffer before taking a block so a failed reference does not consume it.
+        jobject kept = env->NewGlobalRef(buffer);
+        if (kept == nullptr) {
+            return 0;
+        }
+        const bool at_limit = mirrors.size() >= kMirrorLimit;
+        std::uint64_t block = 0;
+        const std::uint32_t guest = at_limit ? 0 : AllocateMirrorBlock(bytes_needed, &block);
+        if (guest == 0) {
+            // Reuse only when the bump allocator or mirror table has no room.
+            if (DirectMirror* spent = SpentMirror(env, bytes_needed); spent != nullptr) {
+                return reuse(spent, kept);
+            }
+            env->DeleteGlobalRef(kept);
             // Answering null is what the old code did for every host buffer, and
             // the guest dereferences it; there is nothing better to hand out.
             if (!mirror_refused) {
@@ -2155,25 +2193,18 @@ struct JniBridge::Impl {
         // The buffer is held for as long as its copy is reachable: the collector
         // frees the host memory as soon as the Java side lets go of it, and the
         // flush writes straight into that memory.
-        jobject kept = env->NewGlobalRef(buffer);
-        if (kept == nullptr) {
-            container.Heap().Release(guest);
-            return 0;
-        }
         const std::size_t moved =
             CopyForeign(arena.Ptr(guest), host, static_cast<std::size_t>(bytes_needed), true)
                 .moved;
         if (moved < bytes_needed) {
-            // Whatever could not be read is zeroed rather than left as the
-            // heap found it, and is read again by the first refresh after this
-            // hand-out is written back. The guest still needs an address it
-            // can use, so this hands over a whole copy rather than null: null
-            // is what the caller dereferences.
+            // Fresh pages are already zero past this; the first refresh retries it.
             std::memset(arena.Ptr(guest) + moved, 0,
                         static_cast<std::size_t>(bytes_needed) - moved);
         }
-        mirrors.push_back(DirectMirror{kept, host, guest, bytes_needed, true, MirrorThread()});
+        mirrors.push_back(
+            DirectMirror{kept, host, guest, bytes_needed, block, true, MirrorThread()});
         mirror_count.store(mirrors.size(), std::memory_order_release);
+        mirror_owned = true;
         ++mirror_pending;
         return guest;
     }
@@ -2306,11 +2337,17 @@ struct JniBridge::Impl {
     // newest bytes are Java's is copied: a mirror the guest was handed since the
     // last flush keeps what the guest wrote until it has been delivered.
     void RefreshDirectBuffers() {
-        if (mirror_count.load(std::memory_order_acquire) == 0) {
+        if (mirror_count.load(std::memory_order_acquire) == 0 || !mirror_owned) {
             return;
         }
+        const std::uintptr_t thread = MirrorThread();
         const std::lock_guard lock(mirrors_mutex);
         for (DirectMirror& mirror : mirrors) {
+            // Each mirror belongs to the thread whose guest code asked for it;
+            // refreshing another thread's copy only races with its owner.
+            if (mirror.owner != thread) {
+                continue;
+            }
             const std::size_t java_owned = JavaOwned(mirror);
             if (const ForeignCopy copied =
                     CopyForeign(arena.Ptr(mirror.guest), mirror.host, java_owned, true);
@@ -2630,25 +2667,12 @@ struct JniBridge::Impl {
             const std::uint32_t handle = call.Arg(1);
             const jstring text = static_cast<jstring>(Resolve(handle));
             if (text == nullptr) {
-                // The guest asked for the characters of a null string. JNI marks
-                // that as undefined, and on a device it takes the thread down:
-                // here it did exactly that, in the middle of a level load. Mono
-                // kept the dead thread in its list, the next collection stopped
-                // the world for a thread that could never answer, and the whole
-                // guest parked in futex with nothing left to restart it.
-                //
-                // A pointer is only null on failure, so the empty string is the
-                // honest answer to a caller that lost its reference: the copy it
-                // makes is empty, and it stays alive to finish its work.
+                // ART answers null and leaves isCopy alone. Unity relies on it:
+                // that is how a null string returned by Java stays null in C#.
                 ARMBAT_LOG_WARN("Armbat",
                                     "jni: GetStringUTFChars on a null string (handle=%u, at 0x%08x)",
                                     handle, current_env_lr);
-                const std::uint32_t empty = imports.AllocateData(1);
-                if (empty != 0) {
-                    *reinterpret_cast<char*>(arena.Ptr(empty)) = '\0';
-                }
-                WriteIsCopy(call);
-                call.Return(empty);
+                call.Return(0);
                 return;
             }
             const char* chars = env->GetStringUTFChars(text, nullptr);
@@ -2839,8 +2863,10 @@ struct JniBridge::Impl {
                 call.Return(0);
                 return;
             }
+            const jclass owner = ref->owner.load(std::memory_order_acquire);
+            const jclass target = owner != nullptr ? owner : type;
             jobject reflected =
-                env->ToReflectedMethod(type, ref->method, ref->is_static ? JNI_TRUE : JNI_FALSE);
+                env->ToReflectedMethod(target, ref->method, ref->is_static ? JNI_TRUE : JNI_FALSE);
             if (reflected == nullptr) {
                 env->ExceptionClear();
                 call.Return(0);
@@ -2925,13 +2951,17 @@ struct JniBridge::Impl {
             }
             const std::string name = ArgString(call, call.Arg(2));
             const std::string signature = ArgString(call, call.Arg(3));
-            jmethodID method = env->GetStaticMethodID(type, name.c_str(), signature.c_str());
-            if (method == nullptr) {
-                env->ExceptionClear();
-                call.Return(0);
-                return;
+            jclass owner = nullptr;
+            jmethodID method = nullptr;
+            if (!GuestActivityThreadMethod(type, name, signature, &owner, &method)) {
+                method = env->GetStaticMethodID(type, name.c_str(), signature.c_str());
+                if (method == nullptr) {
+                    env->ExceptionClear();
+                    call.Return(0);
+                    return;
+                }
             }
-            call.Return(AddMethod(env, method, name, signature, true));
+            call.Return(AddMethod(env, method, name, signature, true, owner));
         });
 
         add(JNI_IDX(GetFieldID), [this](HleCall& call) {
@@ -3288,12 +3318,22 @@ struct JniBridge::Impl {
     }
 
     std::uint32_t AddMethod(JNIEnv* env, jmethodID method, const std::string& name,
-                            const std::string& signature, bool is_static) {
+                            const std::string& signature, bool is_static,
+                            jclass owner = nullptr) {
         // The host method id is not usable from the guest, so the table position
         // is what the guest gets back.
         (void)env;
         const std::lock_guard lock(refs_mutex);
         if (const auto found = method_ids.find(method); found != method_ids.end()) {
+            if (owner != nullptr) {
+                MethodRef* existing =
+                    method_slots[found->second - 1].load(std::memory_order_acquire);
+                if (existing != nullptr) {
+                    jclass expected = nullptr;
+                    existing->owner.compare_exchange_strong(
+                        expected, owner, std::memory_order_acq_rel, std::memory_order_acquire);
+                }
+            }
             return found->second;
         }
         const std::uint32_t count = method_count.load(std::memory_order_relaxed);
@@ -3305,7 +3345,7 @@ struct JniBridge::Impl {
             }
             return 0;
         }
-        method_slots[count].store(new MethodRef{method, name, signature, is_static},
+        method_slots[count].store(new MethodRef{method, name, signature, is_static, owner},
                                   std::memory_order_relaxed);
         method_ids.emplace(method, count + 1);
         // The count is the publication: an id the guest already holds names a
@@ -3604,7 +3644,8 @@ struct JniBridge::Impl {
                 evicted = aliases.front().array;
                 aliases.erase(aliases.begin());
             }
-            aliases.push_back(ElementsAlias{global, block, length, bytes, &RefreshElements<T>});
+            aliases.push_back(
+                ElementsAlias{global, block, length, bytes, &RefreshElements<T>, MirrorThread()});
             // Freed under the same lock that RefreshAliases pins its copy with: a
             // reference dropped outside it could be released between that copy and
             // the copies back into the blocks.
@@ -3654,11 +3695,13 @@ struct JniBridge::Impl {
             }
         }
         if (count != 0) {
+            const std::uintptr_t thread = MirrorThread();
             std::uint64_t budget = kAliasBudget;
             for (std::size_t i = 0; i < count; ++i) {
                 const ElementsAlias& alias = live[i];
-                if (alias.array == nullptr || alias.refresh == nullptr ||
-                    alias.bytes > budget || !arena.IsMapped(alias.block, alias.bytes)) {
+                if (alias.owner != thread || alias.array == nullptr ||
+                    alias.refresh == nullptr || alias.bytes > budget ||
+                    !arena.IsMapped(alias.block, alias.bytes)) {
                     continue;
                 }
                 budget -= alias.bytes;
@@ -4550,7 +4593,15 @@ struct JniBridge::Impl {
         }
         const std::string previous = current_call;
         current_call = ref.name + ref.signature;
-        InvokeCall(call, returns, family == 2, family == 1, object, type, ref.method,
+        jobject call_type = type;
+        jmethodID method = ref.method;
+        if (family == 2) {
+            const jclass owner = ref.owner.load(std::memory_order_acquire);
+            if (owner != nullptr) {
+                call_type = owner;
+            }
+        }
+        InvokeCall(call, returns, family == 2, family == 1, object, call_type, method,
                    values.empty() ? nullptr : values.data(), result_descriptor);
         current_call = previous;
     }
@@ -4672,6 +4723,55 @@ struct JniBridge::Impl {
                             mapped.c_str());
         }
         return translated;
+    }
+
+    // Native callers reach ActivityThread through JNI, bypassing the DEX rewrite that
+    // points currentApplication at the guest Application.
+    bool GuestActivityThreadMethod(jclass type, const std::string& name,
+                                   const std::string& signature, jclass* owner,
+                                   jmethodID* method) {
+        static constexpr char kSignature[] = "()Landroid/app/Application;";
+        if (name != "currentApplication" || signature != kSignature) {
+            return false;
+        }
+        JNIEnv* env = HostEnv();
+        struct Redirect {
+            jclass platform = nullptr;
+            jclass guest = nullptr;
+            jmethodID method = nullptr;
+        };
+        static const Redirect redirect = [this, env] {
+            Redirect found;
+            jclass platform = env->FindClass("android/app/ActivityThread");
+            if (platform == nullptr) {
+                env->ExceptionClear();
+            }
+            jclass guest = GuestClass("dev/armbat/GuestActivityThread");
+            if (platform != nullptr && guest != nullptr) {
+                found.method = env->GetStaticMethodID(guest, "currentApplication", kSignature);
+                if (found.method == nullptr) {
+                    env->ExceptionClear();
+                }
+            }
+            if (found.method != nullptr) {
+                found.platform = static_cast<jclass>(env->NewGlobalRef(platform));
+                found.guest = static_cast<jclass>(env->NewGlobalRef(guest));
+            }
+            if (platform != nullptr) {
+                env->DeleteLocalRef(platform);
+            }
+            if (guest != nullptr) {
+                env->DeleteLocalRef(guest);
+            }
+            return found;
+        }();
+        if (redirect.guest == nullptr || type == nullptr ||
+            env->IsSameObject(type, redirect.platform) != JNI_TRUE) {
+            return false;
+        }
+        *owner = redirect.guest;
+        *method = redirect.method;
+        return true;
     }
 
     // The constructor to run when the guest constructs a platform DexClassLoader
@@ -5532,8 +5632,16 @@ std::uint64_t JniBridge::Impl::Dispatch(std::uint64_t* frame, std::uint64_t* sta
             // ART's own reference from the native method's frame: not ours to
             // delete. A plain object is interned: a device answers the same
             // value for it on the next call, and guests compare values.
-            args.push_back(Handle(env, reinterpret_cast<jobject>(next_pointer()), 0, false,
-                                  array_kind, /*intern=*/array_kind == 0));
+            const auto object = reinterpret_cast<jobject>(next_pointer());
+            if (env->IsSameObject(object, reinterpret_cast<jobject>(frame[1]))) {
+                // The receiver passed to itself is the one reference it already
+                // has. Before Android 4.0 the two were the same value and stayed
+                // good after the call, so old engines keep the argument.
+                args.push_back(args[1]);
+                break;
+            }
+            args.push_back(Handle(env, object, 0, false, array_kind,
+                                  /*intern=*/array_kind == 0));
             break;
         }
         case 'F':

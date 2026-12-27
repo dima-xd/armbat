@@ -37,10 +37,12 @@
 #include "armbat/guest_memory.h"
 #include "armbat/guest_modules.h"
 #include "armbat/guest_properties.h"
+#include "armbat/frame_diagnostics.h"
 #include "armbat/handles.h"
 #include "armbat/hle.h"
 #include "armbat/image_enhance.h"
 #include "armbat/jni_bridge.h"
+#include "armbat/perf_stats.h"
 #include "armbat/trace.h"
 
 // The Android platform libraries an ARMv7 native activity imports: assets,
@@ -1020,6 +1022,10 @@ std::int32_t GuestSdkVersion() {
 void SetGuestHeap(GuestHeap* heap) { g_heap = heap; }
 void SetGuestMemory(GuestMemory* memory) { g_memory = memory; }
 void SetGuestKernel(GuestKernel* kernel) { g_kernel = kernel; }
+
+std::string GuestHostFile(const std::string& guest_path) {
+    return g_kernel != nullptr ? g_kernel->HostFile(guest_path) : guest_path;
+}
 
 bool AttachGuestLooperSource(std::uint32_t looper_handle, std::uint32_t fd, std::uint32_t ident,
                              std::uint32_t events, std::uint32_t callback, std::uint32_t data) {
@@ -2265,7 +2271,11 @@ void RegisterAndroidFunctions(HleRegistry& registry) {
         // The frame is finished: what the guest drew into the offscreen target
         // is sharpened into the real backbuffer now, before it is handed over.
         image::Present(display, surface);
+        frame::ProbeFrame("native");
         const int result = function != nullptr ? function(display, surface) : 0;
+        if (result != 0) {
+            perf::RecordFrame();
+        }
         call.Return(static_cast<std::uint32_t>(result));
     });
     registry.Add("eglSwapInterval", [](HleCall& call) {
@@ -2310,6 +2320,11 @@ void RegisterAndroidFunctions(HleRegistry& registry) {
     });
     registry.Add("eglGetError", [](HleCall& call) {
         using Function = int (*)(void);
+        const unsigned int held = frame::TakeEglError();
+        if (held != 0) {
+            call.Return(held);
+            return;
+        }
         const auto function = reinterpret_cast<Function>(EglSymbol("eglGetError"));
         call.Return(static_cast<std::uint32_t>(function != nullptr ? function() : 0));
     });
