@@ -21,6 +21,9 @@ namespace armbat {
 class GuestArena {
 public:
     static constexpr std::uint64_t kDefaultSize = 4ull << 30;
+    // Direct-buffer mirrors use this range; other mappings cannot take it.
+    static constexpr std::uint32_t kMirrorBase = 0xD0000000;
+    static constexpr std::uint32_t kMirrorEnd = 0xFFF00000;
 
     explicit GuestArena(std::uint64_t size = kDefaultSize);
     ~GuestArena();
@@ -36,6 +39,10 @@ public:
 
     // Commits [addr, addr+len) as readable and writable.
     bool Map(std::uint32_t addr, std::uint64_t len);
+
+    // Reserves a range no other mapping may use; only MapReserved commits it.
+    bool Reserve(std::uint32_t addr, std::uint64_t len);
+    bool MapReserved(std::uint32_t addr, std::uint64_t len);
 
     // Applies the protection the guest asked for to a range it has mapped.
     //
@@ -112,27 +119,8 @@ public:
         return true;
     }
 
-    // True when any page of the range is mapped. Asking IsMapped() once per
-    // page cost a call and a bounds check per 4 KiB, which a guest's large
-    // mmap pays for every time it probes a range before taking it.
-    bool AnyMapped(std::uint32_t addr, std::uint64_t len) const {
-        const std::uint64_t start = addr;
-        const std::uint64_t end = static_cast<std::uint64_t>(addr) + len;
-        if (len == 0 || end > size_ || pages_ == nullptr) {
-            return false;
-        }
-        const std::uint64_t first = start >> page_shift_;
-        const std::uint64_t last = (end - 1) >> page_shift_;
-        for (std::uint64_t index = first; index <= last; ++index) {
-            const std::uint8_t state = pages_[index].load(std::memory_order_acquire);
-            // Same answer IsMapped() gives for one page: a guard page is
-            // refused to the guest, so it is not a mapping either.
-            if (state != kPageFree && state != kPageGuard) {
-                return true;
-            }
-        }
-        return false;
-    }
+    // True when any page of the range is mapped or reserved by the container.
+    bool AnyMapped(std::uint32_t addr, std::uint64_t len) const;
 
     // End of the contiguous mapped range that contains `addr`, or 0 when the
     // address is not mapped. String scans use this to validate a whole run of
@@ -144,6 +132,10 @@ public:
 
 private:
     void Normalize();
+    static void NormalizeRanges(
+        std::vector<std::pair<std::uint64_t, std::uint64_t>>& ranges);
+    bool ReservedOverlapLocked(std::uint64_t start, std::uint64_t end) const;
+    bool MapRange(std::uint32_t addr, std::uint64_t len, bool reserved);
 
     // `pages_` is one byte per guest page, and the value is the answer a guest
     // access gets. A page the guest protected still belongs to it (mprotect has
@@ -169,6 +161,7 @@ private:
     // another faults into the callbacks. Readers are the common case.
     mutable std::shared_mutex ranges_mutex_;
     std::vector<std::pair<std::uint64_t, std::uint64_t>> mapped_;
+    std::vector<std::pair<std::uint64_t, std::uint64_t>> reserved_;
 };
 
 }  // namespace armbat

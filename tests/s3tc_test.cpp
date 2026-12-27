@@ -1,7 +1,7 @@
 // Checks the S3TC decoder against texels worked out by hand from the
 // EXT_texture_compression_s3tc specification, then the GLES handlers that use
-// it: what a guest reads back from a texture it uploaded, on the device's own
-// driver in a pbuffer context.
+// it, and the ones for ETC1 storage: what a guest reads back from a texture it
+// uploaded, on the device's own driver in a pbuffer context.
 #include <EGL/egl.h>
 #include <GLES3/gl3.h>
 #include <limits.h>
@@ -37,6 +37,7 @@ constexpr GLenum kDxt1Rgb = 0x83f0;
 constexpr GLenum kDxt1Rgba = 0x83f1;
 constexpr GLenum kDxt3 = 0x83f2;
 constexpr GLenum kDxt5 = 0x83f3;
+constexpr GLenum kEtc1 = 0x8d64;
 
 constexpr unsigned kRed = 0xf800;
 constexpr unsigned kGreen = 0x07e0;
@@ -359,6 +360,21 @@ bool DriverTests() {
     Check(At(updated, 8, 3, 4) == Texel{255, 0, 0, 255} &&
               At(updated, 8, 4, 3) == Texel{255, 0, 0, 255},
           "and not the ones next to it");
+
+    printf("an update of reserved storage\n");
+    const Bytes etc1_blue = {0, 0, 0xff, 0, 0, 0, 0, 0};
+    for (const char* storage : {"glTexStorage2D", "glTexStorage2DEXT"}) {
+        Bind();
+        guest.Call(storage, {GL_TEXTURE_2D, 1, kDxt1Rgb, 4, 4});
+        guest.Call("glCompressedTexSubImage2D",
+                   {GL_TEXTURE_2D, 0, 0, 0, 4, 4, kDxt1Rgb, 8, guest.Put(four)});
+        const bool s3tc = Rows(Read(4, 4), kFourColors);
+        Bind();
+        guest.Call(storage, {GL_TEXTURE_2D, 1, kEtc1, 4, 4});
+        guest.Call("glCompressedTexSubImage2D",
+                   {GL_TEXTURE_2D, 0, 0, 0, 4, 4, kEtc1, 8, guest.Put(etc1_blue)});
+        Check(s3tc && At(Read(4, 4), 4, 3, 3) == Texel{2, 2, 255, 255}, storage);
+    }
 
     printf("an upload from a pixel unpack buffer\n");
     GLuint buffer = 0;

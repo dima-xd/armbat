@@ -92,7 +92,7 @@ import java.util.zip.ZipFile
 object GuestDex {
 
     /** Bump when the rewrite rules or the cache layout change. */
-    private const val CACHE_VERSION = 43
+    private const val CACHE_VERSION = 47
 
     private const val CACHE_MARKER = ".ok"
     private const val DEX_CLASS_LOADER_CLASS = "Ldalvik/system/DexClassLoader;"
@@ -154,8 +154,43 @@ object GuestDex {
     private const val GUEST_CRYPTO = "Ldev/armbat/GuestCrypto;"
     private val SIGNATURE_FACTORY = listOf("Ljava/lang/String;", "Ljava/lang/String;")
 
+    private const val BITMAP_FACTORY_CLASS = "Landroid/graphics/BitmapFactory;"
+    private const val GUEST_BITMAPS = "Ldev/armbat/GuestBitmaps;"
+    private val BITMAP_DECODERS =
+        setOf(
+            "decodeStream", "decodeFile", "decodeByteArray", "decodeFileDescriptor",
+            "decodeResource", "decodeResourceStream",
+        )
+    private const val COPY_PIXELS = "copyPixelsToBuffer"
+    private val BITMAP_OPTIONS = mapOf(
+        "Landroid/graphics/BitmapFactory\$Options;" to "Ldev/armbat/GuestBitmaps\$Options;",
+    )
+
+    private const val WEB_SETTINGS_CLASS = "Landroid/webkit/WebSettings;"
+    private const val GUEST_USER_AGENT = "Ldev/armbat/GuestUserAgent;"
+
     private const val CONNECTIVITY_MANAGER_CLASS = "Landroid/net/ConnectivityManager;"
     private const val GUEST_CONNECTIVITY = "Ldev/armbat/GuestConnectivity;"
+    private const val STORAGE_MANAGER_CLASS = "Landroid/os/storage/StorageManager;"
+    private const val GUEST_OBB = "Ldev/armbat/GuestObb;"
+    private val OBB_SIGNATURES: Map<String, Pair<List<String>, String>> = mapOf(
+        "isObbMounted" to (listOf("Ljava/lang/String;") to "Z"),
+        "getMountedObbPath" to (listOf("Ljava/lang/String;") to "Ljava/lang/String;"),
+        "mountObb" to (
+            listOf(
+                "Ljava/lang/String;",
+                "Ljava/lang/String;",
+                "Landroid/os/storage/OnObbStateChangeListener;",
+            ) to "Z"
+        ),
+        "unmountObb" to (
+            listOf(
+                "Ljava/lang/String;",
+                "Z",
+                "Landroid/os/storage/OnObbStateChangeListener;",
+            ) to "Z"
+        ),
+    )
 
     /**
      * Play services is not bundled: these descriptors only match guest
@@ -382,7 +417,9 @@ object GuestDex {
         onStage: ((LaunchStage) -> Unit)? = null,
         legacyWebView: Boolean = false,
         webViewOwners: Set<String>? = null,
+        glSurfaceViewOwners: Set<String>? = null,
         legacySparseArrays: Boolean = false,
+        readsPixels: Boolean = readsPixels(listOf(file)),
     ) {
         if (normalizeVersion(file)) {
             ArmbatLog.i("Armbat", "dex version: ${file.name} 036 -> 035")
@@ -399,7 +436,9 @@ object GuestDex {
                     ENVIRONMENT_CLASS,
                     ACTIVITY_THREAD_CLASS,
                     DEX_CLASS_LOADER_CLASS,
+                    WEB_SETTINGS_CLASS,
                     CONNECTIVITY_MANAGER_CLASS,
+                    STORAGE_MANAGER_CLASS,
                     DISPLAY_CLASS,
                     EGL10_CLASS,
                     EGL11_CLASS,
@@ -422,6 +461,8 @@ object GuestDex {
                     SSL_SOCKET_CLASS,
                 ) + HTTP_CONNECTION_CLASSES +
                     (if (legacyWebView) listOf(WEBVIEW_CLASS) else emptyList()) +
+                    glSurfaceViewOwners.orEmpty() +
+                    (if (readsPixels) listOf(BITMAP_FACTORY_CLASS) else emptyList()) +
                     (if (legacySparseArrays) LEGACY_SPARSE_ARRAYS.keys else emptySet()),
             )
         ) {
@@ -441,16 +482,20 @@ object GuestDex {
         // method owner of inherited WebView API calls. Resolve the archive's
         // class hierarchy once so those call sites are dispatched as well.
         val legacyOwners = if (legacyWebView) {
-            webViewOwners ?: resolveWebViewOwners(listOf(dex))
+            webViewOwners ?: resolveSubclassOwners(listOf(dex), WEBVIEW_CLASS)
         } else {
             emptySet()
         }
+        // The same owner rule applies to classes extending GLSurfaceView.
+        val glOwners = glSurfaceViewOwners
+            ?: resolveSubclassOwners(listOf(dex), GL_SURFACE_VIEW_CLASS)
         val brokenReferences = mutableSetOf<String>()
         val rewriter = DexRewriter(object : RewriterModule() {
             override fun getInstructionRewriter(rewriters: Rewriters): Rewriter<Instruction> {
                 val allocations = GuestDexAllocations(
-                    if (legacySparseArrays) DEX_LOADER_REPLACEMENT + LEGACY_SPARSE_ARRAYS
-                    else DEX_LOADER_REPLACEMENT,
+                    DEX_LOADER_REPLACEMENT +
+                        (if (legacySparseArrays) LEGACY_SPARSE_ARRAYS else emptyMap()) +
+                        (if (readsPixels) BITMAP_OPTIONS else emptyMap()),
                 )
                 return object : InstructionRewriter(rewriters) {
                     override fun rewrite(instruction: Instruction): Instruction {
@@ -468,15 +513,16 @@ object GuestDex {
                                 }
                             }
                         }
-                        presentation(instruction)?.let { return it }
+                        presentation(instruction, glOwners)?.let { return it }
                         connectivityQuery(instruction)?.let { return it }
+                        obb(instruction)?.let { return it }
                         tlsProtocols(instruction)?.let { return it }
                         displayRotation(instruction)?.let { return it }
                         playServices(instruction)?.let { return it }
                         packageCall(instruction)?.let { return it }
                         adNetwork(instruction)?.let { return it }
                         taskControl(instruction)?.let { return it }
-                        redirect(instruction)?.let { return it }
+                        redirect(instruction, readsPixels)?.let { return it }
                         if (legacyWebView) {
                             webViewDispatch(instruction, legacyOwners)?.let { return it }
                         }
@@ -894,15 +940,20 @@ object GuestDex {
                     targets += entry to target
                 }
             }
+            val allTargets = targets.map { it.second }
             val webViewOwners = if (legacyWebView) {
-                collectWebViewOwners(targets.map { it.second })
+                collectSubclassOwners(allTargets, WEBVIEW_CLASS)
             } else {
                 emptySet()
             }
+            val glSurfaceViewOwners =
+                collectSubclassOwners(allTargets, GL_SURFACE_VIEW_CLASS)
+            // The dex that decodes a bitmap need not be the one that reads it.
+            val readsPixels = readsPixels(allTargets)
             for ((_, target) in targets) {
                 rewrite(
                     target, packageName, data, obb, cpuInfo, onStage, legacyWebView,
-                    webViewOwners, legacySparseArrays,
+                    webViewOwners, glSurfaceViewOwners, legacySparseArrays, readsPixels,
                 )
                 target.setReadOnly()
             }
@@ -966,11 +1017,15 @@ object GuestDex {
      * Signature: an archive built against an older platform asks for an
      *   algorithm by provider name; the provider may have dropped it since.
      *   [GuestCrypto] falls back to whichever provider still implements it.
+     * BitmapFactory: an archive that reads the pixels may expect the format
+     *   old platforms decoded to; see [GuestBitmaps].
+     * WebSettings.getDefaultUserAgent: waits for the main thread, which can be
+     *   waiting for the caller; see [GuestUserAgent].
      *
      * The replacement keeps the same name and prototype, so the call site
      * needs no other change.
      */
-    private fun redirect(instruction: Instruction): Instruction? {
+    internal fun redirect(instruction: Instruction, readsPixels: Boolean): Instruction? {
         val reference = (instruction as? ReferenceInstruction)?.reference
             as? MethodReference ?: return null
         val helper = when (reference.definingClass) {
@@ -991,6 +1046,10 @@ object GuestDex {
                     reference.name == "getInstance" &&
                         reference.parameterTypes == SIGNATURE_FACTORY
                 }
+            BITMAP_FACTORY_CLASS ->
+                GUEST_BITMAPS.takeIf { readsPixels && reference.name in BITMAP_DECODERS }
+            WEB_SETTINGS_CLASS ->
+                GUEST_USER_AGENT.takeIf { reference.name == "getDefaultUserAgent" }
             else -> null
         } ?: return null
         val target = ImmutableMethodReference(
@@ -1084,7 +1143,10 @@ object GuestDex {
      * An archive that presents from native code has none of these calls and is
      * left exactly as it was.
      */
-    private fun presentation(instruction: Instruction): Instruction? {
+    private fun presentation(
+        instruction: Instruction,
+        glSurfaceViewOwners: Set<String>,
+    ): Instruction? {
         // A super call names the implementation to run and must never become a virtual call:
         // the helper would dispatch back into an override of the same method.
         if (instruction.opcode == Opcode.INVOKE_SUPER ||
@@ -1094,10 +1156,16 @@ object GuestDex {
         }
         val reference = (instruction as? ReferenceInstruction)?.reference
             as? MethodReference ?: return null
-        return asStatic(instruction, presentationTarget(reference) ?: return null)
+        return asStatic(
+            instruction,
+            presentationTarget(reference, glSurfaceViewOwners) ?: return null,
+        )
     }
 
-    private fun presentationTarget(reference: MethodReference): MethodReference? = when {
+    private fun presentationTarget(
+        reference: MethodReference,
+        glSurfaceViewOwners: Set<String>,
+    ): MethodReference? = when {
         reference.name == "eglSwapBuffers" && reference.definingClass in EGL_SWAP_CLASSES ->
             ImmutableMethodReference(
                 GUEST_PRESENT,
@@ -1113,7 +1181,8 @@ object GuestDex {
                 reference.returnType,
             )
         reference.name == "setRenderer" &&
-            reference.definingClass == GL_SURFACE_VIEW_CLASS &&
+            (reference.definingClass == GL_SURFACE_VIEW_CLASS ||
+                reference.definingClass in glSurfaceViewOwners) &&
             reference.parameterTypes.size == 1 ->
             ImmutableMethodReference(
                 GUEST_PRESENT,
@@ -1180,11 +1249,12 @@ object GuestDex {
             else -> null
         }
 
-    /**
-     * Descriptors of the archive's classes that derive from
-     * `android.webkit.WebView`, across all its dex files.
-     */
-    private fun collectWebViewOwners(files: List<File>): Set<String> {
+    /** Whether an archive with these dex files reads the pixels of a bitmap. */
+    internal fun readsPixels(files: List<File>): Boolean =
+        files.any { GuestDexScan.containsAny(it, listOf(COPY_PIXELS)) }
+
+    /** Resolves descriptors of archive classes deriving from a framework class. */
+    private fun collectSubclassOwners(files: List<File>, baseClass: String): Set<String> {
         val dexes = ArrayList<DexFile>(files.size)
         for (file in files) {
             try {
@@ -1193,10 +1263,13 @@ object GuestDex {
                 // The rewrite of that file reports the unreadable dex itself.
             }
         }
-        return resolveWebViewOwners(dexes)
+        return resolveSubclassOwners(dexes, baseClass)
     }
 
-    private fun resolveWebViewOwners(dexes: Iterable<DexFile>): Set<String> {
+    private fun resolveSubclassOwners(
+        dexes: Iterable<DexFile>,
+        baseClass: String,
+    ): Set<String> {
         val superclasses = HashMap<String, String?>()
         for (dex in dexes) {
             for (classDef in dex.classes) {
@@ -1208,10 +1281,10 @@ object GuestDex {
         while (changed) {
             changed = false
             for ((type, superclass) in superclasses) {
-                if (type == WEBVIEW_CLASS || type in owners) {
+                if (type == baseClass || type in owners) {
                     continue
                 }
-                if (superclass == WEBVIEW_CLASS || superclass in owners) {
+                if (superclass == baseClass || superclass in owners) {
                     owners += type
                     changed = true
                 }
@@ -1403,6 +1476,28 @@ object GuestDex {
             }
             else -> null
         }
+    }
+
+    /** Redirects OBB mount calls to [GuestObb] for the guest's virtual tree. */
+    private fun obb(instruction: Instruction): Instruction? {
+        val reference = (instruction as? ReferenceInstruction)?.reference
+            as? MethodReference ?: return null
+        if (reference.definingClass != STORAGE_MANAGER_CLASS) {
+            return null
+        }
+        val signature = OBB_SIGNATURES[reference.name] ?: return null
+        if (reference.parameterTypes != signature.first ||
+            reference.returnType != signature.second
+        ) {
+            return null
+        }
+        val target = ImmutableMethodReference(
+            GUEST_OBB,
+            reference.name,
+            listOf(STORAGE_MANAGER_CLASS) + reference.parameterTypes,
+            reference.returnType,
+        )
+        return asStatic(instruction, target)
     }
 
     /**

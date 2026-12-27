@@ -83,7 +83,10 @@ import kotlin.math.min
  * ArmbatApp.installHiddenApiExemptions), so fields like Activity.mWindow and
  * the PhoneWindow class are reachable without a debuggable process.
  */
-class GuestLauncher(private val host: Activity) {
+class GuestLauncher(
+    private val host: Activity,
+    private val overlayConfig: () -> PerfOverlay.Launch? = { null },
+) {
 
     /**
      * DexClassLoader over the archive's dex files, plus the archive itself as a
@@ -389,6 +392,10 @@ class GuestLauncher(private val host: Activity) {
          * an SDK reads its own <meta-data> and its own version through this, and
          * the platform would answer both from the container's manifest.
          */
+        private val microGPackages: MicroGPackages? by lazy {
+            MicroGPackages.create(baseContext, baseContext.packageManager, baseContext.packageName)
+        }
+
         private val guestPackageManager: GuestPackageManager by lazy {
             GuestPackageManager(
                 baseContext.packageManager,
@@ -399,6 +406,7 @@ class GuestLauncher(private val host: Activity) {
                 { dataDir.path },
                 baseContext.packageName,
                 GuestServicesFramework.shown(baseContext, guestPackage),
+                microGPackages,
             )
         }
 
@@ -449,16 +457,37 @@ class GuestLauncher(private val host: Activity) {
 
         /** Ends the services the guest left running, before its world goes. */
         fun destroyGuestServices() {
+            if (microGRuntimeDelegate.isInitialized()) {
+                microGRuntimeDelegate.value?.destroy()
+            }
             guestServicesHosted?.destroyAll()
         }
+
+        private val microGRuntimeDelegate = lazy {
+            MicroGRuntime.create(baseContext, this, guestPackageManager, microGPackages)
+        }
+
+        private val microGRuntime: MicroGRuntime? by microGRuntimeDelegate
+
+        private fun microGTargets(intent: Intent): Boolean = microGPackages?.targets(intent) == true
 
         /**
          * A resolver that answers the archive's own authorities from those
          * hosted providers and everything else from the system, as the guest
          * would get on a device with the package installed.
          */
+        private val guestProviderSources: GuestProviderSources by lazy {
+            GuestProviderSources(guestContentProviders) { authority ->
+                if (microGPackages?.authorityOwner(authority) != null) {
+                    runCatching { microGRuntime?.providerHostsFor(authority) }.getOrNull()
+                } else {
+                    null
+                }
+            }
+        }
+
         private val guestContentResolver: ContentResolver by lazy {
-            GuestContentResolver(this, baseContext.contentResolver, guestContentProviders)
+            GuestContentResolver(this, baseContext.contentResolver, guestProviderSources)
         }
 
         override fun getContentResolver(): ContentResolver = guestContentResolver
@@ -475,6 +504,13 @@ class GuestLauncher(private val host: Activity) {
          * that exception is on the main thread and ends the process.
          */
         override fun createPackageContext(packageName: String, flags: Int): Context {
+            if (packageName == guestPackage) return this
+            if (microGPackages?.has(packageName) == true) {
+                return runCatching { microGRuntime?.contextFor(packageName) }.getOrNull()
+                    ?: throw android.content.pm.PackageManager.NameNotFoundException(
+                        "$packageName is not available",
+                    )
+            }
             if (guestPackageManager.isAbsentPackage(packageName)) {
                 throw android.content.pm.PackageManager.NameNotFoundException(
                     "$packageName is not installed",
@@ -1096,6 +1132,11 @@ class GuestLauncher(private val host: Activity) {
         }
 
         override fun bindService(service: Intent, conn: ServiceConnection, flags: Int): Boolean {
+            if (microGTargets(service)) {
+                if (microGRuntime?.bindService(service, conn, flags) == true) return true
+                refuseService("bindService", service)
+                return false
+            }
             if (guestServices.handles(service)) {
                 return guestServices.bind(service, conn, flags)
             }
@@ -1124,6 +1165,11 @@ class GuestLauncher(private val host: Activity) {
         }
 
         override fun unbindService(conn: ServiceConnection) {
+            if (microGRuntimeDelegate.isInitialized() &&
+                microGRuntimeDelegate.value?.unbindService(conn) == true
+            ) {
+                return
+            }
             if (guestServicesHosted?.unbind(conn) == true) {
                 return
             }
@@ -1138,6 +1184,12 @@ class GuestLauncher(private val host: Activity) {
         }
 
         override fun startService(service: Intent): ComponentName? {
+            if (microGTargets(service)) {
+                val started = microGRuntime?.startService(service)
+                if (started != null) return started
+                refuseService("startService", service)
+                return null
+            }
             if (guestServices.handles(service)) {
                 return guestServices.start(service)
             }
@@ -1150,6 +1202,12 @@ class GuestLauncher(private val host: Activity) {
 
         /** A newer archive asks for a foreground service by a call of its own. */
         override fun startForegroundService(service: Intent): ComponentName? {
+            if (microGTargets(service)) {
+                val started = microGRuntime?.startService(service)
+                if (started != null) return started
+                refuseService("startForegroundService", service)
+                return null
+            }
             if (guestServices.handles(service)) {
                 return guestServices.start(service)
             }
@@ -1161,6 +1219,11 @@ class GuestLauncher(private val host: Activity) {
         }
 
         override fun stopService(service: Intent): Boolean {
+            if (microGTargets(service)) {
+                if (microGRuntime?.stopService(service) == true) return true
+                refuseService("stopService", service)
+                return false
+            }
             if (guestServices.handles(service)) {
                 return guestServices.stop(service)
             }
@@ -1285,6 +1348,23 @@ class GuestLauncher(private val host: Activity) {
         private val mainHandler = Handler(Looper.getMainLooper())
         private var observing: ViewTreeObserver? = null
         private var initialLayoutDone = false
+        private var overlay: PerfOverlayView? = null
+        private var overlayActive = false
+
+        fun addPerfOverlay(targetRate: Float, parts: Set<PerfOverlay.Part>) {
+            if (overlay != null) {
+                return
+            }
+            val view = PerfOverlayView(context, targetRate, parts)
+            addView(view, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+            overlay = view
+            view.setActive(overlayActive)
+        }
+
+        fun setOverlayActive(active: Boolean) {
+            overlayActive = active
+            overlay?.setActive(active)
+        }
 
         private val preDraw = ViewTreeObserver.OnPreDrawListener {
             // The SurfaceView rewrites its own layer when the position of its
@@ -1483,9 +1563,19 @@ class GuestLauncher(private val host: Activity) {
         private var touchReported = false
         private val native = isNativeActivity(guest)
 
+        fun setInteractive(active: Boolean) {
+            isEnabled = active
+            if (!active) {
+                forwarding = false
+            }
+        }
+
         override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
             // This frame is the guest's window: the one place an event enters
             // the archive, already in the archive's own pixels.
+            if (!isEnabled) {
+                return false
+            }
             if (ev.actionMasked == MotionEvent.ACTION_DOWN) {
                 forwarding = false
                 val x = (ev.x - shiftX) / factor
@@ -1671,6 +1761,9 @@ class GuestLauncher(private val host: Activity) {
 
     private var session: Session? = null
     private var hosted: Hosted? = null
+    // Frames stay attached while covered, so their EGL contexts survive.
+    private var frameHost: FrameLayout? = null
+    private var paused = false
 
     /**
      * Whether an archive activity has reached the host's window (see [settle]).
@@ -1979,10 +2072,12 @@ class GuestLauncher(private val host: Activity) {
         val packageName: String,
         val virtualWidth: Int,
         val virtualHeight: Int,
-        val densityDpi: Int,
-        val resolution: GuestScreen.Resolution,
-        val widescreen: Boolean,
+        var densityDpi: Int,
+        var resolution: GuestScreen.Resolution,
+        var widescreen: Boolean,
         val refreshRate: Float,
+        val perfOverlay: Boolean,
+        val overlayParts: Set<PerfOverlay.Part>,
         // The archive's own 64-bit activity image, when it ships one and no
         // 32-bit image. Such an archive is not a guest at all: this process's
         // core is the architecture it was built for, so the platform maps it
@@ -2070,7 +2165,10 @@ class GuestLauncher(private val host: Activity) {
             dexFiles.joinToString(File.pathSeparator) { it.absolutePath },
             host.codeCacheDir.absolutePath,
             native.directory,
-            host.classLoader,
+            GuestParentLoader(
+                host.classLoader,
+                host.applicationInfo.run { listOf(sourceDir) + splitSourceDirs.orEmpty() },
+            ),
             apkPath,
             native.host,
         )
@@ -2088,6 +2186,14 @@ class GuestLauncher(private val host: Activity) {
             virtualSize(resolution, targetSdk, landscape, builtForXLarge, widescreen)
         val densityDpi = virtualDensity(resolution, minOf(virtualWidth, virtualHeight))
         val refreshRate = guestRefreshRate(GuestScreen.refreshRate(host, archivePackage))
+        val overlay = overlayConfig()
+        val overlayParts = overlay?.parts ?: PerfOverlay.shown(host)
+        val perfOverlay = overlayParts.isNotEmpty()
+        ArmbatLog.i(
+            TAG,
+            "perf overlay: enabled=$perfOverlay sections=${overlayParts.size}" +
+                " source=${if (overlay != null) "launch" else "prefs"}",
+        )
         val screen = ApkResources.Screen(virtualWidth, virtualHeight, densityDpi)
         stage(LaunchStage.RESOURCES)
         // A failed attach is fatal: serving the container's own resources would
@@ -2131,6 +2237,8 @@ class GuestLauncher(private val host: Activity) {
             resolution = resolution,
             widescreen = widescreen,
             refreshRate = refreshRate,
+            perfOverlay = perfOverlay,
+            overlayParts = overlayParts,
             hostLibrary = hostLibrary,
             libraryDir = libraryDir,
         )
@@ -2226,6 +2334,10 @@ class GuestLauncher(private val host: Activity) {
             GuestImage.mode(host, prepared.packageName),
             GuestImage.record(host, prepared.packageName),
         )
+        GuestBitmaps.targetSdk = prepared.targetSdk
+        val recordsFrames = PerfOverlay.Part.Fps in prepared.overlayParts ||
+            PerfOverlay.Part.FrameTime in prepared.overlayParts
+        GuestNatives.perfOverlay(prepared.perfOverlay && recordsFrames)
         // Since Android 10 an index past the end of a SparseArray throws, but
         // only for an application that targets 10 or later: ActivityThread
         // sets UtilConfig from the targetSdkVersion when it binds the
@@ -2972,6 +3084,7 @@ class GuestLauncher(private val host: Activity) {
             window.decorView,
             FrameLayout.LayoutParams(session.virtualWidth, session.virtualHeight),
         )
+        frame.addPerfOverlay(prepared.refreshRate, prepared.overlayParts)
         return hosted
     }
 
@@ -3056,7 +3169,31 @@ class GuestLauncher(private val host: Activity) {
         // the virtual area while the guest still hit-tests from 0.
         frame.setOnApplyWindowInsetsListener { _, _ -> android.view.WindowInsets.CONSUMED }
         stage(LaunchStage.READY)
-        host.setContentView(frame)
+        // Covered frames stay attached to one content view: detaching a
+        // GLSurfaceView destroys its EGL context and the archive's GL objects.
+        val root = frameHost ?: FrameLayout(host).also { container ->
+            frameHost = container
+            host.setContentView(
+                container,
+                ViewGroup.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                ),
+            )
+        }
+        if (frame.parent !== root) {
+            (frame.parent as? ViewGroup)?.removeView(frame)
+            root.addView(
+                frame,
+                FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.MATCH_PARENT,
+                    FrameLayout.LayoutParams.MATCH_PARENT,
+                ),
+            )
+        }
+        frame.bringToFront()
+        frame.setInteractive(true)
+        frame.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_AUTO
         // The guest's window is on screen now; from here the platform may focus
         // the host and drive keys and touch into the archive (see launch).
         host.window.clearFlags(WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE)
@@ -3085,6 +3222,7 @@ class GuestLauncher(private val host: Activity) {
         bars.systemBarsBehavior =
             androidx.core.view.WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
         this.hosted = hosted
+        frame.setOverlayActive(!paused)
         ArmbatLog.i(TAG, "guest activity shown: ${hosted.info.name}")
         frame.postDelayed({ if (this.hosted === hosted) logGuestSurfaces(hosted) }, 15_000)
         if (hosted.focusPending) {
@@ -3121,6 +3259,10 @@ class GuestLauncher(private val host: Activity) {
         if (this.hosted === hosted) {
             this.hosted = null
         }
+        hosted.frame.setInteractive(false)
+        hosted.frame.setOverlayActive(false)
+        hosted.frame.importantForAccessibility =
+            View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
     }
 
     /**
@@ -3153,6 +3295,7 @@ class GuestLauncher(private val host: Activity) {
             lifecycle(hosted.activity, "onDestroy")
             ArmbatLog.i(TAG, "destroy: destroyed ${hosted.info.name}")
         }.onFailure { ArmbatLog.w(TAG, "guest activity ${hosted.info.name}: $it") }
+        (hosted.frame.parent as? ViewGroup)?.removeView(hosted.frame)
     }
 
     /**
@@ -3410,6 +3553,11 @@ class GuestLauncher(private val host: Activity) {
         }
         // The activity is destroyed by the time the result is delivered, so the
         // result recorded when it called finish() is the one to hand back.
+        ArmbatLog.i(
+            TAG,
+            "guest activity result: ${finished.activity.javaClass.name} " +
+                "request=$requestCode result=${finished.resultCode}",
+        )
         deliverActivityResult(caller.activity, requestCode, finished.resultCode, finished.resultData)
     }
 
@@ -3519,7 +3667,9 @@ class GuestLauncher(private val host: Activity) {
      * on it.
      */
     fun pause() {
+        paused = true
         val hosted = hosted ?: return
+        hosted.frame.setOverlayActive(false)
         hosted.resumed = false
         val start = android.os.SystemClock.uptimeMillis()
         try {
@@ -3605,7 +3755,9 @@ class GuestLauncher(private val host: Activity) {
      * network and rendering all silent and nothing in the log to say why.
      */
     fun resume() {
+        paused = false
         val hosted = hosted ?: return
+        hosted.frame.setOverlayActive(true)
         val start = android.os.SystemClock.uptimeMillis()
         var failure: Throwable? = null
         try {
@@ -3649,7 +3801,6 @@ class GuestLauncher(private val host: Activity) {
         host.window.decorView.post { rotate(copy) }
     }
 
-    /** Gives the guest the canvas of the window's new shape (see above). */
     private fun rotate(config: Configuration) {
         val session = session ?: return
         val landscape = config.orientation == Configuration.ORIENTATION_LANDSCAPE
@@ -3666,28 +3817,13 @@ class GuestLauncher(private val host: Activity) {
         )
         ArmbatLog.i(TAG, "guest screen rotated: ${width}x$height")
         val densityDpi = virtualDensity(resolution, minOf(width, height))
-        val metrics = android.util.DisplayMetrics()
-        metrics.setTo(session.prepared.resources.displayMetrics)
-        ApkResources.setScreenMetrics(metrics, width, height)
-        // The configuration the archive resolves its resources against has to
-        // describe the canvas, not the panel: an archive with a landscape
-        // layout folder has to see the folder its screen now matches.
-        val updated = Configuration(config)
-        // Resources.applyToConfiguration() scales the density it is given by
-        // the compatibility info; the update therefore carries the real panel
-        // density and comes out as the guest's density in Resources.configuration.
-        updated.densityDpi = host.resources.displayMetrics.densityDpi
-        updated.screenWidthDp = width * 160 / densityDpi
-        updated.screenHeightDp = height * 160 / densityDpi
-        updated.smallestScreenWidthDp = min(updated.screenWidthDp, updated.screenHeightDp)
-        ApkResources.setWindowBounds(updated, width, height)
-        runCatching { session.prepared.resources.updateConfiguration(updated, metrics) }
-            .onFailure { ArmbatLog.w(TAG, "guest configuration: $it") }
-        ApkResources.applyScreen(
+        session.prepared.densityDpi = densityDpi
+        val updated = ApkResources.reconfigure(
             session.prepared.resources,
-            session.prepared.resources.configuration,
             ApkResources.Screen(width, height, densityDpi),
-        )
+            host.resources.displayMetrics,
+            session.prepared.resources.configuration,
+        ) ?: Configuration(session.prepared.resources.configuration)
         session.virtualWidth = width
         session.virtualHeight = height
         // A renderer usually reads the surface once and follows it afterwards,
@@ -3699,7 +3835,7 @@ class GuestLauncher(private val host: Activity) {
         // only for an activity that never asked to be kept.
         for (entry in session.stack) {
             entry.frame.resize(width, height)
-            runCatching { entry.activity.onConfigurationChanged(config) }
+            runCatching { entry.activity.onConfigurationChanged(updated) }
                 .onFailure { ArmbatLog.w(TAG, "guest configuration ${entry.info.name}: $it") }
         }
     }

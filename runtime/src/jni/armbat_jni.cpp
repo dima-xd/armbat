@@ -48,11 +48,14 @@ Java_dev_armbat_Native_runSelfTest(JNIEnv* env, jobject /*self*/) {
 
     const armbat::SuiteReport jit = armbat::RunJitSelftest();
     const armbat::SuiteReport loader = armbat::RunLoaderSelftest();
+    const armbat::SuiteReport arena = armbat::RunGuestArenaSelftest();
 
     std::string text = jit.text;
     text += "\n";
     text += loader.text;
-    text += jit.Ok() && loader.Ok() ? "\nALL OK\n" : "\nFAILURES\n";
+    text += "\n";
+    text += arena.text;
+    text += jit.Ok() && loader.Ok() && arena.Ok() ? "\nALL OK\n" : "\nFAILURES\n";
 
     // The shell shows this text, and logcat keeps a copy: a test that only lives
     // on screen cannot be read from a headless run.

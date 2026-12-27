@@ -52,17 +52,78 @@ GuestArena::~GuestArena() {
 }
 
 bool GuestArena::Map(std::uint32_t addr, std::uint64_t len) {
-    if (!Ok() || len == 0) {
+    return MapRange(addr, len, false);
+}
+
+bool GuestArena::MapReserved(std::uint32_t addr, std::uint64_t len) {
+    return MapRange(addr, len, true);
+}
+
+bool GuestArena::Reserve(std::uint32_t addr, std::uint64_t len) {
+    if (!Ok() || len == 0 || addr >= size_ || len > size_ - addr) {
         return false;
     }
-
     const std::uint64_t page = page_size_;
     const std::uint64_t start = addr & ~(page - 1);
-    const std::uint64_t end = (static_cast<std::uint64_t>(addr) + len + page - 1) & ~(page - 1);
+    const std::uint64_t end =
+        (static_cast<std::uint64_t>(addr) + len + page - 1) & ~(page - 1);
     if (end > size_) {
         return false;
     }
+    const std::unique_lock lock(ranges_mutex_);
+    if (ReservedOverlapLocked(start, end)) {
+        return false;
+    }
+    for (const auto& [range_start, range_len] : mapped_) {
+        if (range_start < end && start < range_start + range_len) {
+            return false;
+        }
+    }
+    reserved_.emplace_back(start, end - start);
+    NormalizeRanges(reserved_);
+    return true;
+}
 
+bool GuestArena::ReservedOverlapLocked(std::uint64_t start, std::uint64_t end) const {
+    for (const auto& [range_start, range_len] : reserved_) {
+        if (range_start < end && start < range_start + range_len) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool GuestArena::MapRange(std::uint32_t addr, std::uint64_t len, bool reserved) {
+    if (!Ok() || len == 0 || addr >= size_ || len > size_ - addr) {
+        return false;
+    }
+    const std::uint64_t page = page_size_;
+    const std::uint64_t start = addr & ~(page - 1);
+    const std::uint64_t end =
+        (static_cast<std::uint64_t>(addr) + len + page - 1) & ~(page - 1);
+    if (end > size_) {
+        return false;
+    }
+    const std::unique_lock lock(ranges_mutex_);
+    if (reserved) {
+        bool inside = false;
+        for (const auto& [range_start, range_len] : reserved_) {
+            if (start >= range_start && end <= range_start + range_len) {
+                inside = true;
+                break;
+            }
+        }
+        if (!inside) {
+            return false;
+        }
+        for (std::uint64_t index = start / page; index < end / page; ++index) {
+            if (pages_[index].load(std::memory_order_acquire) != kPageFree) {
+                return false;
+            }
+        }
+    } else if (ReservedOverlapLocked(start, end)) {
+        return false;
+    }
     void* p = base_ + start;
     if (mprotect(p, static_cast<std::size_t>(end - start), PROT_READ | PROT_WRITE) != 0) {
         return false;
@@ -72,26 +133,43 @@ bool GuestArena::Map(std::uint32_t addr, std::uint64_t len) {
     for (std::uint64_t index = start / page; index < end / page; ++index) {
         pages_[index].store(kPageReadWrite, std::memory_order_release);
     }
-    {
-        const std::unique_lock lock(ranges_mutex_);
-        // Ranges almost always arrive in increasing order (an image is mapped
-        // front to back), so the common case is an append or an extension of the
-        // last range. Sorting every range on every map made a loader's many
-        // small mappings quadratic.
-        const std::uint64_t last_end =
-            mapped_.empty() ? 0 : mapped_.back().first + mapped_.back().second;
-        if (mapped_.empty() || start > last_end) {
-            mapped_.emplace_back(start, end - start);
-        } else if (start >= mapped_.back().first) {
-            if (end > last_end) {
-                mapped_.back().second = end - mapped_.back().first;
-            }
-        } else {
-            mapped_.emplace_back(start, end - start);
-            Normalize();
+    // Ranges almost always arrive in increasing order (an image is mapped
+    // front to back), so the common case is an append or an extension of the
+    // last range. Sorting every range on every map made a loader's many
+    // small mappings quadratic.
+    const std::uint64_t last_end =
+        mapped_.empty() ? 0 : mapped_.back().first + mapped_.back().second;
+    if (mapped_.empty() || start > last_end) {
+        mapped_.emplace_back(start, end - start);
+    } else if (start >= mapped_.back().first) {
+        if (end > last_end) {
+            mapped_.back().second = end - mapped_.back().first;
         }
+    } else {
+        mapped_.emplace_back(start, end - start);
+        Normalize();
     }
     return true;
+}
+
+bool GuestArena::AnyMapped(std::uint32_t addr, std::uint64_t len) const {
+    if (len == 0 || addr >= size_ || len > size_ - addr || pages_ == nullptr) {
+        return false;
+    }
+    const std::uint64_t start = addr;
+    const std::uint64_t end = start + len;
+    const std::uint64_t first = start >> page_shift_;
+    const std::uint64_t last = (end - 1) >> page_shift_;
+    for (std::uint64_t index = first; index <= last; ++index) {
+        const std::uint8_t state = pages_[index].load(std::memory_order_acquire);
+        // Same answer IsMapped() gives for one page: a guard page is
+        // refused to the guest, so it is not a mapping either.
+        if (state != kPageFree && state != kPageGuard) {
+            return true;
+        }
+    }
+    const std::shared_lock lock(ranges_mutex_);
+    return ReservedOverlapLocked(start, end);
 }
 
 bool GuestArena::Unmap(std::uint32_t addr, std::uint64_t len) {
@@ -103,6 +181,10 @@ bool GuestArena::Unmap(std::uint32_t addr, std::uint64_t len) {
     const std::uint64_t start = addr & ~(page - 1);
     const std::uint64_t end = (static_cast<std::uint64_t>(addr) + len + page - 1) & ~(page - 1);
     if (end > size_) {
+        return false;
+    }
+    const std::unique_lock lock(ranges_mutex_);
+    if (ReservedOverlapLocked(start, end)) {
         return false;
     }
 
@@ -123,23 +205,20 @@ bool GuestArena::Unmap(std::uint32_t addr, std::uint64_t len) {
 
     std::vector<std::pair<std::uint64_t, std::uint64_t>> kept;
     kept.reserve(mapped_.size() + 1);
-    {
-        const std::unique_lock lock(ranges_mutex_);
-        for (const auto& [range_start, range_len] : mapped_) {
-            const std::uint64_t range_end = range_start + range_len;
-            if (range_end <= start || range_start >= end) {
-                kept.emplace_back(range_start, range_len);
-                continue;
-            }
-            if (range_start < start) {
-                kept.emplace_back(range_start, start - range_start);
-            }
-            if (range_end > end) {
-                kept.emplace_back(end, range_end - end);
-            }
+    for (const auto& [range_start, range_len] : mapped_) {
+        const std::uint64_t range_end = range_start + range_len;
+        if (range_end <= start || range_start >= end) {
+            kept.emplace_back(range_start, range_len);
+            continue;
         }
-        mapped_.swap(kept);
+        if (range_start < start) {
+            kept.emplace_back(range_start, start - range_start);
+        }
+        if (range_end > end) {
+            kept.emplace_back(end, range_end - end);
+        }
     }
+    mapped_.swap(kept);
     return true;
 }
 
@@ -154,6 +233,10 @@ bool GuestArena::Protect(std::uint32_t addr, std::uint64_t len, int prot) {
     const std::uint64_t start = addr & ~(page - 1);
     const std::uint64_t end = (static_cast<std::uint64_t>(addr) + len + page - 1) & ~(page - 1);
     if (end > size_) {
+        return false;
+    }
+    const std::unique_lock lock(ranges_mutex_);
+    if (ReservedOverlapLocked(start, end)) {
         return false;
     }
     // Host protection is the guest's, minus execute: guest instructions are
@@ -292,15 +375,18 @@ std::uint64_t GuestArena::MappedEnd(std::uint32_t addr) const {    const std::ui
     return point < end ? end : 0;
 }
 
-void GuestArena::Normalize() {
-    if (mapped_.size() < 2) {
+void GuestArena::Normalize() { NormalizeRanges(mapped_); }
+
+void GuestArena::NormalizeRanges(
+    std::vector<std::pair<std::uint64_t, std::uint64_t>>& ranges) {
+    if (ranges.size() < 2) {
         return;
     }
 
-    std::sort(mapped_.begin(), mapped_.end());
+    std::sort(ranges.begin(), ranges.end());
     std::vector<std::pair<std::uint64_t, std::uint64_t>> merged;
-    merged.reserve(mapped_.size());
-    for (const auto& [start, length] : mapped_) {
+    merged.reserve(ranges.size());
+    for (const auto& [start, length] : ranges) {
         if (!merged.empty() && start <= merged.back().first + merged.back().second) {
             const std::uint64_t end = start + length;
             const std::uint64_t merged_end = merged.back().first + merged.back().second;
@@ -311,7 +397,7 @@ void GuestArena::Normalize() {
             merged.emplace_back(start, length);
         }
     }
-    mapped_.swap(merged);
+    ranges.swap(merged);
 }
 
 }  // namespace armbat

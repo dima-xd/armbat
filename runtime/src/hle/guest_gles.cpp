@@ -21,6 +21,7 @@
 #include "armbat/guest_arena.h"
 #include "armbat/guest_container.h"
 #include "armbat/guest_modules.h"
+#include "armbat/frame_diagnostics.h"
 #include "armbat/hle.h"
 #include "armbat/handles.h"
 #include "armbat/image_enhance.h"
@@ -618,8 +619,50 @@ constexpr ExtensionCall kBlendEquationSeparate = {"glBlendEquationSeparateOES",
 // of this live in GlesState, one per context, because the host error state is per
 // context as well.
 struct PendingGlError {
-    std::atomic<unsigned int> value{0};
+    // Four 16-bit errors in arrival order; a slot holds zero when empty.
+    std::atomic<std::uint64_t> values{0};
 };
+
+void PushGlError(PendingGlError& pending, unsigned int error) {
+    if (error == 0) {
+        return;
+    }
+    const std::uint64_t slot = static_cast<std::uint16_t>(error);
+    std::uint64_t current = pending.values.load(std::memory_order_relaxed);
+    for (;;) {
+        std::uint64_t desired = 0;
+        bool placed = false;
+        for (int shift = 0; shift < 64; shift += 16) {
+            if (((current >> shift) & 0xffffu) == 0) {
+                desired = current | (slot << shift);
+                placed = true;
+                break;
+            }
+        }
+        if (!placed) {
+            return;
+        }
+        if (pending.values.compare_exchange_weak(current, desired, std::memory_order_acq_rel,
+                                                 std::memory_order_relaxed)) {
+            return;
+        }
+    }
+}
+
+unsigned int TakeGlError(PendingGlError& pending) {
+    std::uint64_t current = pending.values.load(std::memory_order_acquire);
+    for (;;) {
+        if ((current & 0xffffu) == 0) {
+            return 0;
+        }
+        const unsigned int error = static_cast<unsigned int>(current & 0xffffu);
+        if (pending.values.compare_exchange_weak(current, current >> 16,
+                                                 std::memory_order_acq_rel,
+                                                 std::memory_order_relaxed)) {
+            return error;
+        }
+    }
+}
 
 // These two queries are the container's own. Whatever the driver reports for one
 // of them must not be picked up by the guest: a query that fails without a
@@ -637,12 +680,7 @@ void StashHostError(PendingGlError& pending) {
     if (take_error == nullptr) {
         return;
     }
-    const unsigned int error = take_error();
-    if (error == 0) {
-        return;
-    }
-    unsigned int expected = 0;
-    pending.value.compare_exchange_strong(expected, error);
+    PushGlError(pending, take_error());
 }
 
 // The host's entry point for `call` in the current context. When the driver has
@@ -661,8 +699,7 @@ public:
             return;
         }
         StashHostError(pending);
-        unsigned int expected = 0;
-        pending.value.compare_exchange_strong(expected, 0x0502u /* GL_INVALID_OPERATION */);
+        PushGlError(pending, 0x0502u /* GL_INVALID_OPERATION */);
     }
 
 private:
@@ -855,6 +892,8 @@ struct GlesState {
     // The share group each context was last seen in.
     std::unordered_map<void*, std::uint32_t> share_groups;
 };
+
+std::shared_ptr<GlesState> g_gles_state;
 
 // Pixel store state, copied out under the state lock so a call site can compute
 // a buffer layout without holding it.
@@ -1806,6 +1845,14 @@ constexpr WithheldExtension kWithheldExtensions[] = {
 // its own: old games ship ETC1 pages and a newer GPU need not accept them.
 constexpr unsigned kEtc1Rgb8Oes = 0x8d64;
 
+// The decoded pages are uploaded as RGBA, and a driver refuses those in storage
+// of a compressed format: the storage has to be RGBA too.
+unsigned StorageFormat(unsigned format) {
+    const bool decoded =
+        format == kEtc1Rgb8Oes || IsPvrtcFormat(format) || IsDecodedS3tcFormat(format);
+    return decoded ? 0x8058 /* GL_RGBA8 */ : format;
+}
+
 // Four modifiers per table: the two index bits are magnitude and sign, so each
 // table holds +small, +large, -small, -large. A two-value table was both short
 // by half and had no negative arm at all, which turned every block into a
@@ -2375,6 +2422,13 @@ std::string MatchPrecision(std::string source, const std::vector<UniformDecl>& d
 
 }  // namespace
 
+void QueueHostGlError(unsigned error) {
+    if (g_gles_state == nullptr) {
+        return;
+    }
+    PushGlError(g_gles_state->pending_error, error);
+}
+
 void SetGuestS3tcTextures(bool declared) {
     g_s3tc_textures.store(declared, std::memory_order_relaxed);
 }
@@ -2559,6 +2613,7 @@ std::string MissingHostExtensionCalls() {
 
 void RegisterGlesFunctions(HleRegistry& registry) {
     auto state = std::make_shared<GlesState>();
+    g_gles_state = state;
 
     // The mechanical entry points first. HleRegistry::Add replaces an existing
     // name, so the hand-written handlers below -- the ones whose pointers, 64-bit
@@ -2679,10 +2734,9 @@ void RegisterGlesFunctions(HleRegistry& registry) {
         // GL keeps the first error, so the older of the two is the answer.
         const unsigned int fresh = function();
         if (fresh != 0) {
-            unsigned int expected = 0;
-            state->pending_error.value.compare_exchange_strong(expected, fresh);
+            PushGlError(state->pending_error, fresh);
         }
-        call.Return(state->pending_error.value.exchange(0));
+        call.Return(TakeGlError(state->pending_error));
     });
     registry.Add("glGetIntegerv", [state](HleCall& call) {
         static const auto function = Gl<void (*)(unsigned int, int*)>("glGetIntegerv");
@@ -5394,7 +5448,14 @@ void RegisterGlesFunctions(HleRegistry& registry) {
         static const auto function =
             Gl<void (*)(unsigned int, int, unsigned int, int, int)>("glTexStorage2D");
         if (function == nullptr) return;
-        function(call.Arg(0), static_cast<int>(call.Arg(1)), call.Arg(2),
+        function(call.Arg(0), static_cast<int>(call.Arg(1)), StorageFormat(call.Arg(2)),
+                 static_cast<int>(call.Arg(3)), static_cast<int>(call.Arg(4)));
+    });
+    registry.Add("glTexStorage2DEXT", [](HleCall& call) {
+        static const auto function =
+            Gl<void (*)(unsigned int, int, unsigned int, int, int)>("glTexStorage2DEXT");
+        if (function == nullptr) return;
+        function(call.Arg(0), static_cast<int>(call.Arg(1)), StorageFormat(call.Arg(2)),
                  static_cast<int>(call.Arg(3)), static_cast<int>(call.Arg(4)));
     });
     registry.Add("glTexStorage3D", [](HleCall& call) {
@@ -6203,9 +6264,13 @@ void RegisterGlesFunctions(HleRegistry& registry) {
     // pointer over. Without these the shim exports the entry point, the call
     // succeeds, and the engine binds object zero because no name was written.
     {
-        const auto add_name_array = [&registry](const char* gen_name, const char* del_name) {
-            const auto gen = Gl<void (*)(int, unsigned int*)>(gen_name);
-            const auto del = Gl<void (*)(int, const unsigned int*)>(del_name);
+        const auto add_name_array = [&registry](const char* gen_name, const char* del_name,
+                                                 const char* host_gen = nullptr,
+                                                 const char* host_del = nullptr) {
+            const auto gen = Gl<void (*)(int, unsigned int*)>(host_gen != nullptr ? host_gen
+                                                                                   : gen_name);
+            const auto del = Gl<void (*)(int, const unsigned int*)>(host_del != nullptr ? host_del
+                                                                                         : del_name);
             const std::string gen_id = gen_name;
             const std::string del_id = del_name;
             registry.Add(gen_name, [gen, gen_id](HleCall& call) {
@@ -6240,11 +6305,17 @@ void RegisterGlesFunctions(HleRegistry& registry) {
             });
         };
         add_name_array("glGenVertexArrays", "glDeleteVertexArrays");
-        add_name_array("glGenVertexArraysOES", "glDeleteVertexArraysOES");
+        // OES/EXT aliases are what ES 2 engines call; left stubbed they never
+        // write a name and every object collapses onto zero.
+        add_name_array("glGenVertexArraysOES", "glDeleteVertexArraysOES",
+                       "glGenVertexArrays", "glDeleteVertexArrays");
         add_name_array("glGenSamplers", "glDeleteSamplers");
         add_name_array("glGenQueries", "glDeleteQueries");
+        add_name_array("glGenQueriesEXT", "glDeleteQueriesEXT", "glGenQueries", "glDeleteQueries");
         add_name_array("glGenTransformFeedbacks", "glDeleteTransformFeedbacks");
         add_name_array("glGenProgramPipelines", "glDeleteProgramPipelines");
+        add_name_array("glGenProgramPipelinesEXT", "glDeleteProgramPipelinesEXT",
+                       "glGenProgramPipelines", "glDeleteProgramPipelines");
     }
 
     // Unity 5 skins on ES 3 with transform feedback: a vertex pass writes the
