@@ -3108,18 +3108,11 @@ class GuestLauncher(
         lifecycle(hosted.activity, "onResume")
         hosted.resumed = true
         ArmbatLog.i(TAG, "lifecycle: onResume returned")
-        // The archive's activity is a child of the host (see
-        // GuestNatives.setActivityParent), so its own setRequestedOrientation()
-        // reaches the host's window. On a device the manager keeps the
-        // orientation the activity was launched with across a stop and a start,
-        // and the container is the one that asked for it; the call is repeated
-        // here so the window comes back as the archive declared it instead of
-        // whatever the guest decided while resuming. Without it a title that
-        // pinned landscape returned from the background portrait, and the guest
-        // was given a portrait canvas to draw its landscape in.
+        // The guest activity is a child of the host, so its orientation request
+        // reaches the host; repeat it after resume so the window keeps it.
         if (hosted.info.screenOrientation != ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED) {
             runCatching {
-                host.requestedOrientation = hosted.info.screenOrientation
+                host.requestedOrientation = hosted.activity.requestedOrientation
             }.onFailure { ArmbatLog.w(TAG, "guest orientation: $it") }
         }
         // The platform reports the focus of the window to the activity right
