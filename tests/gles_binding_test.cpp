@@ -34,6 +34,7 @@ constexpr std::uint32_t kUnmapped = 0x30000000;
 constexpr GLenum kVertexArray = 0x8074;
 constexpr GLenum kTexCoordArray = 0x8078;
 constexpr GLenum kClientActiveTexture = 0x84e1;
+constexpr GLenum kReadOnlyOes = 0x88b8;   // GL_READ_ONLY_OES
 constexpr GLenum kWriteOnlyOes = 0x88b9;  // GL_WRITE_ONLY_OES
 constexpr std::uint32_t kOne = 0x3f800000;  // 1.0f
 
@@ -608,6 +609,8 @@ int main() {
               map_words(0, GL_MAP_READ_BIT | GL_MAP_FLUSH_EXPLICIT_BIT) == 0 &&
               error() == GL_INVALID_OPERATION,
           "and so do flags that do not go together");
+    Check(map_words(0, GL_MAP_WRITE_BIT | 0x0100) == 0 && error() == GL_INVALID_VALUE,
+          "and flags that do not exist");
     guest.Call("glBindBuffer", {GL_PIXEL_PACK_BUFFER, zeroed(kTarget)});
     glClearColor(1, 1, 1, 1);
     glClear(GL_COLOR_BUFFER_BIT);
@@ -625,6 +628,19 @@ int main() {
     upload_words(guest.Put(0x700, Words{}), GL_STATIC_DRAW);
     Check(guest.Call("glUnmapBuffer", {kTarget}) == 0 && keeps(kTarget, 0),
           "is unmapped by glBufferData, which wins");
+    const std::uint32_t one = zeroed(kTarget);
+    map_words(0, GL_MAP_WRITE_BIT);
+    const std::uint32_t two = zeroed(kTarget);
+    map_words(0, GL_MAP_WRITE_BIT);
+    zeroed(kTarget);
+    Check(guest.Call("glUnmapBuffer", {kTarget}) == 0, "is not guessed when there are two");
+    guest.Call("glBindBuffer", {kTarget, one});
+    upload_words(ones, GL_STATIC_DRAW);
+    zeroed(kTarget);
+    Check(guest.Call("glUnmapBuffer", {kTarget}) == 1, "but found when the other has new storage");
+    guest.Call("glBindBuffer", {kTarget, two});
+    Check(map_words(0, GL_MAP_WRITE_BIT) != 0 && guest.Call("glUnmapBuffer", {kTarget}) == 1,
+          "and can be mapped again then");
     guest.Call("glEnable", {GL_TEXTURE_2D_ARRAY});
     const std::uint32_t mapped = map_words(0, GL_MAP_READ_BIT);
     guest.Call("glUnmapBuffer", {kTarget});
@@ -636,8 +652,39 @@ int main() {
     enter(first);
     Check(glGetError() == GL_NO_ERROR, "in neither context");
 
-    printf("a GLES 1 draw with two texture units\n");
+    printf("a GLES 1 mapping that only writes\n");
     eglMakeCurrent(display, fixed_surface, fixed_surface, fixed);
+    const char* const extensions = reinterpret_cast<const char*>(glGetString(GL_EXTENSIONS));
+    const bool readable = strstr(extensions, "GL_EXT_map_buffer_range") != nullptr;
+    const auto map_fixed = [&](GLenum access) {
+        return guest.Call("glMapBufferOES", {GL_ARRAY_BUFFER, access});
+    };
+    // The guest writes the first word, the others are one.
+    const auto keeps_fixed = [&] {
+        const std::uint32_t words = map_fixed(kWriteOnlyOes);
+        if (words == 0) {
+            return false;
+        }
+        const std::uint32_t mine = 0x12345678;
+        memcpy(guest.Host(words), &mine, sizeof(mine));
+        guest.Call("glUnmapBufferOES", {GL_ARRAY_BUFFER});
+        const std::uint32_t now = map_fixed(kReadOnlyOes);
+        const Words expected = {mine, 1, 1, 1};
+        const bool same = now != 0 && memcmp(guest.Host(now), &expected, sizeof(expected)) == 0;
+        guest.Call("glUnmapBufferOES", {GL_ARRAY_BUFFER});
+        return same || (now == 0 && !readable);
+    };
+    guest.Call("glBindBuffer", {GL_ARRAY_BUFFER, guest.Name("glGenBuffers")});
+    guest.Call("glBufferData", {GL_ARRAY_BUFFER, 16, ones, GL_STATIC_DRAW});
+    Check(keeps_fixed(), "keeps what the guest leaves alone");
+    guest.Call("glBindBuffer", {GL_ARRAY_BUFFER, guest.Name("glGenBuffers")});
+    glBufferData(GL_ARRAY_BUFFER, 16, kOnes.data(), GL_STATIC_DRAW);
+    Check(readable ? keeps_fixed() : map_fixed(kWriteOnlyOes) == 0,
+          readable ? "also in a buffer Java filled" : "and fails when it cannot be read back");
+    guest.Call("glBindBuffer", {GL_ARRAY_BUFFER, 0});
+    error();
+
+    printf("a GLES 1 draw with two texture units\n");
     guest.Call("glEnableClientState", {kVertexArray});
     guest.Call("glVertexPointer", {3, GL_FLOAT, 0, triangle});
     guest.Call("glColor4f", {kOne, 0, 0, kOne});

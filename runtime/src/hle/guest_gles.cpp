@@ -848,6 +848,7 @@ struct StringCell {
 };
 
 struct GlesState {
+    HleRegistry* registry = nullptr;  // owns the cells of the mappings
     std::mutex mutex;
     // Driver errors the container caused while answering the guest: the guest's
     // own pending error keeps precedence, see StashHostError.
@@ -1028,6 +1029,13 @@ void ForgetLostGroups(GlesState& state) {
     std::erase_if(state.index_max, lost);
     std::erase_if(state.buffer_data, lost);
     std::erase_if(state.gpu_written, lost);
+    std::erase_if(state.mappings, [&](const auto& entry) {
+        const bool gone = lost(entry);
+        if (gone && entry.second.cell != 0) {
+            state.registry->ReleaseData(entry.second.cell);
+        }
+        return gone;
+    });
 }
 
 // The share group of the current context, 0 without one. EGL has no query for
@@ -1192,33 +1200,6 @@ GlesState::IndexMax ScanIndexMax(const std::byte* data, std::size_t length) {
     return out;
 }
 
-// Keeps the element-buffer index bounds current. A draw that reads client-side
-// vertex arrays needs the largest index the buffer can hold; reading it back from
-// the driver at draw time would stall the pipeline, so the bound is taken when
-// the buffer is uploaded.
-void UpdateIndexMax(const std::shared_ptr<GlesState>& state, unsigned int target,
-                    std::size_t length, bool replace, const std::byte* data) {
-    if (target != 0x8893) {  // GL_ELEMENT_ARRAY_BUFFER
-        return;
-    }
-    const std::uint32_t name = BoundBuffer(target);
-    if (name == 0) {
-        return;
-    }
-    const GlesState::IndexMax scan = ScanIndexMax(data, length);
-    const std::lock_guard lock(state->mutex);
-    GlesState::IndexMax& cell = state->index_max[BufferKey(ShareGroup(*state), name)];
-    if (replace) {
-        cell = scan;
-        return;
-    }
-    // A partial update can only raise the bound: an over-estimate keeps the check
-    // valid, an under-estimate would let a bad index through unread.
-    if (scan.bytes > cell.bytes) cell.bytes = scan.bytes;
-    if (scan.shorts > cell.shorts) cell.shorts = scan.shorts;
-    if (scan.words > cell.words) cell.words = scan.words;
-}
-
 int BufferSize(unsigned int target) {
     static const auto get_parameter =
         Gl<void (*)(unsigned int, unsigned int, int*)>("glGetBufferParameteriv");
@@ -1229,18 +1210,38 @@ int BufferSize(unsigned int target) {
     return size;
 }
 
-// Keeps the copy of a buffer current after a call the driver accepted. Only new
-// storage (`replace`) makes one: the rest of a buffer it does not know would be
-// zeros. A buffer too large to be mapped whole gets none.
-void UpdateBufferData(const std::shared_ptr<GlesState>& state, unsigned int target,
-                      std::size_t offset, std::size_t length, bool replace,
-                      const std::byte* data) {
+// Raises the largest index an element buffer can hold. A draw that reads client-side
+// vertex arrays needs it; reading it back from the driver at draw time would stall
+// the pipeline, so the bound is taken when the buffer is uploaded.
+void UpdateIndexMax(GlesState::IndexMax& bounds, const GlesState::IndexMax& scan, bool replace) {
+    if (replace) {
+        bounds = scan;
+        return;
+    }
+    // A partial update can only raise the bound: an over-estimate keeps the check
+    // valid, an under-estimate would let a bad index through unread.
+    if (scan.bytes > bounds.bytes) bounds.bytes = scan.bytes;
+    if (scan.shorts > bounds.shorts) bounds.shorts = scan.shorts;
+    if (scan.words > bounds.words) bounds.words = scan.words;
+}
+
+// Keeps the index bounds and the copy of the buffer bound to `target` current after a
+// call the driver accepted. Only new storage (`replace`) makes a copy: the rest of a
+// buffer it does not know would be zeros. A buffer too large to be mapped whole gets none.
+void UpdateBuffer(const std::shared_ptr<GlesState>& state, unsigned int target,
+                  std::size_t offset, std::size_t length, bool replace, const std::byte* data) {
     const std::uint32_t name = BoundBuffer(target);
     if (name == 0) {
         return;
     }
+    const bool elements = target == 0x8893;  // GL_ELEMENT_ARRAY_BUFFER
+    const GlesState::IndexMax scan =
+        elements ? ScanIndexMax(data, length) : GlesState::IndexMax{};
     const std::lock_guard lock(state->mutex);
     const std::uint64_t key = BufferKey(ShareGroup(*state), name);
+    if (elements) {
+        UpdateIndexMax(state->index_max[key], scan, replace);
+    }
     if (replace) {
         if (const auto mapping = state->mappings.find(key); mapping != state->mappings.end()) {
             mapping->second.discarded = true;
@@ -1252,9 +1253,12 @@ void UpdateBufferData(const std::shared_ptr<GlesState>& state, unsigned int targ
         }
         if (length > kMaxStagedBytes) {
             state->buffer_data.erase(key);
-            return;
+        } else if (data != nullptr) {
+            state->buffer_data[key].assign(data, data + length);
+        } else {
+            state->buffer_data[key].assign(length, std::byte{0});
         }
-        state->buffer_data[key].assign(length, std::byte{0});
+        return;
     }
     const auto found = state->buffer_data.find(key);
     // The driver refuses a range past the end as a whole.
@@ -1274,13 +1278,11 @@ void ForgetBufferData(const std::shared_ptr<GlesState>& state, unsigned int targ
     state->buffer_data.erase(BufferKey(ShareGroup(*state), name));
 }
 
-// Copies a range of the bound buffer, of `size` bytes, out of that copy. False when
-// only the driver has the contents.
-bool CopyBufferData(const std::shared_ptr<GlesState>& state, unsigned int target,
+// Copies a range of a buffer, of `size` bytes, out of that copy. False when only the
+// driver has the contents.
+bool CopyBufferData(const std::shared_ptr<GlesState>& state, std::uint64_t key,
                     std::size_t size, std::size_t offset, std::size_t length, std::byte* out) {
-    const std::uint32_t name = BoundBuffer(target);
     const std::lock_guard lock(state->mutex);
-    const std::uint64_t key = BufferKey(ShareGroup(*state), name);
     const auto found = state->buffer_data.find(key);
     if (found == state->buffer_data.end() || state->gpu_written.contains(key) ||
         found->second.size() != size || offset > size || length > size - offset) {
@@ -1633,14 +1635,16 @@ bool FindMapping(GlesState& state, unsigned int target, GlesState::Mapping* mapp
         *owner = found->first;
         return true;
     }
+    int open = 0;
     for (const auto& entry : state.mappings) {
-        if (entry.second.target == target && entry.first >> 32 == group) {
+        if (entry.second.target == target && !entry.second.discarded &&
+            entry.first >> 32 == group) {
             *mapping = entry.second;
             *owner = entry.first;
-            return true;
+            ++open;
         }
     }
-    return false;
+    return open == 1;
 }
 
 // Reads a range of the buffer bound to target. GLES has no glGetBufferSubData, and
@@ -1648,9 +1652,15 @@ bool FindMapping(GlesState& state, unsigned int target, GlesState::Mapping* mapp
 // maps a range for reading gets zeros back and works on data it never wrote. An
 // error of the driver is left to the guest: it can only be its own.
 bool ReadBackRange(unsigned int target, std::intptr_t offset, std::intptr_t length, void* out) {
-    const auto map = Gl<void* (*)(unsigned int, std::intptr_t, std::intptr_t, unsigned int)>(
-        "glMapBufferRange");
-    const auto unmap = Gl<unsigned char (*)(unsigned int)>("glUnmapBuffer");
+    using Map = void* (*)(unsigned int, std::intptr_t, std::intptr_t, unsigned int);
+    using Unmap = unsigned char (*)(unsigned int);
+    // Calling a core name in a GLES 1.x context jumps to address zero.
+    const bool legacy = DriverContextVersion() == 1;
+    if (legacy && !ContextHasExtension("GL_EXT_map_buffer_range")) {
+        return false;
+    }
+    const auto map = legacy ? Gl1<Map>("glMapBufferRangeEXT") : Gl<Map>("glMapBufferRange");
+    const auto unmap = legacy ? Gl1<Unmap>("glUnmapBufferOES") : Gl<Unmap>("glUnmapBuffer");
     if (map == nullptr || unmap == nullptr) {
         return false;
     }
@@ -1697,9 +1707,8 @@ void UploadMappedRange(HleRegistry& registry, const std::shared_ptr<GlesState>& 
     }
     upload(target, mapping.offset + offset, length, bytes + offset);
     // An index written through the pointer bounds a draw like an uploaded one.
-    UpdateIndexMax(state, target, static_cast<std::size_t>(length), false, bytes + offset);
-    UpdateBufferData(state, target, static_cast<std::size_t>(mapping.offset + offset),
-                     static_cast<std::size_t>(length), false, bytes + offset);
+    UpdateBuffer(state, target, static_cast<std::size_t>(mapping.offset + offset),
+                 static_cast<std::size_t>(length), false, bytes + offset);
     if (rebind) {
         bind(target, current);
     }
@@ -2700,6 +2709,7 @@ std::string MissingHostExtensionCalls() {
 
 void RegisterGlesFunctions(HleRegistry& registry) {
     auto state = std::make_shared<GlesState>();
+    state->registry = &registry;
     g_gles_state = state;
 
     // The mechanical entry points first. HleRegistry::Add replaces an existing
@@ -3315,17 +3325,17 @@ void RegisterGlesFunctions(HleRegistry& registry) {
         // Null is a legal size-only allocation and must stay null instead of
         // being turned into a zero-filled staging block.
         const auto upload = [&](const void* data) {
-            StashHostError(state->pending_error);
+            // Older errors go aside first: the one after the call has to be its own.
+            for (int i = 0; i < 4 && StashHostError(state->pending_error); ++i) {
+            }
             function(call.Arg(0), size, data, call.Arg(3));
             if (StashHostError(state->pending_error)) {
                 // The old contents, or anything after GL_OUT_OF_MEMORY.
                 ForgetBufferData(state, call.Arg(0));
                 return;
             }
-            UpdateIndexMax(state, call.Arg(0), static_cast<std::size_t>(size), true,
-                           static_cast<const std::byte*>(data));
-            UpdateBufferData(state, call.Arg(0), 0, static_cast<std::size_t>(size), true,
-                             static_cast<const std::byte*>(data));
+            UpdateBuffer(state, call.Arg(0), 0, static_cast<std::size_t>(size), true,
+                         static_cast<const std::byte*>(data));
         };
         if (call.Arg(2) == 0) {
             upload(nullptr);
@@ -3356,11 +3366,9 @@ void RegisterGlesFunctions(HleRegistry& registry) {
             return;
         }
         function(call.Arg(0), offset, size, staged.bytes());
-        UpdateIndexMax(state, call.Arg(0), static_cast<std::size_t>(size), false,
-                       static_cast<const std::byte*>(staged.bytes()));
-        UpdateBufferData(state, call.Arg(0), static_cast<std::size_t>(offset),
-                         static_cast<std::size_t>(size), false,
-                         static_cast<const std::byte*>(staged.bytes()));
+        UpdateBuffer(state, call.Arg(0), static_cast<std::size_t>(offset),
+                     static_cast<std::size_t>(size), false,
+                     static_cast<const std::byte*>(staged.bytes()));
     });
     registry.Add("glGetBufferParameteriv", [](HleCall& call) {
         static const auto function =
@@ -3384,17 +3392,19 @@ void RegisterGlesFunctions(HleRegistry& registry) {
         };
         // The driver does not see a mapping that only writes, so its checks are
         // made here.
-        if (BoundBuffer(target) == 0) {
+        const std::uint32_t name = BoundBuffer(target);
+        if (name == 0) {
             return refuse(0x0502u /* GL_INVALID_OPERATION */);
         }
         const std::intptr_t size = BufferSize(target);
         if (offset < 0 || length < 0 || offset > size || length > size - offset) {
             return refuse(0x0501u /* GL_INVALID_VALUE */);
         }
+        std::uint64_t key = 0;
         {
             const std::lock_guard lock(state->mutex);
-            const auto found =
-                state->mappings.find(BufferKey(ShareGroup(*state), BoundBuffer(target)));
+            key = BufferKey(ShareGroup(*state), name);
+            const auto found = state->mappings.find(key);
             if (length == 0 || (found != state->mappings.end() && !found->second.discarded)) {
                 return refuse(0x0502u /* GL_INVALID_OPERATION */);
             }
@@ -3411,28 +3421,28 @@ void RegisterGlesFunctions(HleRegistry& registry) {
             registry.ReleaseData(cell);
             return refuse(0x0505u /* GL_OUT_OF_MEMORY */);
         }
-        std::memset(staging, 0, static_cast<std::size_t>(length));
         // The copy saves a mapping that only writes the wait for the GPU.
-        const bool filled =
-            (!read && (!keep || CopyBufferData(state, target, static_cast<std::size_t>(size),
-                                               static_cast<std::size_t>(offset),
-                                               static_cast<std::size_t>(length), staging))) ||
-            ReadBackRange(target, offset, length, staging);
-        if (!filled) {
+        bool filled = !keep;
+        if (!keep) {
+            std::memset(staging, 0, static_cast<std::size_t>(length));
+        } else if (!read) {
+            filled = CopyBufferData(state, key, static_cast<std::size_t>(size),
+                                    static_cast<std::size_t>(offset),
+                                    static_cast<std::size_t>(length), staging);
+        }
+        if (!filled && !ReadBackRange(target, offset, length, staging)) {
             registry.ReleaseData(cell);
             return refuse(0x0505u /* GL_OUT_OF_MEMORY */);
         }
         std::uint32_t replaced = 0;
         {
             const std::lock_guard lock(state->mutex);
-            const std::uint32_t owner = BoundBuffer(target);
-            GlesState::Mapping& mapping =
-                state->mappings[BufferKey(ShareGroup(*state), owner)];
+            GlesState::Mapping& mapping = state->mappings[key];
             replaced = mapping.cell;
             mapping.cell = cell;
             mapping.offset = offset;
             mapping.length = length;
-            mapping.buffer = owner;
+            mapping.buffer = name;
             mapping.target = target;
             mapping.writable = writable;
             mapping.explicit_flush = explicit_flush;
@@ -3484,6 +3494,11 @@ void RegisterGlesFunctions(HleRegistry& registry) {
         const bool keep = (access & (0x0004u | 0x0008u)) == 0;
         const bool explicit_flush = (access & 0x0010u) != 0;  // GL_MAP_FLUSH_EXPLICIT_BIT
         const bool unsynchronized = (access & 0x0020u) != 0;  // GL_MAP_UNSYNCHRONIZED_BIT
+        if ((access & ~0x003fu) != 0) {
+            RaiseGuestError(state->pending_error, 0x0501u /* GL_INVALID_VALUE */);
+            call.Return(0);
+            return;
+        }
         if ((!read && !writable) || (read && (!keep || unsynchronized)) ||
             (explicit_flush && !writable)) {
             RaiseGuestError(state->pending_error, 0x0502u /* GL_INVALID_OPERATION */);
@@ -3506,6 +3521,7 @@ void RegisterGlesFunctions(HleRegistry& registry) {
         constexpr unsigned int kWriteOnlyOes = 0x88b9;  // GL_WRITE_ONLY_OES
         constexpr unsigned int kReadWriteOes = 0x88ba;  // GL_READ_WRITE_OES
         if (access != kReadOnlyOes && access != kWriteOnlyOes && access != kReadWriteOes) {
+            RaiseGuestError(state->pending_error, 0x0500u /* GL_INVALID_ENUM */);
             call.Return(0);
             return;
         }
