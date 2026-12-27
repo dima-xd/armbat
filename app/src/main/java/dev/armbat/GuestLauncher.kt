@@ -1676,24 +1676,24 @@ class GuestLauncher(
      * decor is placed in.
      *
      * An activity an archive started with startActivityForResult stays alive
-     * until it is finished, exactly as a real back stack keeps the caller: the
-     * result it waits for arrives from the activity above it.
+     * until it is finished, exactly as a real back stack keeps the caller.
      */
     private class Hosted(
         val info: ActivityInfo,
         val activity: Activity,
         val window: Window,
         val frame: GuestFrame,
-        /** The activity that waits for this one's result, wherever it is in the stack. */
-        val resultTo: Hosted?,
-        /** The code it asked with. */
-        val requestCode: Int,
+        /** Who waits for this activity's result. */
+        var resultRequest: ResultRequest?,
     ) {
-        /** The activities that ended with a result for this one, until it is started. */
-        val results = ArrayDeque<Hosted>()
+        /** Results for this activity, until it is started. */
+        val results = ArrayDeque<Result>()
 
         var started = false
         var resumed = false
+
+        /** The next resume is the first one or follows a stop, not just a pause. */
+        var returning = true
 
         /**
          * The activity's one launch onPostCreate has been delivered.
@@ -1733,13 +1733,23 @@ class GuestLauncher(
         var resultData: Intent? = null
     }
 
+    /** [to] waits for a result, wherever it is in the stack; [who] is its fragment, if one asked. */
+    private class ResultRequest(val to: Hosted, val who: String?, val code: Int) {
+        fun answer(resultCode: Int, data: Intent?) {
+            to.results.addLast(Result(this, resultCode, data))
+        }
+    }
+
+    private class Result(val request: ResultRequest, val code: Int, val data: Intent?)
+
     /** One request the archive made about its own activities. */
     private sealed interface Action {
         class Start(
             val className: String,
             val intent: Intent,
-            /** The activity that asked, for the result. */
+            /** The activity that asked, and its fragment if that did: they get the result. */
             val source: Activity?,
+            val who: String?,
             val requestCode: Int,
         ) : Action
 
@@ -2027,7 +2037,7 @@ class GuestLauncher(
             requestCode: Int,
             options: android.os.Bundle?,
         ): Instrumentation.ActivityResult? {
-            if (startGuestActivity(who as? Activity, intent, requestCode)) {
+            if (startGuestActivity(who as? Activity, intent, requestCode, target as? String)) {
                 return null
             }
             ArmbatLog.i(TAG, "guest startActivity leaves the container: $intent")
@@ -2555,6 +2565,7 @@ class GuestLauncher(
                 // PackageManager knows, not the container's.
                 Intent().setClassName(prepared.packageName, prepared.name),
                 null,
+                null,
                 -1,
             ),
         )
@@ -2667,7 +2678,13 @@ class GuestLauncher(
         // flag is set), so a fresh instance would throw from its first
         // lifecycle callback that reads a field set only by that setup.
         val existing = reusableHosted(session, start)
+        val resultRequest = resultRequest(session, start)
         if (existing != null) {
+            // The platform cancels the request for a singleTop one only.
+            val mode = existing.info.launchMode
+            if (!isSingleTask(mode) && !reordersToFront(mode, start.intent.flags)) {
+                resultRequest?.answer(Activity.RESULT_CANCELED, null)
+            }
             bringToFront(session, existing, start)
             return
         }
@@ -2675,7 +2692,7 @@ class GuestLauncher(
         if (caller != null) {
             suspendHosted(caller)
         }
-        val created = createHosted(session, start)
+        val created = createHosted(session, start, resultRequest)
         // An activity that starts another one from onCreate() still completes
         // its own launch on the platform: onStart (and its field
         // initialization) runs before the queued activity is brought up. The
@@ -2703,6 +2720,21 @@ class GuestLauncher(
             return
         }
         settle(created)
+    }
+
+    /**
+     * Who gets the result of a start: the activity that asked, or with
+     * FLAG_ACTIVITY_FORWARD_RESULT the one that waits for the activity that asked.
+     */
+    private fun resultRequest(session: Session, start: Action.Start): ResultRequest? {
+        val source = session.stack.firstOrNull { it.activity === start.source } ?: return null
+        if (start.requestCode >= 0) {
+            return ResultRequest(source, start.who, start.requestCode)
+        }
+        if (start.intent.flags and Intent.FLAG_ACTIVITY_FORWARD_RESULT == 0) {
+            return null
+        }
+        return source.resultRequest.also { source.resultRequest = null }
     }
 
     /**
@@ -2753,12 +2785,13 @@ class GuestLauncher(
         }
         // An activity never gets an intent while it is resumed: the platform
         // pauses it for the call.
-        val wasResumed = target.resumed
-        if (wasResumed) {
+        if (target.resumed) {
             lifecycle(target.activity, "onPause")
             target.resumed = false
         }
-        if (!target.started) {
+        if (target.started) {
+            deliverResults(target)
+        } else {
             startHosted(target)
         }
         lifecycle(target.activity, "onNewIntent", start.intent)
@@ -2767,7 +2800,7 @@ class GuestLauncher(
             return
         }
         if (!target.resumed) {
-            resumeHosted(target, returning = !wasResumed)
+            resumeHosted(target)
         }
     }
 
@@ -2966,7 +2999,11 @@ class GuestLauncher(
      * Instantiates one archive activity and gives it everything attach() would
      * normally provide. onCreate is already run; the caller drives the rest.
      */
-    private fun createHosted(session: Session, request: Action.Start): Hosted {
+    private fun createHosted(
+        session: Session,
+        request: Action.Start,
+        resultRequest: ResultRequest?,
+    ): Hosted {
         val prepared = session.prepared
         val archive = archiveActivity(prepared, request.className)
             ?: throw IllegalStateException(
@@ -3088,11 +3125,7 @@ class GuestLauncher(
         // behind it. Registered first, the same finish() becomes the ordinary
         // "finish while creating" the queue already supports.
         val frame = GuestFrame(host, session.virtualWidth, session.virtualHeight, activity)
-        val resultTo = session.stack.firstOrNull {
-            request.requestCode >= 0 && it.activity === request.source
-        }
-        val hosted =
-            Hosted(hostedInfo(archive), activity, window, frame, resultTo, request.requestCode)
+        val hosted = Hosted(hostedInfo(archive), activity, window, frame, resultRequest)
         session.stack.addLast(hosted)
         try {
             lifecycle(activity, "onCreate", null)
@@ -3129,8 +3162,7 @@ class GuestLauncher(
         deliverResults(hosted)
     }
 
-    /** [returning] is false after a pause that only made room for a callback. */
-    private fun resumeHosted(hosted: Hosted, returning: Boolean = true) {
+    private fun resumeHosted(hosted: Hosted) {
         lifecycle(hosted.activity, "onResume")
         hosted.resumed = true
         ArmbatLog.i(TAG, "lifecycle: onResume returned")
@@ -3143,13 +3175,15 @@ class GuestLauncher(
         // whatever the guest decided while resuming. Without it a title that
         // pinned landscape returned from the background portrait, and the guest
         // was given a portrait canvas to draw its landscape in.
-        if (returning &&
+        // An activity that was only paused for a callback keeps what it asked for.
+        if (hosted.returning &&
             hosted.info.screenOrientation != ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
         ) {
             runCatching {
                 host.requestedOrientation = hosted.info.screenOrientation
             }.onFailure { ArmbatLog.w(TAG, "guest orientation: $it") }
         }
+        hosted.returning = false
         // The platform reports the focus of the window to the activity right
         // after the resume, and an archive may drive its whole engine from
         // there: Unity's player only wakes up in onWindowFocusChanged. The
@@ -3277,11 +3311,13 @@ class GuestLauncher(
      * resumed again.
      */
     private fun suspendHosted(hosted: Hosted) {
+        // Also for one that is paused for a callback: its window had the focus.
+        windowFocus(hosted, false)
         if (hosted.resumed) {
-            windowFocus(hosted, false)
             lifecycle(hosted.activity, "onPause")
             hosted.resumed = false
         }
+        hosted.returning = true
         if (hosted.started) {
             lifecycle(hosted.activity, "onStop")
             hosted.started = false
@@ -3307,13 +3343,19 @@ class GuestLauncher(
             return
         }
         hosted.destroyed = true
-        hosted.resultTo?.results?.addLast(hosted)
+        hosted.resultRequest?.answer(hosted.resultCode, hosted.resultData)
+        hosted.resultRequest = null
+        session?.stack?.forEach {
+            if (it.resultRequest?.to === hosted) {
+                it.resultRequest = null
+            }
+        }
         if (this.hosted === hosted) {
             this.hosted = null
         }
         runCatching {
+            windowFocus(hosted, false)
             if (hosted.resumed) {
-                windowFocus(hosted, false)
                 ArmbatLog.i(TAG, "destroy: pause ${hosted.info.name}")
                 lifecycle(hosted.activity, "onPause")
                 hosted.resumed = false
@@ -3432,7 +3474,12 @@ class GuestLauncher(
      * Returns false for anything the guest does not own, including a class its
      * class loader did not define: that intent has to leave the container.
      */
-    fun startGuestActivity(source: Activity?, intent: Intent, requestCode: Int): Boolean {
+    fun startGuestActivity(
+        source: Activity?,
+        intent: Intent,
+        requestCode: Int,
+        who: String? = null,
+    ): Boolean {
         val session = session ?: return false
         val component = intent.component ?: implicitGuestActivity(session, intent) ?: return false
         val className = resolveGuestActivity(session, component.className) ?: return false
@@ -3442,7 +3489,7 @@ class GuestLauncher(
         // GuestPackageManager answers for.
         val forwarded = Intent(intent)
         forwarded.component = ComponentName(session.prepared.packageName, className)
-        request(Action.Start(className, forwarded, source, requestCode))
+        request(Action.Start(className, forwarded, source, who, requestCode))
         return true
     }
 
@@ -3470,36 +3517,30 @@ class GuestLauncher(
             // The resumed guest is the one that asked.
             val current = hosted
             if (requestCode >= 0 && current != null) {
-                deliverActivityResult(current.activity, requestCode, resultCode, data)
+                deliverActivityResult(current.activity, null, requestCode, resultCode, data)
                 return true
             }
             return false
         }
         val activity = request.activity ?: return true
-        if (request.who != null) {
-            val delivered = GuestNatives.dispatchActivityResult(
-                activity,
-                request.who,
-                request.requestCode,
-                resultCode,
-                data,
-            )
-            if (!delivered) {
-                ArmbatLog.w(TAG, "activity result undeliverable: ${request.who}")
-            }
-            return true
-        }
-        deliverActivityResult(activity, request.requestCode, resultCode, data)
+        deliverActivityResult(activity, request.who, request.requestCode, resultCode, data)
         return true
     }
 
-    /** Invokes an activity's onActivityResult as the platform does. */
+    /** Invokes onActivityResult of an activity, or of its fragment [who], as the platform does. */
     private fun deliverActivityResult(
         activity: Activity,
+        who: String?,
         requestCode: Int,
         resultCode: Int,
         data: Intent?,
     ) {
+        if (who != null) {
+            if (!GuestNatives.dispatchActivityResult(activity, who, requestCode, resultCode, data)) {
+                ArmbatLog.w(TAG, "activity result undeliverable: $who")
+            }
+            return
+        }
         runCatching {
             val method = Activity::class.java.getDeclaredMethod(
                 "onActivityResult",
@@ -3587,24 +3628,23 @@ class GuestLauncher(
             target.resumed = false
         }
         while (true) {
-            // The activity is destroyed by the time the result is delivered, so
-            // the result recorded when it called finish() is the one to hand
-            // back; one that was cleared away without it was canceled.
-            val ended = target.results.removeFirstOrNull() ?: break
+            val result = target.results.removeFirstOrNull() ?: break
+            val request = result.request
             ArmbatLog.i(
                 TAG,
-                "guest activity result: ${ended.activity.javaClass.name} " +
-                    "request=${ended.requestCode} result=${ended.resultCode}",
+                "guest activity result: ${target.info.name} " +
+                    "request=${request.code} result=${result.code}",
             )
             deliverActivityResult(
                 target.activity,
-                ended.requestCode,
-                ended.resultCode,
-                ended.resultData,
+                request.who,
+                request.code,
+                result.code,
+                result.data,
             )
         }
         if (wasResumed && pending.isEmpty()) {
-            resumeHosted(target, returning = false)
+            resumeHosted(target)
         }
     }
 
