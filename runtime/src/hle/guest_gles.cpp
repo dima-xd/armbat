@@ -848,7 +848,6 @@ struct StringCell {
 };
 
 struct GlesState {
-    HleRegistry* registry = nullptr;  // owns the cells of the mappings
     std::mutex mutex;
     // Driver errors the container caused while answering the guest: the guest's
     // own pending error keeps precedence, see StashHostError.
@@ -999,7 +998,8 @@ std::uint32_t BoundPixelBuffer(unsigned int target) {
 
 // Drops what is kept for share groups whose contexts are all gone: a game that
 // loses its context on every pause would add a copy of its buffers each
-// time. The caller holds the state mutex.
+// time. Open mappings stay: a context another thread still uses can look lost, and
+// the guest would write to a released cell. The caller holds the state mutex.
 void ForgetLostGroups(GlesState& state) {
     static void* library = dlopen("libEGL.so", RTLD_NOW | RTLD_LOCAL);
     if (library == nullptr) {
@@ -1029,13 +1029,6 @@ void ForgetLostGroups(GlesState& state) {
     std::erase_if(state.index_max, lost);
     std::erase_if(state.buffer_data, lost);
     std::erase_if(state.gpu_written, lost);
-    std::erase_if(state.mappings, [&](const auto& entry) {
-        const bool gone = lost(entry);
-        if (gone && entry.second.cell != 0) {
-            state.registry->ReleaseData(entry.second.cell);
-        }
-        return gone;
-    });
 }
 
 // The share group of the current context, 0 without one. EGL has no query for
@@ -1654,13 +1647,15 @@ bool FindMapping(GlesState& state, unsigned int target, GlesState::Mapping* mapp
 bool ReadBackRange(unsigned int target, std::intptr_t offset, std::intptr_t length, void* out) {
     using Map = void* (*)(unsigned int, std::intptr_t, std::intptr_t, unsigned int);
     using Unmap = unsigned char (*)(unsigned int);
-    // Calling a core name in a GLES 1.x context jumps to address zero.
-    const bool legacy = DriverContextVersion() == 1;
-    if (legacy && !ContextHasExtension("GL_EXT_map_buffer_range")) {
+    // The core names are GLES 3's. In a GLES 1.x context calling them jumps to address
+    // zero. libGLESv1_CM does not export the EXT name, but libGLESv2 does, and its
+    // entry points serve every context.
+    const bool core = DriverContextVersion() >= 3;
+    if (!core && !ContextHasExtension("GL_EXT_map_buffer_range")) {
         return false;
     }
-    const auto map = legacy ? Gl1<Map>("glMapBufferRangeEXT") : Gl<Map>("glMapBufferRange");
-    const auto unmap = legacy ? Gl1<Unmap>("glUnmapBufferOES") : Gl<Unmap>("glUnmapBuffer");
+    const auto map = Gl<Map>(core ? "glMapBufferRange" : "glMapBufferRangeEXT");
+    const auto unmap = Gl<Unmap>(core ? "glUnmapBuffer" : "glUnmapBufferOES");
     if (map == nullptr || unmap == nullptr) {
         return false;
     }
@@ -1917,6 +1912,9 @@ constexpr WithheldExtension kWithheldExtensions[] = {
     {"GL_OES_EGL_image_external", 0},
     {"GL_OES_EGL_image_external_essl3", 0},
     {"GL_OES_EGL_sync", 0},
+    // glBufferStorageEXT is not there to call, and a persistent mapping cannot be
+    // served from a staging cell.
+    {"GL_EXT_buffer_storage", 0},
     // Promises a context that survives a reset and a reset that reports itself;
     // the container models neither.
     {"GL_EXT_robustness", 0},
@@ -2709,7 +2707,6 @@ std::string MissingHostExtensionCalls() {
 
 void RegisterGlesFunctions(HleRegistry& registry) {
     auto state = std::make_shared<GlesState>();
-    state->registry = &registry;
     g_gles_state = state;
 
     // The mechanical entry points first. HleRegistry::Add replaces an existing
@@ -3392,6 +3389,9 @@ void RegisterGlesFunctions(HleRegistry& registry) {
         };
         // The driver does not see a mapping that only writes, so its checks are
         // made here.
+        if (BufferBindingQuery(target) == 0) {
+            return refuse(0x0500u /* GL_INVALID_ENUM */);
+        }
         const std::uint32_t name = BoundBuffer(target);
         if (name == 0) {
             return refuse(0x0502u /* GL_INVALID_OPERATION */);

@@ -10,6 +10,8 @@
 // mapping.
 #include <EGL/egl.h>
 #include <GLES3/gl31.h>
+// After gl31.h, for GL_TEXTURE_BUFFER_EXT.
+#include <GLES2/gl2ext.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -586,6 +588,31 @@ int main() {
     guest.Call("glBufferSubData", {kTarget, 12, 4, ones});
     Check(keeps(kTarget, 1), "also after an upload to a part of it");
 
+    guest.Call("glBufferData", {kTarget, 40u << 20, 0, GL_STATIC_DRAW});
+    glBufferSubData(kTarget, 0, 16, kOnes.data());
+    Check(keeps(kTarget, 1), "one too large for a copy");
+    // Written past the container again, so only a read back finds it.
+    const std::uint32_t counters = zeroed(kTarget);
+    guest.Call("glBindBufferBase", {GL_ATOMIC_COUNTER_BUFFER, 0, counters});
+    guest.Call("glBindBufferBase", {GL_ATOMIC_COUNTER_BUFFER, 0, 0});
+    glBufferSubData(kTarget, 0, 16, kOnes.data());
+    Check(keeps(kTarget, 1), "one that had atomic counters");
+    guest.Call("glTexBufferEXT", {GL_TEXTURE_BUFFER_EXT, GL_RGBA8, zeroed(kTarget)});
+    glBufferSubData(kTarget, 0, 16, kOnes.data());
+    Check(keeps(kTarget, 1), "one behind a buffer texture");
+    error();
+
+    const std::uint32_t gone = zeroed(GL_ARRAY_BUFFER);
+    eglMakeCurrent(display, surface, surface, second);
+    guest.Call("glDeleteBuffers", {1, guest.Put(0, gone)});
+    eglMakeCurrent(display, surface, surface, first);
+    zeroed(kTarget);
+    int still_bound = 0;
+    glGetIntegerv(GL_ARRAY_BUFFER_BINDING, &still_bound);
+    Check(still_bound == static_cast<int>(gone) && glIsBuffer(gone) == GL_FALSE,
+          "one another context deleted is not made again");
+    guest.Call("glBindBuffer", {GL_ARRAY_BUFFER, 0});
+
     const std::uint32_t kept = guest.Name("glGenVertexArrays");
     const std::uint32_t orphan = guest.Name("glGenBuffers");
     guest.Call("glBindVertexArray", {kept});
@@ -611,6 +638,13 @@ int main() {
           "and so do flags that do not go together");
     Check(map_words(0, GL_MAP_WRITE_BIT | 0x0100) == 0 && error() == GL_INVALID_VALUE,
           "and flags that do not exist");
+    Check(guest.Call("glMapBufferRange", {GL_TEXTURE_2D, 0, 16, GL_MAP_WRITE_BIT}) == 0 &&
+              error() == GL_INVALID_ENUM,
+          "and a target that is none");
+    const std::uint32_t listed = guest.Call("glGetString", {GL_EXTENSIONS});
+    Check(listed != 0 && strstr(static_cast<const char*>(guest.Host(listed)),
+                                "GL_EXT_buffer_storage") == nullptr,
+          "persistent mappings are not offered");
     guest.Call("glBindBuffer", {GL_PIXEL_PACK_BUFFER, zeroed(kTarget)});
     glClearColor(1, 1, 1, 1);
     glClear(GL_COLOR_BUFFER_BIT);
@@ -656,6 +690,7 @@ int main() {
     eglMakeCurrent(display, fixed_surface, fixed_surface, fixed);
     const char* const extensions = reinterpret_cast<const char*>(glGetString(GL_EXTENSIONS));
     const bool readable = strstr(extensions, "GL_EXT_map_buffer_range") != nullptr;
+    printf("  (the driver can %sread a buffer back here)\n", readable ? "" : "not ");
     const auto map_fixed = [&](GLenum access) {
         return guest.Call("glMapBufferOES", {GL_ARRAY_BUFFER, access});
     };
