@@ -533,6 +533,40 @@ class ModMenu(private val activity: Activity, private val host: Host) {
             }.onFailure { meter = null }  // the window is not there yet: the next second tries again
         }
     }
+
+    // ---- the button at a door: the game shows nothing there and opens only for somebody who walks right into it ----
+
+    private var door: PopupWindow? = null
+    private var doorBits = 0
+    private var doorAfter = 0L
+    private val doorNames = mapOf("Ni" to "nightclub", "Ba" to "bank", "Me" to "meth lab", "Mo" to "morgue", "Fa" to "favela house", "La" to "Larissa's house", "Pe" to "penthouse", "Ya" to "yacht")
+    fun doors() { ui.removeCallbacks(doorBeat); ui.postDelayed(doorBeat, 1000) }
+    fun hideDoor() { runCatching { door?.dismiss() }; door = null; doorBits = 0 }
+    private val doorBeat = object : Runnable {
+        override fun run() {
+            if (activity.isFinishing || activity.isDestroyed) { hideDoor(); return }
+            ui.postDelayed(this, 200)
+            val ok = read() && !isOpen && !photo && !File(activity.filesDir, "rio_clean").exists() && System.currentTimeMillis() > doorAfter
+            val bits = if (ok) info[10] and 0xFF.inv() else 0
+            if (bits == doorBits) return
+            hideDoor()
+            if (bits == 0) return
+            val name = doorNames["${(bits shr 16 and 255).toChar()}${(bits ushr 24).toChar()}"]
+            val text = when (bits shr 8 and 255) { 1 -> "ENTER" + (name?.let { "\n$it" } ?: ""); 2 -> "LEAVE"; else -> "RIDE" }
+            runCatching {
+                val view = label(text, 14f, Color.WHITE, true).apply {
+                    gravity = Gravity.CENTER; setPadding(dp(18), dp(9), dp(18), dp(9))
+                    background = GradientDrawable().apply { setColor(0xB3101010.toInt()); cornerRadius = dp(22).toFloat(); setStroke(maxOf(1, dp(1)), 0x99FFFFFF.toInt()) }
+                    setOnClickListener { hideDoor(); doorAfter = System.currentTimeMillis() + 5000; GuestNatives.rioMenuCommand(36, 0f, 0f, 0f, null) }
+                }
+                door = PopupWindow(view, WindowManager.LayoutParams.WRAP_CONTENT, WindowManager.LayoutParams.WRAP_CONTENT, false).apply {
+                    isTouchable = true; isClippingEnabled = false; isSplitTouchEnabled = true
+                    showAtLocation(activity.window.decorView, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL, 0, dp(46))
+                }
+                doorBits = bits
+            }.onFailure { door = null }
+        }
+    }
     val padCamera get() = prefs.getFloat("padcam", 1f)
     private fun number(i: Int) = Float.fromBits(info[i])
     private fun hour(): String { val h = number(5); return String.format(Locale.US, "%02d:%02d", h.toInt(), ((h - h.toInt()) * 60).toInt()) }
@@ -564,7 +598,7 @@ class ModMenu(private val activity: Activity, private val host: Host) {
         confirming = null
     }
 
-    fun destroy() { close(); hideMeter(); landing(); runCatching { camera?.dismiss() }; camera = null; runCatching { mark?.dismiss() }; mark = null }
+    fun destroy() { close(); hideMeter(); ui.removeCallbacks(doorBeat); hideDoor(); landing(); runCatching { camera?.dismiss() }; camera = null; runCatching { mark?.dismiss() }; mark = null }
 
     private val beat = object : Runnable {
         override fun run() {

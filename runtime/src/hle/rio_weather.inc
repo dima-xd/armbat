@@ -15,6 +15,7 @@ unsigned stamp = 1;                                                    // moves 
 Sky now{0.25f, 0, 0, 0.3f}, to{0.25f, 0, 0, 0.3f}, front{0.25f, 0, 0, 0.3f};
 float wet = 0, dark = 0, shade = 0, gust = 1;
 float flash = 0, covered = 0, drift = 0;
+bool indoors = false;   // inside a house: no drops (they fell in the nightclub, 28 Dec)
 bool off = false;
 std::mt19937 dice{std::random_device{}()};
 std::atomic<float> loud{0.0f};                                         // rain for the ear
@@ -216,6 +217,7 @@ void Step(const float* sky, float lamps, bool roof, bool room, const float* cam,
     const float dry = covered > 0.5f ? 0.0f : 1.0f;
     go(wet, now.rain > 0.06f ? std::min(1.0f, 0.35f + now.rain * 1.1f) : 0.0f, 22, 200 * (off ? 0.02f : 1.0f));          // the streets dry slowly
     covered += std::clamp((roof ? 1.0f : 0.0f) - covered, -dt * 3, dt * 3);
+    indoors = room;
     rio_sound::hall = room ? 0.25f : 0.75f * covered;
     drift = std::fmod(drift + dt * (0.25f + 2.2f * now.wind), 40000.0f);
     if (now.rain > 0.72f && now.wind > 0.6f && !off) {
@@ -430,7 +432,7 @@ void Draw(const float* cam, const float* view, const float* proj, bool sky_part)
         whole(cu[6], 7);
         draw(4, 0, 3);
     }
-    const float rain = std::min(1.0f, now.rain * gust) * (1.0f - covered);
+    const float rain = indoors ? 0.0f : std::min(1.0f, now.rain * gust) * (1.0f - covered);
     if (!sky_part && rain > 0.02f) {
         use(drops);
         matrix(ru[0], 1, 0, view); matrix(ru[1], 1, 0, proj);
