@@ -44,7 +44,10 @@ enum class Mode : int {
 };
 
 // The initial mode. Runtime changes go through SetMode and apply at the next frame.
-void Configure(int mode);
+// `downscaled` means the guest frame is larger than the view, so the effect is skipped.
+void Configure(int mode, bool downscaled = false);
+// Updates the view scale until the first frame is taken over.
+void SetDownscaled(bool downscaled);
 void SetMode(int mode);
 Mode Current();
 bool Enabled();

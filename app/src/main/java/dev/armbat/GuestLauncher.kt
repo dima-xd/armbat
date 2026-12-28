@@ -1433,6 +1433,7 @@ class GuestLauncher(
             child.scaleY = factor
             child.translationX = shiftX
             child.translationY = shiftY
+            GuestNatives.imageDownscaled(factor < 1f)
             ArmbatLog.i(TAG, "guest surface ${virtualWidth}x$virtualHeight at ${factor}x, shift $shiftX,$shiftY")
             alignLayers()
         }

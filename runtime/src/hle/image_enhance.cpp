@@ -112,6 +112,14 @@ constexpr int kEglSampleBuffers = 0x3032;
 constexpr float kSharpness = 0.5f;
 constexpr float kPeak = -1.0f / (8.0f - 3.0f * kSharpness);
 
+const char* const kCopyFragmentSource =
+    "precision mediump float;\n"
+    "varying vec2 v_uv;\n"
+    "uniform sampler2D u_frame;\n"
+    "void main() {\n"
+    "    gl_FragColor = texture2D(u_frame, v_uv);\n"
+    "}\n";
+
 const char* const kVertexSource =
     "attribute vec2 a_pos;\n"
     "varying vec2 v_uv;\n"
@@ -931,6 +939,7 @@ struct Smaa {
 struct Effect {
     Program sharpen;
     Program xbrz;
+    Program copy;
     Smaa smaa;
     // Positions live in a buffer so the pointer stays valid under a bound VAO.
     unsigned triangle = 0;
@@ -964,6 +973,9 @@ struct State {
 State g_state;
 // Pending mode from the UI thread; -1 means no request. Applied on the GL thread.
 std::atomic<int> g_pending{-1};
+// Set by the host view layout as the actual view scale changes.
+std::mutex g_scale_mutex;
+std::atomic<bool> g_downscaled{false};
 
 Mode ParseMode(int mode) {
     if (mode == static_cast<int>(Mode::Sharpen)) {
@@ -1001,7 +1013,10 @@ void ApplyPendingMode() {
         return;
     }
     g_state.mode = next;
-    ARMBAT_LOG_INFO("Armbat", "image: output %s", ModeName(next));
+    const char* skip =
+        g_downscaled.load(std::memory_order_acquire) && next != Mode::Off
+            ? " (downscaled, skipped)" : "";
+    ARMBAT_LOG_INFO("Armbat", "image: output %s%s", ModeName(next), skip);
 }
 
 // Client version of the context this thread made current, as the guest asked
@@ -1326,6 +1341,13 @@ void DrawBlend(Gl& gl, const Smaa& smaa, unsigned triangle, unsigned texture, in
 // Draws the configured effect from `texture` into the window, which the caller
 // has already bound. SMAA leaves that binding alone: it renders its two
 // intermediate frames into targets of its own and ends by drawing into zero.
+void DrawCopy(Gl& gl, const Program& program, unsigned triangle, unsigned texture, int x,
+              int y, int width, int height) {
+    BeginPass(gl, program, x, y, width, height);
+    BindSampler(gl, 0, program.frame, texture);
+    EndPass(gl, triangle);
+}
+
 void DrawEffect(Gl& gl, const Effect& effect, unsigned texture, int x, int y, int width,
                 int height) {
     if (g_state.mode == Mode::Sharpen) {
@@ -1464,8 +1486,16 @@ bool EnsureTarget(Gl& gl) {
     if (target.ready) {
         // A deleted object cannot stay bound; the caller binds the new frame
         // right after this returns.
+        const unsigned old_framebuffer = target.framebuffer;
         gl.BindFramebuffer(kFramebuffer, 0);
         ReleaseTarget(gl, target);
+        if (saved.framebuffer == static_cast<int>(old_framebuffer)) {
+            saved.framebuffer = 0;
+        }
+    }
+    if (!Enabled()) {
+        Restore(gl, saved);
+        return false;
     }
     const bool built = BuildTarget(gl, target, width, height, g_state.depth_bits,
                                    g_state.stencil_bits);
@@ -1696,6 +1726,23 @@ bool EnsureTriangle(Gl& gl, Effect& effect) {
     return effect.triangle != 0;
 }
 
+bool EnsureCopy(Gl& gl, Effect& effect) {
+    if (!EnsureTriangle(gl, effect)) {
+        return false;
+    }
+    if (effect.copy.tried) {
+        return effect.copy.id != 0;
+    }
+    effect.copy.tried = true;
+    const unsigned id = LinkProgram(gl, kCopyFragmentSource, "copy");
+    if (id == 0) {
+        return false;
+    }
+    effect.copy.id = id;
+    effect.copy.frame = gl.GetUniformLocation(id, "u_frame");
+    return true;
+}
+
 // Whether the effect the user chose is ready to draw.
 bool EnsureEffect(Gl& gl, Effect& effect, int width, int height) {
     if (!EnsureTriangle(gl, effect)) {
@@ -1710,10 +1757,51 @@ bool EnsureEffect(Gl& gl, Effect& effect, int width, int height) {
     return EnsureSmaa(gl, effect.smaa, width, height);
 }
 
+// Presents the target's last frame if it was bound, then stops redirecting.
+void FlushAndRelease(Gl& gl, Target& target, Effect& effect) {
+    if (!target.ready) {
+        return;
+    }
+    int bound = 0;
+    gl.GetIntegerv(kFramebufferBinding, &bound);
+    if (static_cast<unsigned>(bound) == target.framebuffer) {
+        bool presented = false;
+        if (g_state.mode != Mode::Off &&
+            EnsureEffect(gl, effect, target.width, target.height)) {
+            const int units = g_state.mode == Mode::Smaa ? 3 : 1;
+            DrawState saved;
+            Capture(gl, saved, units);
+            gl.BindFramebuffer(kFramebuffer, 0);
+            DrawEffect(gl, effect, target.color, 0, 0, target.width, target.height);
+            saved.framebuffer = 0;
+            Restore(gl, saved, units);
+            presented = true;
+        }
+        if (!presented && EnsureCopy(gl, effect)) {
+            DrawState saved;
+            Capture(gl, saved);
+            gl.BindFramebuffer(kFramebuffer, 0);
+            DrawCopy(gl, effect.copy, effect.triangle, target.color, 0, 0, target.width,
+                     target.height);
+            saved.framebuffer = 0;
+            Restore(gl, saved);
+            presented = true;
+        }
+        if (!presented) {
+            gl.BindFramebuffer(kFramebuffer, 0);
+        }
+    }
+    ReleaseTarget(gl, target);
+}
+
 }  // namespace
 
-void Configure(int mode) {
+void Configure(int mode, bool downscaled) {
     g_pending.store(-1, std::memory_order_release);
+    {
+        const std::lock_guard lock(g_scale_mutex);
+        g_downscaled.store(downscaled, std::memory_order_release);
+    }
     const Mode next = ParseMode(mode);
     if (next == g_state.mode) {
         return;
@@ -1721,7 +1809,21 @@ void Configure(int mode) {
     g_state.mode = next;
     // The one line that says what the run does with the frame, for the case
     // where the library and the container disagree about the setting.
-    ARMBAT_LOG_INFO("Armbat", "image: output %s", ModeName(next));
+    const char* skip = downscaled && next != Mode::Off ? " (downscaled, skipped)" : "";
+    ARMBAT_LOG_INFO("Armbat", "image: output %s%s", ModeName(next), skip);
+}
+
+void SetDownscaled(bool downscaled) {
+    bool log_skip = false;
+    {
+        const std::lock_guard lock(g_scale_mutex);
+        const bool changed =
+            g_downscaled.exchange(downscaled, std::memory_order_acq_rel) != downscaled;
+        log_skip = changed && downscaled;
+    }
+    if (log_skip) {
+        ARMBAT_LOG_INFO("Armbat", "image: output effect skipped on downscaled surface");
+    }
 }
 
 void SetMode(int mode) {
@@ -1733,7 +1835,7 @@ Mode Current() {
 }
 
 bool Enabled() {
-    return g_state.mode != Mode::Off;
+    return g_state.mode != Mode::Off && !g_downscaled.load(std::memory_order_acquire);
 }
 
 namespace {
@@ -1840,7 +1942,15 @@ void ReportEs1() {
 
 void Present(void* /*display*/, void* surface) {
     ApplyPendingMode();
+    Gl& gl = Table();
+    if (!gl.ok) {
+        return;
+    }
     if (!Enabled()) {
+        if (g_state.target.ready && surface != nullptr && surface == g_state.surface &&
+            g_state.owner == std::this_thread::get_id()) {
+            FlushAndRelease(gl, g_state.target, g_state.effect);
+        }
         return;
     }
     // The context version is judged before the surface: a guest that never made
@@ -1852,10 +1962,6 @@ void Present(void* /*display*/, void* surface) {
         return;
     }
     if (surface == nullptr || surface != g_state.surface) {
-        return;
-    }
-    Gl& gl = Table();
-    if (!gl.ok) {
         return;
     }
     // The frame is built here and not at eglMakeCurrent, which is where this
@@ -1948,9 +2054,6 @@ bool ContextIsModern(Gl& gl) {
 void PresentNow() {
     perf::RecordFrame();
     ApplyPendingMode();
-    if (!Enabled()) {
-        return;
-    }
     // Re-entrancy is not a defensive nicety here: a nested call would capture
     // state that belongs to the pass and copy the picture it is drawing.
     if (t_presenting) {
@@ -1958,6 +2061,13 @@ void PresentNow() {
     }
     Gl& gl = Table();
     if (!gl.ok || EglTable().GetCurrentContext == nullptr) {
+        return;
+    }
+    if (!Enabled()) {
+        JavaWindow* const window = FindJavaWindow();
+        if (window != nullptr && window->target.ready) {
+            FlushAndRelease(gl, window->target, window->effect);
+        }
         return;
     }
     JavaWindow* const window = FindJavaWindow(true);
@@ -2033,10 +2143,14 @@ void PresentNow() {
     if (width != target.width || height != target.height) {
         // The window changed size, a rotation most likely. The target is rebuilt
         // on the next frame; this one stays the size it was drawn at.
+        const unsigned old_framebuffer = target.framebuffer;
         DrawState saved;
         Capture(gl, saved);
         gl.BindFramebuffer(kFramebuffer, 0);
         ReleaseTarget(gl, target);
+        if (saved.framebuffer == static_cast<int>(old_framebuffer)) {
+            saved.framebuffer = 0;
+        }
         Restore(gl, saved);
         return;
     }

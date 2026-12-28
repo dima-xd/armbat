@@ -1636,6 +1636,12 @@ Java_dev_armbat_GuestNatives_imageEnhance(JNIEnv* env, jclass /*self*/, jint mod
 }
 
 extern "C" JNIEXPORT void JNICALL
+Java_dev_armbat_GuestNatives_imageDownscaled(JNIEnv* /*env*/, jclass /*self*/,
+                                             jboolean downscaled) {
+    armbat::image::SetDownscaled(downscaled == JNI_TRUE);
+}
+
+extern "C" JNIEXPORT void JNICALL
 Java_dev_armbat_GuestNatives_imageMode(JNIEnv* /*env*/, jclass /*self*/, jint mode) {
     armbat::image::SetMode(mode);
 }

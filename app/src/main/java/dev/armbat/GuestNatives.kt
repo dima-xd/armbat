@@ -463,6 +463,9 @@ internal object GuestNatives {
      */
     external fun imageEnhance(mode: Int, probePath: String)
 
+    /** Tells native whether the host view downscales the guest surface. */
+    external fun imageDownscaled(downscaled: Boolean)
+
     /** Switches the post-processing pass at the next frame without relaunching. */
     external fun imageMode(mode: Int)
 
