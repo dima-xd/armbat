@@ -143,15 +143,15 @@ class ModMenu(private val activity: Activity, private val host: Host) {
     /**
      * Picture quality. files/rio_quality, "scale mip who", is read when the game starts; "hand" or "max" = chosen here, so the game does not
      * change it by itself, no file = automatic. detail (key 4096) is the distance factor for near models, smaller = further; pool (key 88) is
-     * the room for them, 76 how far small things are drawn, 92 how far the city is looked at at all (60000 = 600 m), 4127 the trees (-1 = as in 2011). They live in files/rio_tune.txt. All of it stays until something else is picked.
+     * the room for them, 76 how far small things are drawn, 92 how far the city is looked at at all (60000 = 600 m), 4127 the trees (-1 = as in 2011), 212 and 228 how far away the near models are fetched (1/100 m). With 88 too small for that, trees and walls are missing (28 Dec). They live in files/rio_tune.txt. All of it stays until something else is picked.
      */
     private class Quality(val name: String, val file: String?, val tune: Map<String, String>, val streets: String? = null)
-    private val normal = mapOf("4096" to "1.0", "88" to "7680", "76" to "81000000", "4127" to "0", "4120" to "0", "92" to "60000")
+    private val normal = mapOf("4096" to "1.0", "88" to "7680", "76" to "81000000", "4127" to "0", "4120" to "0", "92" to "60000", "212" to "34000", "228" to "42000")
     private val qualities = listOf(
         Quality("Auto", null, normal),
         Quality("Low", "0.6 1 hand", normal + mapOf("4096" to "1.5", "76" to "18000000", "4127" to "-1", "4120" to "0.5", "92" to "15000"), "25"),
         Quality("Medium", "0.8 0 hand", normal + mapOf("4120" to "0.5")), Quality("High", "1.0 0 hand", normal),
-        Quality("Max", "1.0 0 max", normal + mapOf("4096" to "0.6", "88" to "15360")),
+        Quality("Max", "1.0 0 max", normal + mapOf("4096" to "0.6", "88" to "30720", "212" to "50000", "228" to "58000")),   // GuestActivity brings older files up to this
     )
     private fun text(name: String) = runCatching { File(activity.filesDir, name).readText().trim() }.getOrNull()
     private fun put(name: String, text: String?) { val f = File(activity.filesDir, name); if (text == null) f.delete() else f.writeText(text + "\n") }
@@ -213,7 +213,7 @@ class ModMenu(private val activity: Activity, private val host: Host) {
             val steps = listOf("0.5", "0.6", "0.7", "0.8", "1.0"); val (scale, mip) = picture(); picture(steps[(steps.indexOf(scale) + 1) % steps.size], mip)
         },
         Item("🖥", "Textures", value = { if (picture()[1] == "0") "Full" else "Half" }) { val (scale, mip) = picture(); picture(scale, if (mip == "0") "1" else "0") },
-        setting("🖥", "Near buildings", "88", false, "Normal" to "7680", "Everything sharp" to "15360"),
+        setting("🖥", "Near buildings", "88", false, "Normal" to "7680", "Everything sharp" to "15360", "Everything, further" to "30720"),
         cycle("📱", "Frame rate", listOf("Auto" to 0f, "60" to 60f, "30" to 30f)) { host.frameRate(if (it == 0f) null else it.toInt()) },
         Item("🎯", "Show fps", value = { if (prefs.getBoolean("meter_fps", false)) "ON" else "OFF" }) { flip("meter_fps") },
         Item("🔥", "Show heat", value = { if (prefs.getBoolean("meter_heat", false)) "ON" else "OFF" }) { flip("meter_heat") },
