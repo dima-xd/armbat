@@ -432,7 +432,8 @@ add_custom_command(
     COMMAND "${CMAKE_COMMAND}" -E make_directory "${_shim_work}/lib"
     COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/tools/gen_platform_shims.py"
             --ndk "${ANDROID_NDK}" --out "${_shim_work}" ${_shim_libraries}
-    DEPENDS "${PROJECT_SOURCE_DIR}/tools/gen_platform_shims.py" ${_shim_stub_deps}
+    DEPENDS "${PROJECT_SOURCE_DIR}/tools/gen_platform_shims.py"
+            "${PROJECT_SOURCE_DIR}/tools/gl.xml" ${_shim_stub_deps}
     COMMENT "Building the guest platform shim libraries"
     VERBATIM
 )

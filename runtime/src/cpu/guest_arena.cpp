@@ -25,7 +25,88 @@ std::uint64_t PageShift(std::uint64_t page_size) {
     return shift;
 }
 
+struct ThreadReadLock {
+    const GuestArena* arena = nullptr;
+    std::shared_mutex* mutex = nullptr;
+    std::shared_lock<std::shared_mutex> lock;
+    unsigned depth = 0;
+};
+
+// Recursive read leases on one thread share the outermost shared_lock.
+thread_local std::vector<ThreadReadLock> g_read_locks;
+
+void AcquireThreadReadLock(const GuestArena* arena, std::shared_mutex* mutex) {
+    for (ThreadReadLock& entry : g_read_locks) {
+        if (entry.arena == arena) {
+            if (entry.depth == 0) {
+                entry.lock = std::shared_lock<std::shared_mutex>(*mutex);
+            }
+            ++entry.depth;
+            return;
+        }
+    }
+    g_read_locks.push_back(
+        ThreadReadLock{arena, mutex, std::shared_lock<std::shared_mutex>(*mutex), 1});
+}
+
+void ReleaseThreadReadLock(const GuestArena* arena) {
+    for (ThreadReadLock& entry : g_read_locks) {
+        if (entry.arena == arena) {
+            if (entry.depth > 0) {
+                --entry.depth;
+            }
+            if (entry.depth == 0) {
+                entry.lock.unlock();
+            }
+            return;
+        }
+    }
+}
+
+void ForgetThreadReadLocks(const GuestArena* arena) {
+    std::erase_if(g_read_locks, [&](const ThreadReadLock& entry) {
+        return entry.arena == arena;
+    });
+}
+
 }  // namespace
+
+GuestArena::ReadLease::~ReadLease() { Release(); }
+
+GuestArena::ReadLease::ReadLease(ReadLease&& other) noexcept
+    : arena_(other.arena_), data_(other.data_), ok_(other.ok_), active_(other.active_) {
+    other.arena_ = nullptr;
+    other.data_ = nullptr;
+    other.active_ = false;
+}
+
+GuestArena::ReadLease& GuestArena::ReadLease::operator=(ReadLease&& other) noexcept {
+    if (this != &other) {
+        Release();
+        arena_ = other.arena_;
+        data_ = other.data_;
+        ok_ = other.ok_;
+        active_ = other.active_;
+        other.arena_ = nullptr;
+        other.data_ = nullptr;
+        other.active_ = false;
+    }
+    return *this;
+}
+
+void GuestArena::ReadLease::Release() {
+    if (active_ && arena_ != nullptr) {
+        arena_->ReleaseReadLock();
+    }
+    arena_ = nullptr;
+    data_ = nullptr;
+    ok_ = false;
+    active_ = false;
+}
+
+void GuestArena::AcquireReadLock() { AcquireThreadReadLock(this, &ranges_mutex_); }
+
+void GuestArena::ReleaseReadLock() { ReleaseThreadReadLock(this); }
 
 GuestArena::GuestArena(std::uint64_t size)
     : size_(size), page_size_(PageSize()), page_shift_(PageShift(page_size_)) {
@@ -46,9 +127,81 @@ GuestArena::GuestArena(std::uint64_t size)
 }
 
 GuestArena::~GuestArena() {
+    ForgetThreadReadLocks(this);
     if (base_ != nullptr) {
         munmap(base_, static_cast<std::size_t>(size_));
     }
+}
+
+GuestArena::ReadLease GuestArena::LockForRead() {
+    ReadLease lease;
+    if (!Ok()) {
+        return lease;
+    }
+    AcquireReadLock();
+    lease.arena_ = this;
+    lease.active_ = true;
+    lease.ok_ = true;
+    return lease;
+}
+
+GuestArena::ReadLease GuestArena::Lease(std::uint32_t address, std::uint64_t length) {
+    ReadLease lease;
+    if (address == 0 || length == 0) {
+        lease.ok_ = true;
+        return lease;
+    }
+    if (!Ok() || address >= size_ || length > size_ - address) {
+        return lease;
+    }
+    AcquireReadLock();
+    lease.arena_ = this;
+    lease.active_ = true;
+    if (!IsMapped(address, length)) {
+        lease.Release();
+        return lease;
+    }
+    lease.data_ = base_ + address;
+    lease.ok_ = true;
+    return lease;
+}
+
+GuestArena::ReadLease GuestArena::LeaseString(std::uint32_t address,
+                                              std::uint64_t max_length) {
+    ReadLease lease;
+    if (address == 0) {
+        lease.ok_ = true;
+        return lease;
+    }
+    if (!Ok() || address >= size_ || pages_ == nullptr || max_length == 0) {
+        return lease;
+    }
+    AcquireReadLock();
+    lease.arena_ = this;
+    lease.active_ = true;
+    std::uint64_t cursor = address;
+    const std::uint64_t limit =
+        std::min<std::uint64_t>(size_, static_cast<std::uint64_t>(address) + max_length);
+    while (cursor < limit) {
+        const std::uint64_t page = cursor >> page_shift_;
+        const std::uint8_t state = pages_[page].load(std::memory_order_acquire);
+        if (state != kPageReadWrite && state != kPageReadOnly) {
+            lease.Release();
+            return lease;
+        }
+        const std::uint64_t page_end = (page + 1) << page_shift_;
+        const std::uint64_t run_end = std::min(limit, std::min<std::uint64_t>(page_end, size_));
+        const char* chunk = reinterpret_cast<const char*>(base_ + cursor);
+        const std::size_t take = static_cast<std::size_t>(run_end - cursor);
+        if (std::memchr(chunk, '\0', take) != nullptr) {
+            lease.data_ = base_ + address;
+            lease.ok_ = true;
+            return lease;
+        }
+        cursor = run_end;
+    }
+    lease.Release();
+    return lease;
 }
 
 bool GuestArena::Map(std::uint32_t addr, std::uint64_t len) {

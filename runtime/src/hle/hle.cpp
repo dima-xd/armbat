@@ -219,6 +219,17 @@ std::byte* HleCall::Mapped(std::uint32_t address, std::size_t length) {
     return reinterpret_cast<std::byte*>(arena_.Ptr(address));
 }
 
+GuestArena::ReadLease HleCall::Lease(std::uint32_t address, std::uint64_t length) {
+    return arena_.Lease(address, length);
+}
+
+GuestArena::ReadLease HleCall::LeaseString(std::uint32_t address,
+                                           std::uint64_t max_length) {
+    return arena_.LeaseString(address, max_length);
+}
+
+GuestArena::ReadLease HleCall::LockForRead() { return arena_.LockForRead(); }
+
 struct HleRegistry::DispatchGate {
     std::mutex mutex;
     std::condition_variable idle;

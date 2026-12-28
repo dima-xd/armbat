@@ -13,6 +13,8 @@
 #include <unordered_set>
 #include <vector>
 
+#include "armbat/guest_arena.h"
+
 namespace armbat {
 
 class A32Machine;
@@ -59,6 +61,12 @@ public:
 
     // Host view of a mapped guest range, or nullptr when it is not mapped.
     std::byte* Mapped(std::uint32_t address, std::size_t length);
+
+    // Validated guest range that stays locked through the host call.
+    GuestArena::ReadLease Lease(std::uint32_t address, std::uint64_t length);
+    GuestArena::ReadLease LeaseString(std::uint32_t address,
+                                      std::uint64_t max_length = 64ull << 20);
+    GuestArena::ReadLease LockForRead();
 
     // The machine that executed the trap. A handler that has to call back into
     // guest code (pthread_once) needs it.

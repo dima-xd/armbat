@@ -34,6 +34,35 @@ public:
     bool Ok() const { return base_ != nullptr; }
     const char* Error() const { return error_; }
 
+    // Keeps the range tables locked while a host call reads or writes guest memory.
+    class ReadLease {
+    public:
+        ReadLease() = default;
+        ~ReadLease();
+        ReadLease(ReadLease&& other) noexcept;
+        ReadLease& operator=(ReadLease&& other) noexcept;
+        ReadLease(const ReadLease&) = delete;
+        ReadLease& operator=(const ReadLease&) = delete;
+
+        bool ok() const { return ok_; }
+        std::byte* data() const { return data_; }
+
+    private:
+        friend class GuestArena;
+        void Release();
+        GuestArena* arena_ = nullptr;
+        std::byte* data_ = nullptr;
+        bool ok_ = false;
+        bool active_ = false;
+    };
+
+    // Locks the arena and validates [address, address+length) before use.
+    ReadLease Lease(std::uint32_t address, std::uint64_t length);
+    // Locks the arena and validates a NUL-terminated string in guest memory.
+    ReadLease LeaseString(std::uint32_t address, std::uint64_t max_length = 64ull << 20);
+    // Locks the arena without validating a range, for callers that check several ranges.
+    ReadLease LockForRead();
+
     std::byte* Base() const { return base_; }
     std::uint64_t Size() const { return size_; }
 
@@ -131,6 +160,9 @@ public:
     const std::byte* Ptr(std::uint32_t addr) const { return base_ + addr; }
 
 private:
+    friend class ReadLease;
+    void AcquireReadLock();
+    void ReleaseReadLock();
     void Normalize();
     static void NormalizeRanges(
         std::vector<std::pair<std::uint64_t, std::uint64_t>>& ranges);
