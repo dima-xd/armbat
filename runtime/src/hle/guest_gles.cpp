@@ -6,6 +6,7 @@
 #include "rio_round.h"
 #include "rio_sheets.h"
 #include "rio_umbrella.h"
+#include "rio_posts.h"
 #include "rio_roofs.h"
 #include "rio_budget.h"
 #include "armbat/log.h"
@@ -2805,6 +2806,8 @@ std::string RioFile(const char* name);
 std::atomic<bool> rio_clean{false};
 bool rio_dome = false, rio_dome_mask = true;   // between the marks 64 and 32: what the game asks of glDepthMask waits
 bool rio_past_world = false;            // the world of this picture is drawn, what follows is the game's buttons
+bool rio_posts_on = true;                                         // files/rio_posts: 0 = no sharp shadows of lampposts
+bool RioPostsOn() { return rio_posts_on; }
 void RioSheetsFrame();
 void RioBudgetFrame(float target) {     // the frame thread, once a frame
     RioSheetsFrame();
@@ -2831,6 +2834,7 @@ void RioBudgetFrame(float target) {     // the frame thread, once a frame
             std::fclose(f);
         }
         rio_budget_fixed = value;
+        { std::FILE* f = std::fopen(RioFile("rio_posts").c_str(), "r"); int on = 1; if (f != nullptr) { if (std::fscanf(f, "%d", &on) != 1) on = 1; std::fclose(f); } rio_posts_on = on != 0; }
         { std::FILE* f = std::fopen(RioFile("rio_clean").c_str(), "r"); rio_clean = f != nullptr; if (f != nullptr) std::fclose(f); }
         if (std::FILE* f = std::fopen(RioFile("rio_record").c_str(), "r")) {
             int seconds = 0;
@@ -3851,7 +3855,7 @@ std::vector<Program> programs;
 float light[4] = {1.0f, 1.0f, 1.0f, 0.0f};   // sea r g b, lamps
 constexpr const char* kLamp = "rioLamp";
 constexpr const char* kMark = "rioAir";
-constexpr const char* kAir = "uniform highp vec4 rioAir[27];\n#define rioLamp rioAir[3].x\n#define rioSeaLight rioAir[2]\n";
+constexpr const char* kAir = "uniform highp vec4 rioAir[43];\n#define rioLamp rioAir[3].x\n#define rioSeaLight rioAir[2]\n";
 
 // Streets and houses: the painted night light holds lamplight (orange) and
 // moonlight (blue) in one picture, and the night's darkening took both down.
@@ -3874,9 +3878,11 @@ bool PatchLamps(std::string& source) {
                  "clamp(lmpercentage0.g / (lmpercentage0.g + lmpercentage1.g + 0.001), 0.0, 1.0));"
                : "rioGlow(texture2D(LightMapSampler, vTexCoord1).rgb);";
     if (two) add += "\n#ifdef CM\n\tcolor.rgb += Diffuse.rgb * NightColor * rioLamp * 0.8;\n#endif\n";
+    // How much of the sun reaches this spot, out of the light picture: shade lies below 0.34, sun above 0.5 (all hours, all districts). For the shadows of posts, rioPosts.
+    add += two ? "\n\trioLit = smoothstep(0.34, 0.52, lmcolor.g / max(lmpercentage0.g + lmpercentage1.g, 0.01));" : "\n\trioLit = smoothstep(0.34, 0.52, lmcolor.g / max(lmpercentage0.g, 0.01));";
     source.replace(at, end.size(), add);
     source.insert(main,
-                  std::string(kAir) +
+                  std::string(kAir) + "mediump float rioLit;\n"
                   "mediump vec3 rioGlow(mediump vec3 c) {\n"
                   "  mediump float w = clamp((c.r - c.b) * 3.0, 0.0, 1.0);\n"
                   "  return (sqrt(c) * 0.55 + c * 0.45) * vec3(0.95, 0.8, 0.57) * (w * (2.0 - w) * rioLamp);\n"
@@ -3978,6 +3984,7 @@ bool Patch(std::string& source) {
     if (lamps || car) end += "    if (rioAir[3].y > 0.01) c = rioWet(c);\n";
     else if (!sea) end += "    c *= 1.0 - 0.30 * rioAir[3].y;\n";                        // clothes, hair and leaves: soaked cloth is darker
     if (!sea) end += "#ifndef AB\n    if (rioAir[18].z > -90000.0) c *= rioShade();\n#endif\n";
+    if (lamps) end += "#ifndef AB\n    if (rioAir[27].w > 0.0 && rioLit > 0.02 && rioD.w < 9000.0) c *= rioPosts();\n#endif\n";
     if (!sea) end += "#ifndef AB\n    if (rioAir[9].w > 0.0) c = rioBeams(c);\n#endif\n";
     // rioAir[8].w = how rich the colours are (files/rio_look): by day more depth between light and shade, sunlight warm, shade cool, pale colours
     // stronger; at night only the colours, or the dark would swallow the streets. Done here it costs no extra pass over the picture.
@@ -4021,6 +4028,7 @@ bool Patch(std::string& source) {
   return 1.0 - dark * s.z;
 }
 )";
+    if (lamps) before += rio_posts::kShader;
     if (!sea) before += R"(mediump vec3 rioBeams(mediump vec3 c) {
   mediump float sum = 0.0;
   for (int i = 0; i < 4; i++) {
@@ -4184,7 +4192,7 @@ void Used(unsigned int id) {
     rio_weather::air[34] = shine;
     rio_weather::air[35] = look;
     std::copy(own, own + 4, rio_weather::air + 68);
-    set(program->location, 27, rio_weather::air);
+    set(program->location, 43, rio_weather::air);
 }
 
 }  // namespace rio_sea
@@ -4824,6 +4832,7 @@ void RegisterGlesFunctions(HleRegistry& registry) {
             if ((look.on & 4u) != 0) rio_weather::Draw(look.cam, look.view, look.proj, false);
             if ((look.on & 4u) != 0) rio_weather::Step(rio_sea::light, rio_sea::light[3], (look.on & 8u) != 0 || rio_roofs::Over(look.cam[0], look.cam[1], look.cam[2]), (look.on & 16u) != 0, look.cam, look.view, look.proj);
             if ((look.on & 4u) != 0) rio_umbrella::Fill(rio_weather::air + 72, look.cam, rio_sun_hour, RioGrey(), rio_sun_hour > 0 && (look.on & 16u) == 0);
+            if ((look.on & 4u) != 0) rio_posts::Fill(rio_weather::air + 108, look.cam, rio_weather::air + 104, RioPostsOn());
             if ((look.on & 3u) != 0) RioField(raw);
             if ((look.on & 4u) != 0) RioPadTest(look.at);
             rio_past_world = rio_clean;                        // files/rio_clean: a picture without buttons, map and texts, for films; touches still work
