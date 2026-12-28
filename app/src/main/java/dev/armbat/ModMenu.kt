@@ -524,8 +524,9 @@ class ModMenu(private val activity: Activity, private val host: Host) {
             val view = meter?.contentView as? TextView
             if (view != null) { view.text = text; view.setTextColor(color); return }
             runCatching {
-                val fresh = label(text, 11f, color, true).apply { setShadowLayer(3f, 0f, 1f, Color.BLACK); alpha = 0.85f; setPadding(dp(6), dp(2), dp(6), dp(2)) }
-                meter = PopupWindow(fresh, WindowManager.LayoutParams.WRAP_CONTENT, WindowManager.LayoutParams.WRAP_CONTENT, false).apply {
+                val fresh = label(text, 11f, color, true).apply { setShadowLayer(3f, 0f, 1f, Color.BLACK); alpha = 0.85f; gravity = Gravity.CENTER }
+                meter = PopupWindow(fresh, dp(190),  // room for the longest line: the window does not grow with its text
+                    WindowManager.LayoutParams.WRAP_CONTENT, false).apply {
                     isTouchable = false
                     showAtLocation(activity.window.decorView, Gravity.TOP or Gravity.CENTER_HORIZONTAL, 0, dp(32))
                 }

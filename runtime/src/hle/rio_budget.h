@@ -7,8 +7,8 @@
 namespace armbat {
 struct RioBudget {
     struct Limits { int total, people, parked, driving; };
-    static constexpr int kMostDriving = 22;   // tools/pools.py makes the wheel and light pools for 32
-    static constexpr float kCrowd = 1.5f;     // above 1 = more than full: only while the processor has a third of the frame to spare, or asked for in the menu
+    static constexpr int kMostDriving = 24;   // tools/pools.py makes the wheel and light pools for 32
+    static constexpr float kCrowd = 1.5f;     // above 1 = more than full: only while the processor has a fifth of the frame to spare, or asked for in the menu
     float level = 0.5f;                       // 0 = weak phone, 0.5 = middle, 1 = full streets
     // One frame: time since the last one, processor time of the frame thread, time a frame should take (ms).
     // True once a second when a window ended.
@@ -35,10 +35,10 @@ struct RioBudget {
             }
         } else {
             bad_ = 0;
-            if (avg < 1.04f * target && work < (level >= 1.0f ? 0.70f : 0.80f) * target) ++good_;
-            else if (level > 1.0f && work > 0.82f * target) { good_ = 0; level = std::max(1.0f, level - 0.05f); } else good_ = 0;
+            if (avg < 1.04f * target && work < (level >= 1.0f ? 0.78f : 0.86f) * target) ++good_;
+            else if (level > 1.0f && work > 0.88f * target) { good_ = 0; level = std::max(1.0f, level - 0.05f); } else good_ = 0;
             if (level < 0.5f && avg < std::max(1.06f * target, 14.5f)) { good_ = std::max(good_, 0) + 1; if (good_ >= 2) { good_ = 0; level = std::min(level + 0.1f, 0.5f); } }   // back to the middle soon
-            else if (good_ >= 5) { good_ = 0; level = std::max(level, std::min({level + 0.05f, ceiling_, kCrowd})); }
+            else if (good_ >= 3) { good_ = 0; level = std::max(level, std::min({level + 0.05f, ceiling_, kCrowd})); }
         }
         return true;
     }
@@ -50,7 +50,7 @@ struct RioBudget {
         };
         Limits l{0, mix(10, 20, 30), mix(4, 10, 12), std::min(mix(6, 11, 17), kMostDriving)};
         if (driving) {                             // from behind the wheel the road counts, not the pavement: the same number, more of them cars
-            const int more = std::min({kMostDriving - l.driving, l.people / 3, 5});
+            const int more = std::min({kMostDriving - l.driving, l.people / 3, 7});
             l.driving += more; l.people -= more;
         }
         l.total = l.people + l.parked + l.driving + 2;
