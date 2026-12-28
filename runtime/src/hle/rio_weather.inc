@@ -10,7 +10,7 @@ namespace rio_weather {
 
 struct Sky { float cover, rain, fog, wind; };
 // 0-35 the air; from 36 on four pairs of headlights, two vectors each: place seen from the camera and strength (0 = no more), way and half the distance between the two
-float air[72] = {1, 1, 1, 0, 1, 1, 1, 0, 1, 1, 1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
+float air[108] = {1, 1, 1, 0, 1, 1, 1, 0, 1, 1, 1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
 //     0 colour + 1/cm, 1 light + most, 2 sky's light + seconds, 3 lamps, wet, rain now, seconds, 4-7 screen to world seen from the camera, 8 camera on a 40 m grid
 unsigned stamp = 1;                                                    // moves on with every picture: a program gets the numbers once in each
 Sky now{0.25f, 0, 0, 0.3f}, to{0.25f, 0, 0, 0.3f}, front{0.25f, 0, 0, 0.3f};

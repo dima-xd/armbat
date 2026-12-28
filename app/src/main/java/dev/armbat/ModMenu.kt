@@ -169,7 +169,7 @@ class ModMenu(private val activity: Activity, private val host: Host) {
     /** The preset all settings belong to, or null when something was changed by hand. */
     private fun quality(): Quality? = qualities.firstOrNull { q -> text("rio_quality") == q.file && q.tune.all { same(tuned(it.key), it.value) } && text("rio_budget") == q.streets }
     private fun quality(to: Quality) {
-        val done = runCatching { tune(to.tune); put("rio_quality", to.file); put("rio_budget", to.streets) }.isSuccess
+        val done = runCatching { tune(to.tune); put("rio_quality", to.file); put("rio_budget", to.streets); put("rio_models", if (to.name == "Low") "0" else null) }.isSuccess
         host.toast(if (done) "${to.name}: restart the game to see all of it" else "Could not save the quality")
     }
 
@@ -246,12 +246,12 @@ class ModMenu(private val activity: Activity, private val host: Host) {
         val all = parts.flatMap { it.second }
         val done = runCatching {
             if (on) {
-                prefs.edit().putString("new_parts", all.filter { it.isNew() }.joinToString("|") { it.name }).putString("new_look", text("rio_look")).putString("new_streets", text("rio_budget")).putString("new_feel", tuned("4099")).apply()
+                prefs.edit().putString("new_parts", all.filter { it.isNew() }.joinToString("|") { it.name }).putString("new_look", text("rio_look")).putString("new_weather", text("rio_weather")).putString("new_streets", text("rio_budget")).putString("new_feel", tuned("4099")).apply()
                 all.forEach { it.set(false) }
             } else {
                 val before = prefs.getString("new_parts", null)?.split('|')
                 all.forEach { it.set(before == null || it.name in before) }
-                if (before != null) { put("rio_look", prefs.getString("new_look", null)); put("rio_budget", prefs.getString("new_streets", null)); prefs.getString("new_feel", null)?.let { v -> tune(mapOf("4099" to v)) } }
+                if (before != null) { put("rio_look", prefs.getString("new_look", null)); if ("Weather" in before) put("rio_weather", prefs.getString("new_weather", null)); put("rio_budget", prefs.getString("new_streets", null)); prefs.getString("new_feel", null)?.let { v -> tune(mapOf("4099" to v)) } }
             }
         }.isSuccess
         host.toast(if (!done) "Could not change it" else if (on) "Vanilla: the game of 2011" else "The revival is back, as you had it")

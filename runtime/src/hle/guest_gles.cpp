@@ -4,6 +4,7 @@
 #include <android/log.h>
 
 #include "rio_round.h"
+#include "rio_umbrella.h"
 #include "rio_budget.h"
 #include "armbat/log.h"
 #include <dlfcn.h>
@@ -1239,14 +1240,18 @@ void Touched(const std::shared_ptr<GlesState>& state, unsigned int target) {
     const unsigned int name = target == 0x8893 ? state->element_buffer : target == 0x8892 ? state->array_buffer : 0;
     if (name != 0) ++versions[name];
 }
-struct Shape {
-    unsigned int array = 0, corners = 0, index = 0;
+struct Model {                 // what a mesh looks like with four times the triangles: worked out once
+    bool good = false;
+    rio_round::Plan plan;                    // for meshes that the game moves in its own memory: done again whenever they changed
+    std::vector<rio_round::Corner> corners;  // room to read into
+    unsigned int index = 0;
     int count = 0;
     std::uint32_t used = 0;
-    bool plain = false;    // could not be smoothed
 };
+struct Shape { unsigned int array = 0, corners = 0; int count = 0; std::uint64_t state = 0, model = 0; std::uint32_t used = 0; };
 struct Paint { int car = -1, place = -1, normal = -1, picture = -1; };
 std::unordered_map<std::uint64_t, Shape> shapes;
+std::unordered_map<std::uint64_t, Model> models;
 std::unordered_map<unsigned int, Paint> paints;
 void* context = nullptr;
 thread_local unsigned int program = 0;
@@ -1275,7 +1280,7 @@ bool Draw(HleCall& call, const std::shared_ptr<GlesState>& state, unsigned int m
         if (std::FILE* f = std::fopen(path.c_str(), "r")) { if (std::fscanf(f, "%d", &level) != 1) level = 1; std::fclose(f); }
     }
     if (level == 0) return false;
-    if (void* const here = CurrentEglContext(); here != context) { context = here; shapes.clear(); paints.clear(); }
+    if (void* const here = CurrentEglContext(); here != context) { context = here; shapes.clear(); models.clear(); paints.clear(); }
     static const auto uniform = Gl<int (*)(unsigned int, const char*)>("glGetUniformLocation");
     static const auto attrib = Gl<int (*)(unsigned int, const char*)>("glGetAttribLocation");
     static const auto draw = Gl<void (*)(unsigned int, int, unsigned int, const void*)>("glDrawElements");
@@ -1315,94 +1320,147 @@ bool Draw(HleCall& call, const std::shared_ptr<GlesState>& state, unsigned int m
         if (!parts[i].enabled || parts[i].type != 0x1406 || parts[i].size < kSize[i]) return false;
         if (parts[i].stride == 0) parts[i].stride = parts[i].size * 4;
     }
-    // What is drawn: for buffers their names and how often they were written, for the game's own memory a sample of what stands there
-    std::uint64_t key = 0x52494f;
-    const std::uint32_t head[] = {static_cast<std::uint32_t>(count), where, element, written[3], static_cast<std::uint32_t>(paint.place | paint.normal << 8 | paint.picture << 16)};
-    key = Mix(key, head, sizeof head);
+    // Which model: the triangles, and for buffers their names and how often they were written. Where: the place of the corners. State: for the game's own memory a sample of what stands there.
+    const bool moving = parts[0].buffer == 0;
+    if (moving && count < 900) return false;                 // the plain model for further away
+    std::uint64_t model_key = 0x52494f;
+    const std::uint32_t head[] = {static_cast<std::uint32_t>(count), where, element, written[3], static_cast<std::uint32_t>(paint.place | paint.normal << 8 | paint.picture << 16), moving ? 1u : 0u};
+    model_key = Mix(model_key, head, sizeof head);
     const std::uint16_t* index = nullptr;
-    std::vector<std::uint16_t> read;
     if (element == 0) {
         if ((where & 1) != 0) return false;
         index = reinterpret_cast<const std::uint16_t*>(call.Mapped(where, static_cast<std::size_t>(count) * 2));
         if (index == nullptr) return false;
-        for (int i = 0; i < count; i += 37) key = Mix(key ^ index[i], &i, 4);
+        for (int i = 0; i < count; i += 37) model_key = Mix(model_key ^ index[i], &i, 4);
     }
-    int last = 0;
-    bool scanned = false;
-    const auto scan = [&] { if (!scanned && index != nullptr) { for (int i = 0; i < count; ++i) last = std::max<int>(last, index[i]); scanned = true; } };
+    std::uint64_t key = model_key;
     for (int i = 0; i < 3; ++i) {
         const std::uint32_t one[] = {parts[i].pointer, parts[i].buffer, written[i], static_cast<std::uint32_t>(parts[i].stride)};
-        if (parts[i].buffer != 0) { key = Mix(key, one, sizeof one); continue; }
-        if (index == nullptr) return false;                 // triangles in a buffer, corners not: does not happen here
-        scan();
-        const auto* const data = reinterpret_cast<const std::byte*>(call.Mapped(parts[i].pointer, static_cast<std::size_t>(last) * parts[i].stride + kSize[i] * 4));
-        if (data == nullptr) return false;
-        for (int k = 0; k <= last; k += 5) key = Mix(key, data + static_cast<std::size_t>(k) * parts[i].stride, static_cast<std::size_t>(kSize[i]) * 4);
+        key = Mix(key, one, sizeof one);
+        if (parts[i].buffer != 0) model_key = Mix(model_key, one, sizeof one);
     }
     ++tick;
-    auto found = shapes.find(key);
-    if (found == shapes.end()) {
+    constexpr int kAt[3] = {0, 12, 24};
+    const auto read = [&](std::vector<rio_round::Corner>& to, bool all) {         // all = also what lies in buffers, which makes the driver wait: once for a model
+        const std::size_t n = to.size();
+        for (int i = 0; i < 3; ++i) {
+            if (parts[i].buffer != 0 && !all) continue;
+            const std::size_t length = (n - 1) * static_cast<std::size_t>(parts[i].stride) + kSize[i] * 4;
+            const std::byte* data = nullptr;
+            if (parts[i].buffer != 0) { bind(0x8892, parts[i].buffer); data = static_cast<const std::byte*>(map(0x8892, parts[i].pointer, static_cast<std::ptrdiff_t>(length), 1)); }
+            else data = reinterpret_cast<const std::byte*>(call.Mapped(parts[i].pointer, length));
+            if (data == nullptr) return false;
+            auto* out = reinterpret_cast<std::byte*>(to.data()) + kAt[i];
+            const std::size_t size = static_cast<std::size_t>(kSize[i]) * 4, step = static_cast<std::size_t>(parts[i].stride);
+            if (size == 12) for (std::size_t k = 0; k < n; ++k) std::memcpy(out + k * 32, data + k * step, 12);
+            else for (std::size_t k = 0; k < n; ++k) std::memcpy(out + k * 32, data + k * step, 8);
+            if (parts[i].buffer != 0) unmap(0x8892);
+        }
+        return true;
+    };
+    auto known_model = models.find(model_key);
+    static std::vector<rio_round::Corner> ready;
+    if (known_model == models.end()) {
         if (now - spent > std::chrono::milliseconds(8)) { spent = now; fresh = 0; }
         if (fresh >= 2) return false;                        // this picture still the plain one
         ++fresh;
-        if (shapes.size() >= 160) {
-            auto old = std::min_element(shapes.begin(), shapes.end(), [](const auto& a, const auto& b) { return a.second.used < b.second.used; });
-            if (old->second.array != 0) { unarray(1, &old->second.array); forget(1, &old->second.corners); forget(1, &old->second.index); }
-            shapes.erase(old);
-        }
-        Shape shape;
-        shape.plain = true;
-        rio_round::Mesh mesh;
-        bool good = true;
-        if (element != 0) {
-            read.resize(static_cast<std::size_t>(count));
-            const void* const p = map(0x8893, static_cast<std::ptrdiff_t>(where), static_cast<std::ptrdiff_t>(count) * 2, 1);
-            if (p != nullptr) { std::memcpy(read.data(), p, read.size() * 2); unmap(0x8893); index = read.data(); } else good = false;
-        }
-        if (good) {
-            scan();
-            mesh.stride = 32; mesh.place = 0; mesh.normal = 12;
-            mesh.corners.resize(static_cast<std::size_t>(last + 1) * 32);
-            mesh.index.assign(index, index + count);
-            for (int i = 0; i < 3 && good; ++i) {
-                const std::size_t length = static_cast<std::size_t>(last) * parts[i].stride + kSize[i] * 4;
-                const std::byte* data = nullptr;
-                if (parts[i].buffer != 0) { bind(0x8892, parts[i].buffer); data = static_cast<const std::byte*>(map(0x8892, parts[i].pointer, static_cast<std::ptrdiff_t>(length), 1)); }
-                else data = reinterpret_cast<const std::byte*>(call.Mapped(parts[i].pointer, length));
-                if (data == nullptr) { good = false; break; }
-                constexpr int kAt[3] = {0, 12, 24};
-                for (int k = 0; k <= last; ++k) std::memcpy(mesh.corners.data() + static_cast<std::size_t>(k) * 32 + kAt[i], data + static_cast<std::size_t>(k) * parts[i].stride, static_cast<std::size_t>(kSize[i]) * 4);
-                if (parts[i].buffer != 0) unmap(0x8892);
+        if (models.size() >= 200) {
+            auto old = std::min_element(models.begin(), models.end(), [](const auto& a, const auto& b) { return a.second.used < b.second.used; });
+            for (auto i = shapes.begin(); i != shapes.end();) {
+                if (i->second.model != old->first) { ++i; continue; }
+                unarray(1, &i->second.array); forget(1, &i->second.corners); i = shapes.erase(i);
             }
-            const int before = count / 3;
-            for (int round = before <= 200 ? 2 : before <= 4000 ? 1 : 0; good && round > 0; --round) good = rio_round::Round(mesh);
-            if (good && before <= 4000) {
-                shape.plain = false;
-                shape.count = static_cast<int>(mesh.index.size());
-                arrays(1, &shape.array); names(1, &shape.corners); names(1, &shape.index);
-                array(shape.array);
-                bind(0x8892, shape.corners);
-                fill(0x8892, static_cast<std::ptrdiff_t>(mesh.corners.size()), mesh.corners.data(), 0x88E4);
-                bind(0x8893, shape.index);
-                fill(0x8893, static_cast<std::ptrdiff_t>(mesh.index.size() * 2), mesh.index.data(), 0x88E4);
-                const int at[3] = {paint.place, paint.normal, paint.picture};
-                for (int i = 0; i < 3; ++i) { enable(static_cast<unsigned>(at[i])); pointer(static_cast<unsigned>(at[i]), kSize[i], 0x1406, 0, 32, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(i * 12))); }
-                array(0);
+            if (old->second.index != 0) forget(1, &old->second.index);
+            models.erase(old);
+        }
+        Model model;
+        std::vector<std::uint16_t> list;
+        if (index != nullptr) list.assign(index, index + count);
+        else if (const void* const p = map(0x8893, static_cast<std::ptrdiff_t>(where), static_cast<std::ptrdiff_t>(count) * 2, 1); p != nullptr) {
+            list.resize(static_cast<std::size_t>(count));
+            std::memcpy(list.data(), p, list.size() * 2);
+            unmap(0x8893);
+        }
+        const int before = count / 3;
+        if (!list.empty()) {
+            model.corners.resize(static_cast<std::size_t>(*std::max_element(list.begin(), list.end())) + 1);
+            model.good = model.corners.size() >= 3 && read(model.corners, true);
+            if (moving) model.good = model.good && rio_round::Make(model.corners.data(), static_cast<int>(model.corners.size()), list.data(), before, model.plan);
+            else for (int round = before <= 200 ? 2 : 1; model.good && round > 0; --round) {
+                for (auto& c : model.corners) c.n = rio_round::Unit(c.n);
+                model.good = rio_round::Make(model.corners.data(), static_cast<int>(model.corners.size()), list.data(), static_cast<int>(list.size()) / 3, model.plan);
+                if (!model.good) break;
+                std::vector<rio_round::Corner> out(static_cast<std::size_t>(model.plan.out()));
+                rio_round::Apply(model.plan, model.corners.data(), out.data());
+                model.corners = std::move(out);
+                list = std::move(model.plan.index);
+            }
+            if (model.good) {
+                const std::vector<std::uint16_t>& all = moving ? model.plan.index : list;
+                model.count = static_cast<int>(all.size());
+                names(1, &model.index);
+                bind(0x8893, model.index);
+                fill(0x8893, static_cast<std::ptrdiff_t>(all.size() * 2), all.data(), 0x88E4);
+                bind(0x8893, element);
             }
             static int said = 0;
-            if (said < 60) {
+            if (said < 80) {
                 ++said;
-                ARMBAT_LOG_INFO("RioModel", "%d triangles -> %zu, %d corners, from %s, %.2f ms%s", before, mesh.index.size() / 3, mesh.count(), parts[0].buffer != 0 ? "a buffer" : "memory",
-                                std::chrono::duration<double, std::milli>(Clock::now() - now).count(), shape.plain ? ", left as it is" : "");
+                ARMBAT_LOG_INFO("RioModel", "%d triangles -> %d, from %s, %.2f ms%s", before, model.count / 3, moving ? "memory" : "a buffer",
+                                std::chrono::duration<double, std::milli>(Clock::now() - now).count(), model.good ? "" : ", left as it is");
             }
         }
         bind(0x8892, bound);
-        found = shapes.emplace(key, shape).first;
+        known_model = models.emplace(model_key, std::move(model)).first;
     }
-    found->second.used = tick;
-    if (found->second.plain) return false;
-    array(found->second.array);
-    draw(4, found->second.count, 0x1403, nullptr);
+    Model& model = known_model->second;
+    model.used = tick;
+    if (!model.good) return false;
+    std::uint64_t state_now = 1;
+    if (moving) {
+        for (int i = 0; i < 3; ++i) {
+            if (parts[i].buffer != 0) continue;
+            const std::size_t n = model.corners.size();
+            const auto* const data = reinterpret_cast<const std::byte*>(call.Mapped(parts[i].pointer, (n - 1) * static_cast<std::size_t>(parts[i].stride) + kSize[i] * 4));
+            if (data == nullptr) return false;
+            for (std::size_t k = 0; k < n; k += 9) state_now = Mix(state_now, data + k * static_cast<std::size_t>(parts[i].stride), static_cast<std::size_t>(kSize[i]) * 4);
+        }
+    }
+    auto found = shapes.find(key);
+    if (found == shapes.end()) {
+        Shape shape;
+        if (shapes.size() >= 240) {                          // the one that was not seen for longest gives its buffers
+            auto old = std::min_element(shapes.begin(), shapes.end(), [](const auto& a, const auto& b) { return a.second.used < b.second.used; });
+            shape = old->second;
+            shapes.erase(old);
+        } else { arrays(1, &shape.array); names(1, &shape.corners); }
+        shape.state = 0; shape.model = model_key; shape.count = model.count;
+        array(shape.array);
+        bind(0x8892, shape.corners);
+        bind(0x8893, model.index);
+        const int at[3] = {paint.place, paint.normal, paint.picture};
+        for (int i = 0; i < 3; ++i) { enable(static_cast<unsigned>(at[i])); pointer(static_cast<unsigned>(at[i]), kSize[i], 0x1406, 0, 32, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(kAt[i]))); }
+        array(0);
+        found = shapes.emplace(key, shape).first;
+        bind(0x8892, bound);
+    }
+    Shape& shape = found->second;
+    shape.used = tick;
+    if (shape.state != state_now) {
+        shape.state = state_now;
+        const std::vector<rio_round::Corner>* from = &model.corners;
+        if (moving) {
+            if (!read(model.corners, false)) return false;
+            ready.resize(static_cast<std::size_t>(model.plan.out()));
+            rio_round::Apply(model.plan, model.corners.data(), ready.data());
+            from = &ready;
+        }
+        bind(0x8892, shape.corners);
+        fill(0x8892, static_cast<std::ptrdiff_t>(from->size() * 32), from->data(), moving ? 0x88E0 : 0x88E4);
+        bind(0x8892, bound);
+    }
+    array(shape.array);
+    draw(4, shape.count, 0x1403, nullptr);
     array(0);
     return true;
 }
@@ -2791,6 +2849,7 @@ void RioQualityApply(std::byte* perf) {
 // files/rio_light holds a light picture for every district and every hour of daylight (tools/shadows/all.py) and one for the night, in the game's own file
 // format: 128 bytes, then ETC1 blocks, all sizes down to 1 x 1. The game library (tools/squad/squad.c, lightset()) names the two textures of each district,
 // one for even and one for odd hours, and fades between them. The one that is not seen gets the picture of the next hour, a slice a frame.
+float rio_sun_hour = 0;                 // the hour of the light pictures, 0 = the painted ones are on
 struct RioLightList {
     std::uint32_t on, n;
     float hour, weight;
@@ -2807,6 +2866,7 @@ public:
         }
         const std::uint32_t n = std::min<std::uint32_t>(list->n, 24);
         list->on = on_ ? 1 : 0;
+        rio_sun_hour = on_ ? list->hour : 0;
         if (!on_ || n == 0) return;
         const int hour = static_cast<int>(list->hour) % 24;
         const int even = (hour & 1 ? hour + 1 : hour) % 24, odd = hour & 1 ? hour : hour + 1;
@@ -3026,7 +3086,7 @@ public:
         const float k = static_cast<float>(rio_shade) / 1000.0f;
         gl.enable(0x0be2); gl.enable(0x0b71); gl.enable(0x8037); gl.enable(0x0b90); gl.disable(0x0b44);
         gl.blendfunc(0, 0x8001, 0, 1); gl.blendequation(0x8006, 0x8006); gl.blendcolor(k * 0.96f, k * 0.98f, std::min(k * 1.06f, 1.0f), 1.0f);
-        gl.depthmask(0); gl.depthfunc(0x0203); gl.polygonoffset(-1.5f, -6.0f);
+        gl.depthmask(0); gl.depthfunc(0x0203); gl.polygonoffset(rio_flat_on ? -1.5f : -4.0f, rio_flat_on ? -6.0f : -24.0f);          // cars: the road that is seen is not always the one they stand on
         if (rio_flat_on) Lay(gl);
         gl.stencilfunc(0x0202, 0, 0xff); gl.stencilop(0x1e00, 0x1e00, 0x1e02);
     }
@@ -3631,7 +3691,7 @@ std::vector<Program> programs;
 float light[4] = {1.0f, 1.0f, 1.0f, 0.0f};   // sea r g b, lamps
 constexpr const char* kLamp = "rioLamp";
 constexpr const char* kMark = "rioAir";
-constexpr const char* kAir = "uniform highp vec4 rioAir[18];\n#define rioLamp rioAir[3].x\n#define rioSeaLight rioAir[2]\n";
+constexpr const char* kAir = "uniform highp vec4 rioAir[27];\n#define rioLamp rioAir[3].x\n#define rioSeaLight rioAir[2]\n";
 
 // Streets and houses: the painted night light holds lamplight (orange) and
 // moonlight (blue) in one picture, and the night's darkening took both down.
@@ -3747,6 +3807,7 @@ bool Patch(std::string& source) {
     end += std::string("    c = mix(c, vec3(dot(c, vec3(0.30, 0.59, 0.11)))") + (sea ? " * vec3(0.86, 0.96, 1.0), clamp((1.0 - rioAir[1].b) * 3.4, 0.0, 0.80));\n" : ", clamp((1.0 - rioAir[1].b) * 1.1, 0.0, 0.30));\n");
     if (lamps || car) end += "    if (rioAir[3].y > 0.01) c = rioWet(c);\n";
     else if (!sea) end += "    c *= 1.0 - 0.30 * rioAir[3].y;\n";                        // clothes, hair and leaves: soaked cloth is darker
+    if (!sea) end += "#ifndef AB\n    if (rioAir[18].z > -90000.0) c *= rioShade();\n#endif\n";
     if (!sea) end += "#ifndef AB\n    if (rioAir[9].w > 0.0) c = rioBeams(c);\n#endif\n";
     // rioAir[8].w = how rich the colours are (files/rio_look): by day more depth between light and shade, sunlight warm, shade cool, pale colours
     // stronger; at night only the colours, or the dark would swallow the streets. Done here it costs no extra pass over the picture.
@@ -3756,7 +3817,7 @@ bool Patch(std::string& source) {
            "      c = max(mix(vec3(l), c, 1.0 + 0.30 * k * smoothstep(0.10, 0.28, chroma) * (1.0 - smoothstep(0.30, 0.62, chroma)) * (0.4 + 0.6 * day)), 0.0);\n"
            "      c *= mix(vec3(1.0), mix(vec3(0.96, 0.99, 1.05), vec3(1.03, 1.01, 0.97), clamp(l * 1.6, 0.0, 1.0)), min(k, 1.2) * day);\n"
            // Midday was too bright, the grass above all (his live test, 28 Dec 18:20): a tenth less in all, yellow greens a quarter less, whites from 66 % on softer
-           "      c *= 1.0 - day * (0.10 + 0.20 * smoothstep(0.04, 0.22, min(c.r, c.g) - c.b) * step(c.r, c.g * 1.12));\n"
+           "      c *= 1.0 - day * (0.10 + 0.20 * smoothstep(0.04, 0.22, min(c.r, c.g) - c.b) * smoothstep(0.0, 0.10, c.g * 1.14 - c.r));\n"
            // Sunlit sand, walls and roads ran into the top of the scale and lost their drawing (yellow and white patches at noon, 28 Dec). From 72 % on the light now bends off slowly.
            "      mediump float m = max(c.r, max(c.g, c.b));\n"
            "      if (m > 0.66) { mediump float to = 0.66 + 0.30 * (1.0 - exp(-(m - 0.66) * 2.2)); c = mix(c * (to / m), vec3(to), clamp((m - 1.0) * 0.5, 0.0, 0.3)); }\n    }\n"
@@ -3768,6 +3829,26 @@ bool Patch(std::string& source) {
     before += "varying highp vec4 rioD;\n";
     // Headlights that light what they fall on. The game has flat pictures of a light lying in the air in front of the lamps: they cut through the road wherever it is not as level or
     // as far below the lamps as they expect (his live test, 28 Dec: "half under the road", worst on low cars). Two cones a car, bright low down, dark above the lamps.
+    if (!sea) before += R"(mediump float rioShade() {
+  mediump float dark = 0.0;
+  highp vec3 s = rioAir[26].xyz;
+  for (int i = 0; i < 8; i++) {
+    highp vec4 u = rioAir[18 + i];
+    if (u.z < -90000.0) break;
+    highp float up = u.z - rioD.z;
+    if (up < 12.0 || up > 900.0) continue;
+    highp vec2 to = u.xy - rioD.xy, q = s.xy * up - to;
+    if (dot(q, q) < 26000.0) {
+      q = fract(u.w) > 0.25 ? abs(vec2(q.x * 0.6157 + q.y * 0.788, q.y * 0.6157 - q.x * 0.788)) : abs(vec2(q.x * 0.8746 + q.y * 0.4848, q.y * 0.8746 - q.x * 0.4848));
+      highp float d = max(q.x * 0.866 + q.y * 0.5, q.y) - 0.866 * floor(u.w), soft = 2.0 + up * 0.012;
+      dark = max(dark, smoothstep(soft, -soft, d));
+    }
+    highp float l = length(s.xy) + 0.0001, along = dot(to, s.xy) / l;
+    if (along > 0.0 && along < l * up) dark = max(dark, smoothstep(5.0, 2.0, abs(to.x * s.y - to.y * s.x) / l));
+  }
+  return 1.0 - dark * s.z;
+}
+)";
     if (!sea) before += R"(mediump vec3 rioBeams(mediump vec3 c) {
   mediump float sum = 0.0;
   for (int i = 0; i < 4; i++) {
@@ -3929,7 +4010,7 @@ void Used(unsigned int id) {
     rio_weather::air[34] = shine;
     rio_weather::air[35] = look;
     std::copy(own, own + 4, rio_weather::air + 68);
-    set(program->location, 18, rio_weather::air);
+    set(program->location, 27, rio_weather::air);
 }
 
 }  // namespace rio_sea
@@ -4568,6 +4649,7 @@ void RegisterGlesFunctions(HleRegistry& registry) {
             if ((look.on & 32u) != 0) { rio_weather::Draw(look.cam, look.view, look.proj, true); return; }
             if ((look.on & 4u) != 0) rio_weather::Draw(look.cam, look.view, look.proj, false);
             if ((look.on & 4u) != 0) rio_weather::Step(rio_sea::light, rio_sea::light[3], (look.on & 8u) != 0, (look.on & 16u) != 0, look.cam, look.view, look.proj);
+            if ((look.on & 4u) != 0) rio_umbrella::Fill(rio_weather::air + 72, look.cam, rio_sun_hour, RioGrey(), rio_sun_hour > 0 && (look.on & 16u) == 0);
             if ((look.on & 3u) != 0) RioField(raw);
             if ((look.on & 4u) != 0) RioPadTest(look.at);
             rio_past_world = rio_clean;                        // files/rio_clean: a picture without buttons, map and texts, for films; touches still work
