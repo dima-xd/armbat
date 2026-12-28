@@ -295,19 +295,23 @@ void main(){
   col = mix(col, a.rgb, full * smoothstep(0.30, 0.0, up));
   gl_FragColor = vec4(col, 1.0) * clamp(k, 0.0, 1.0) * c.z;
 })";
-constexpr const char* kRainVs = R"(attribute vec4 p; uniform mat4 V, P; uniform vec4 cam; uniform vec4 fall; varying float k;
+// Fine rain (28 Dec: "not a fan of the droplets that I can see on my screen"): nothing within 3 m of the lens, soft edges and ends instead of white
+// bars, not all drops equally bright, and more of them further away.
+constexpr const char* kRainVs = R"(attribute vec4 p; uniform mat4 V, P; uniform vec4 cam; uniform vec4 fall; varying float k; varying vec2 at;
 void main(){
-  vec3 box = vec3(1500.0, 1500.0, 1100.0);
+  vec3 box = vec3(2400.0, 2400.0, 1400.0);
   vec3 v = vec3(fall.xy, -1.0);
   vec3 q = (fract(p.xyz - cam.xyz / box + v * fall.z * (0.85 + 0.3 * p.x) / box) - 0.5) * box;
   float side = mod(p.w, 2.0) * 2.0 - 1.0, top = floor(p.w * 0.5);
   float d = length(q);
   vec3 across = normalize(cross(v, q));
-  vec3 w = cam.xyz + q - v * (top * 48.0) + across * side * (0.17 + d * 0.0009);
-  k = (1.0 - top) * smoothstep(110.0, 330.0, d) * (1.0 - smoothstep(450.0, 740.0, d));
+  vec3 w = cam.xyz + q - v * (top * (30.0 + 22.0 * p.y)) + across * side * (0.14 + d * 0.00085);
+  k = (0.45 + 0.55 * p.z) * smoothstep(300.0, 620.0, d) * (1.0 - smoothstep(850.0, 1180.0, d));
+  at = vec2(side, top);
   gl_Position = P * (V * vec4(w, 1.0));
 })";
-constexpr const char* kRainFs = R"(precision mediump float; uniform vec4 col; varying float k; void main(){ gl_FragColor = vec4(col.rgb, 1.0) * (k * col.a); })";
+constexpr const char* kRainFs = R"(precision mediump float; uniform vec4 col; varying float k; varying vec2 at;
+void main(){ float edge = 1.0 - at.x * at.x, along = smoothstep(0.0, 0.25, at.y) * (1.0 - at.y) * 1.6; gl_FragColor = vec4(col.rgb, 1.0) * (k * edge * along * col.a); })";
 
 // Everything that the engine has set and we touch is put back, as in RioField.
 void Draw(const float* cam, const float* view, const float* proj, bool sky_part) {
@@ -345,7 +349,7 @@ void Draw(const float* cam, const float* view, const float* proj, bool sky_part)
     if (bad || (off && now.cover < 0.02f && now.rain < 0.02f)) return;
     static unsigned clouds = 0, drops = 0, noise = 0, quad = 0;
     static int cu[8], ru[6];
-    constexpr int kDrops = 2200;
+    constexpr int kDrops = 4200;
     int was_program = 0, array = 0, was_unit = 0, was_texture = 0;
     get(0x8B8D, &was_program); get(0x8894, &array); get(0x84E0, &was_unit);
     unit(0x84C7);
