@@ -265,6 +265,7 @@ class ModMenu(private val activity: Activity, private val host: Host) {
     /** Clouds, rain, fog and wind, 0 to 1 (rio_weather.inc). Auto mixes them by itself. */
     private val weathers = listOf("Auto" to null, "Clear" to "0.12 0 0 0.2", "Sun and clouds" to "0.55 0 0 0.5", "Sun and showers" to "0.6 0.35 0 0.4", "Drizzle and mist" to "0.92 0.2 0.4 0.15",
         "Rain" to "1 0.6 0.2 0.4", "Storm" to "1 1 0.3 1", "Fog" to "0.6 0 1 0.05", "Fog and rain" to "1 0.4 0.8 0.2", "Original" to "off")
+    private val rates = listOf("Screen" to 0f, "60 on battery" to -60f, "60" to 60f, "45" to 45f, "30" to 30f)
     private fun graphics(): List<Item> = listOf(
         Item("🖥", "Preset", value = { quality()?.name ?: "Custom" }) { quality(qualities[(qualities.indexOf(quality()) + 1) % qualities.size]); reopen() },
         head("Picture"),
@@ -272,7 +273,7 @@ class ModMenu(private val activity: Activity, private val host: Host) {
             val steps = listOf("0.4", "0.5", "0.6", "0.7", "0.8", "0.9", "1.0"); val (scale, mip) = picture(); picture(steps[(steps.indexOfFirst { same(it, scale) } + 1) % steps.size], mip)
         },
         Item("🖥", "Textures", value = { when (picture()[1]) { "0" -> "Full"; "1" -> "Half"; else -> "Quarter" } }) { val (scale, mip) = picture(); picture(scale, when (mip) { "0" -> "1"; "1" -> "2"; else -> "0" }) },
-        cycle("📱", "Frame rate", listOf("Screen" to 0f, "60" to 60f, "45" to 45f, "30" to 30f)) { host.frameRate(if (it == 0f) null else it.toInt()) },
+        cycle("📱", "Frame rate", rates, maxOf(0, rates.indexOfFirst { it.second == (text("rio_fps")?.toFloatOrNull() ?: 0f) })) { host.frameRate(if (it == 0f) null else it.toInt()) },
         head("Colours"),
         look("🌈", "Colours", 0, "Original" to "0", "Rich" to "1", "Vivid" to "1.8"),
         look("☀", "Brightness", 2, "70 %" to "0.7", "80 %" to "0.8", "90 %" to "0.9", "100 %" to "1", "110 %" to "1.1", "120 %" to "1.2", "130 %" to "1.3"),

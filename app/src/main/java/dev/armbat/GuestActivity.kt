@@ -362,7 +362,8 @@ class GuestActivity : ComponentActivity() {
     private fun wantedRate(): Float {
         val forced = runCatching { File(filesDir, "rio_fps").readText().trim().toFloat() }.getOrNull()
         val power = getSystemService(android.os.PowerManager::class.java)
-        val rate = forced ?: if (power?.isPowerSaveMode == true || (batteryLevel in 0..20 && !charging)) 60f else 90f
+        val saver = forced != null && forced < 0f                   // "60 on battery" in the menu: 90 on the charger, 60 without it
+        val rate = if (saver) (if (charging) 90f else 60f) else forced ?: if (power?.isPowerSaveMode == true || (batteryLevel in 0..20 && !charging)) 60f else 90f
         GuestPresent.paceNanos = if (rate >= 75f || rate <= 0f) 0L else (1e9 / rate).toLong()
         if (rate != lastRate) {
             lastRate = rate
@@ -824,4 +825,4 @@ class GuestActivity : ComponentActivity() {
     }
 }
 
-private const val RIO_BUILD = 127
+private const val RIO_BUILD = 128
