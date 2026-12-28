@@ -3848,7 +3848,7 @@ bool Patch(std::string& source) {
                 "\t\tmediump vec3 w = vec3(0.30, 0.59, 0.11);\n\t\trioBend = vec2(dot(x1 - x0, w), dot(y1 - y0, w));\n\t\trioBend = sign(rioBend) * max(abs(rioBend) - 0.045, 0.0) * rioAir[8].z;\n"
                 "\t\tcolor.rgb = clamp(color.rgb + (color.rgb - (x0 + x1 + y0 + y1) * 0.25) * (0.6 * rioAir[8].z * smoothstep(0.03, 0.12, abs(dot(x1 - x0, w)) + abs(dot(y1 - y0, w)))), 0.0, 1.0) * (1.0 + clamp(dot(rioBend, vec2(0.3, 0.7)), -0.22, 0.30));\n\t}\n");
             const std::string sky = "texture2D(ReflectionSampler, vCoord1)";
-            for (std::size_t i = source.find(sky); i != std::string::npos; i = source.find(sky, i + 10)) source.replace(i, sky.size(), "texture2D(ReflectionSampler, vCoord1 + rioBend * 0.30)");
+            for (std::size_t i = source.find(sky); i != std::string::npos; i = source.find(sky, i + 10)) source.replace(i, sky.size(), "rioSky(texture2D(ReflectionSampler, vCoord1 + rioBend * 0.30))");
         }
         swap("texture2D(CarSpecLUTSampler, specUV).a;", "texture2D(CarSpecLUTSampler, specUV).a * (1.0 + 0.8 * rioAir[8].z);");
     }
@@ -3880,6 +3880,8 @@ bool Patch(std::string& source) {
     end += "#ifdef AB\n    gl_FragColor.rgb = c * (1.0 - f);\n#else\n    gl_FragColor.rgb = mix(c, rioAir[0].rgb, f);\n#endif\n  }\n}\n";
     std::string before = lamps || sea ? "" : kAir;
     before += "varying highp vec4 rioD;\n";
+    // The reflection picture is an evening sky: at noon the windows were brown (seen 28 Dec). It keeps its light and shade and takes the colour of the air at this hour, so evenings stay warm.
+    if (car) before += "lowp vec4 rioSky(lowp vec4 s) {\n  mediump vec3 w = vec3(0.30, 0.59, 0.11), a = rioAir[0].rgb;\n  return vec4(mix(s.rgb, dot(s.rgb, w) * clamp(a / max(dot(a, w), 0.05), 0.5, 1.6), 0.85 * clamp(rioAir[8].z, 0.0, 1.0)), s.a);\n}\n";
     // Headlights that light what they fall on. The game has flat pictures of a light lying in the air in front of the lamps: they cut through the road wherever it is not as level or
     // as far below the lamps as they expect (his live test, 28 Dec: "half under the road", worst on low cars). Two cones a car, bright low down, dark above the lamps.
     if (!sea) before += R"(mediump float rioShade() {
