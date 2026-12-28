@@ -28,6 +28,8 @@ object OnFoot {
         thread = Thread({
             var lastHud = 0
             var hudIdle = 0
+            var lastDrawn = 0
+            var drawnIdle = 9
             var reads = 0
             var last = 0
             while (!Thread.currentThread().isInterrupted) {
@@ -45,7 +47,10 @@ object OnFoot {
                     hudIdle >= 4 -> false
                     else -> vehicle == 0
                 }
-                StickOverlay.rest(hud != 0 && hudIdle < 4 && vehicle == 0)
+                val drawn = runCatching { GuestNatives.rioOnFootBeat() }.getOrDefault(0)
+                if (drawn != lastDrawn) drawnIdle = 0 else drawnIdle++
+                lastDrawn = drawn
+                StickOverlay.rest(drawn != 0 && drawnIdle < 4 && vehicle == 0)         // the game's own stick is on the screen
                 if (++reads % 100 == 0) {
                     ArmbatLog.i("RioStick", "onfoot=$active vehicle=0x${Integer.toHexString(vehicle)} hud=$hud")
                 }

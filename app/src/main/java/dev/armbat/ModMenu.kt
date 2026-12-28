@@ -192,6 +192,12 @@ class ModMenu(private val activity: Activity, private val host: Host) {
         "Rain" to "1 0.6 0.2 0.4", "Storm" to "1 1 0.3 1", "Fog" to "0.6 0 1 0.05", "Fog and rain" to "1 0.4 0.8 0.2", "Original" to "off")
     private fun graphics(): List<Item> = listOf(
         Item("🖥", "Preset", value = { quality()?.name ?: "Custom" }) { quality(qualities[(qualities.indexOf(quality()) + 1) % qualities.size]); reopen() },
+        // One tap for the look the game had: light by the hour, lamps, colours, car polish. Quality, view distance, day cycle, weather and moving shadows stay as chosen.
+        Item("🌆", "Style", value = { if ((tuned("4108").toFloatOrNull() ?: 0f) < 0f) "Original" else "New" }) {
+            val old = (tuned("4108").toFloatOrNull() ?: 0f) >= 0f; val v = if (old) "-1" else "0"
+            val done = runCatching { tune(mapOf("4108" to v, "4110" to v)); put("rio_look", if (old) "0 0" else null) }.isSuccess
+            host.toast(if (!done) "Could not save it" else if (old) "Original style" else "New style"); reopen()
+        },
         look("🌈", "Colours", 0, "Original" to "0", "Rich" to "1", "Vivid" to "1.8"),
         look("🚗", "Car polish", 1, "Original" to "0", "Shiny" to "1", "Showroom" to "2"),
         setting("👁", "View distance", "92", true, "120 m" to "12000", "150 m" to "15000", "220 m" to "22000", "350 m" to "35000", "600 m" to "60000"),
