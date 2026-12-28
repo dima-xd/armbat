@@ -133,7 +133,8 @@ class GuestActivity : ComponentActivity() {
             ArmbatLog.i("DevPanel", "build $RIO_BUILD")
             ArmbatLog.i("RioBuild", "Gangstar Rio build $RIO_BUILD")
             mods = ModMenu(this, modHost)
-            window.decorView.postDelayed({ showDevButton() }, 1500)
+            window.decorView.postDelayed({ modButton() }, 1500)
+            window.decorView.postDelayed({ if (mods?.firstHint() == true) toast("MOD menu: press volume down 3 times") }, 6000)
             window.decorView.postDelayed({ mods?.meter(); mods?.doors() }, 2500)
             window.decorView.postDelayed({ StickOverlay.attach(this) }, 1500)
             gamepad.start()
@@ -431,8 +432,8 @@ class GuestActivity : ComponentActivity() {
     private var devIndex = 0
 
     /**
-     * Dev panel: volume-down three times within two seconds. Only in the
-     * bundled build, where there is no library screen to reach the log from.
+     * The mod menu: volume-down three times within a second and a half. There is
+     * no button on the screen unless Settings > MOD button says so.
      */
     private fun devPanelKey(event: KeyEvent): Boolean {
         if (!GameBundle.present(this) || event.keyCode != KeyEvent.KEYCODE_VOLUME_DOWN ||
@@ -443,9 +444,9 @@ class GuestActivity : ComponentActivity() {
         val now = android.os.SystemClock.uptimeMillis()
         devPresses[devIndex % 3] = now
         devIndex++
-        if (devIndex >= 3 && now - devPresses[devIndex % 3] < 2000) {
+        if (devIndex >= 3 && now - devPresses[devIndex % 3] < 1500) {
             devIndex = 0
-            showDevPanel()
+            mods?.toggleOpen() ?: showDevPanel()
         }
         return false
     }
@@ -456,6 +457,12 @@ class GuestActivity : ComponentActivity() {
      * A small DEV button in its own window, so it stays above the game's
      * surface (which is ordered on top of this activity's window).
      */
+    fun modButton() {
+        if (mods?.buttonShown == true) return showDevButton()
+        runCatching { devButton?.dismiss() }
+        devButton = null
+    }
+
     private fun showDevButton() {
         if (isFinishing || devButton != null) return
         runCatching {
@@ -792,4 +799,4 @@ class GuestActivity : ComponentActivity() {
     }
 }
 
-private const val RIO_BUILD = 113
+private const val RIO_BUILD = 114

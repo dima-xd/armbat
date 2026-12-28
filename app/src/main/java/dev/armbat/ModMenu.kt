@@ -478,6 +478,9 @@ class ModMenu(private val activity: Activity, private val host: Host) {
                     runCatching { put("rio_sound", "${((text("rio_sound")?.toIntOrNull() ?: 1) + 1) % 3}") }; reopen()
                 },
                 open("🖥", "Graphics") { graphics() },
+                Item("👆", "MOD button", value = { if (buttonShown) "Shown" else "Hidden" }) {
+                    prefs.edit().putBoolean("mod_button", !buttonShown).apply(); (activity as? GuestActivity)?.modButton(); badge(); reopen()
+                },
                 Item("📐", "Menu size", value = { if (prefs.getFloat("size2", 1f) > 1f) "Big" else "Normal" }) {
                     prefs.edit().putFloat("size2", if (prefs.getFloat("size2", 1f) > 1f) 1f else 1.25f).apply(); reopen()
                 },
@@ -731,9 +734,13 @@ class ModMenu(private val activity: Activity, private val host: Host) {
 
     private var mark: PopupWindow? = null
 
+    /** Hidden unless he asks for it (28 Dec); volume down three times opens the menu either way. */
+    val buttonShown get() = prefs.getBoolean("mod_button", false)
+    fun firstHint(): Boolean = !buttonShown && !prefs.getBoolean("mod_hint", false).also { prefs.edit().putBoolean("mod_hint", true).apply() }
+
     private fun badge() {
         val n = count()
-        if (n == 0 || photo || File(activity.filesDir, "rio_clean").exists()) { runCatching { mark?.dismiss() }; mark = null; return }
+        if (n == 0 || !buttonShown || photo || File(activity.filesDir, "rio_clean").exists()) { runCatching { mark?.dismiss() }; mark = null; return }
         val text = "MOD $n"
         (mark?.contentView as? TextView)?.let { it.text = text; return }
         runCatching {
