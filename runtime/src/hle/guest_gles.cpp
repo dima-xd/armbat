@@ -3568,9 +3568,9 @@ bool Patch(std::string& source) {
            "      mediump float chroma = clamp(max(s.r, max(s.g, s.b)) - min(s.r, min(s.g, s.b)), 0.0, 1.0);\n"      // asphalt, sand and white walls stay what they are (seen 23 Dec: a salmon road)
            "      c = max(mix(vec3(l), c, 1.0 + 0.30 * k * smoothstep(0.10, 0.28, chroma) * (1.0 - smoothstep(0.30, 0.62, chroma)) * (0.4 + 0.6 * day)), 0.0);\n"
            "      c *= mix(vec3(1.0), mix(vec3(0.96, 0.99, 1.05), vec3(1.03, 1.01, 0.97), clamp(l * 1.6, 0.0, 1.0)), min(k, 1.2) * day);\n"
-           // Sunlit sand, walls and roads ran into the top of the scale and lost their drawing (yellow and white patches at noon, 28 Dec). From 80 % on the light now bends off slowly.
+           // Sunlit sand, walls and roads ran into the top of the scale and lost their drawing (yellow and white patches at noon, 28 Dec). From 72 % on the light now bends off slowly.
            "      mediump float m = max(c.r, max(c.g, c.b));\n"
-           "      if (m > 0.80) { mediump float to = 0.80 + 0.20 * (1.0 - exp(-(m - 0.80) * 5.0)); c = mix(c * (to / m), vec3(to), clamp((m - 1.0) * 0.5, 0.0, 0.3)); }\n    }\n";
+           "      if (m > 0.72) { mediump float to = 0.72 + 0.28 * (1.0 - exp(-(m - 0.72) * 2.4)); c = mix(c * (to / m), vec3(to), clamp((m - 1.0) * 0.5, 0.0, 0.3)); }\n    }\n";
     end += "#ifdef AB\n    gl_FragColor.rgb = c * (1.0 - f);\n#else\n    gl_FragColor.rgb = mix(c, rioAir[0].rgb, f);\n#endif\n  }\n}\n";
     std::string before = lamps || sea ? "" : kAir;
     before += "varying highp vec4 rioD;\n";
