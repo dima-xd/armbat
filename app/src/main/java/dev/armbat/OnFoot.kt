@@ -17,7 +17,7 @@ object OnFoot {
         private set
 
     @Volatile
-    var active = true
+    var active = false
         private set
 
     private var thread: Thread? = null
@@ -38,18 +38,12 @@ object OnFoot {
                 val now = hud
                 if (hud != lastHud) hudIdle = 0 else hudIdle++
                 lastHud = hud
-                // The game's HUD reports the player's vehicle every frame: the
-                // floating stick is on only while that report says "on foot".
-                // No fresh report (menus, cutscenes, loading) also means off,
-                // except before the first report ever arrives.
-                active = when {
-                    hud == 0 -> true
-                    hudIdle >= 4 -> false
-                    else -> vehicle == 0
-                }
                 val drawn = runCatching { GuestNatives.rioOnFootBeat() }.getOrDefault(0)
                 if (drawn != lastDrawn) drawnIdle = 0 else drawnIdle++
                 lastDrawn = drawn
+                // Only while the game's own stick is on the screen. Up to build 116 it was also on in the main menu (nothing
+                // had been reported yet), and a tap on Continue landed on the stick instead.
+                active = drawn != 0 && drawnIdle < 4 && vehicle == 0 && hudIdle < 4
                 StickOverlay.rest(drawn != 0 && drawnIdle < 4 && vehicle == 0)         // the game's own stick is on the screen
                 if (++reads % 100 == 0) {
                     ArmbatLog.i("RioStick", "onfoot=$active vehicle=0x${Integer.toHexString(vehicle)} hud=$hud")

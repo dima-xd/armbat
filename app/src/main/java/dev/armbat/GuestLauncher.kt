@@ -1194,7 +1194,7 @@ class GuestLauncher(private val host: Activity) {
             // This frame is the guest's window: the one place an event enters
             // the archive, already in the archive's own pixels.
             if (ev.actionMasked == MotionEvent.ACTION_DOWN) {
-                tapLift?.let { removeCallbacks(it); it.run() }
+                tapLift?.let { removeCallbacks(it); if (tapPress == null) it.run(); tapPress = null; tapLift = null }
                 forwarding = false
                 val x = (ev.x - shiftX) / factor
                 val y = (ev.y - shiftY) / factor
@@ -1254,17 +1254,20 @@ class GuestLauncher(private val host: Activity) {
             forwarding = ev.actionMasked != MotionEvent.ACTION_UP &&
                 ev.actionMasked != MotionEvent.ACTION_CANCEL
             look?.takeTap()?.let { at ->
-                val time = android.os.SystemClock.uptimeMillis()
-                give(time, time, MotionEvent.ACTION_DOWN, at)
-                val lift = Runnable { tapLift = null; give(time, android.os.SystemClock.uptimeMillis(), MotionEvent.ACTION_UP, at) }
-                tapLift = lift
-                postDelayed(lift, 60)
+                // A little later, and long enough to be seen: the lift of the stick and this press must not fall into one picture.
+                var time = 0L
+                val press = Runnable { time = android.os.SystemClock.uptimeMillis(); give(time, time, MotionEvent.ACTION_DOWN, at) }
+                val lift = Runnable { tapPress = null; tapLift = null; give(time, android.os.SystemClock.uptimeMillis(), MotionEvent.ACTION_UP, at) }
+                tapPress = press; tapLift = lift
+                postDelayed({ if (tapPress === press) { tapPress = null; press.run() } }, 45)
+                postDelayed(lift, 125)
             }
             return handled || forwarding
         }
 
         /** The end of a tap that was given again (LookTuner.takeTap); the next finger waits for it. */
         private var tapLift: Runnable? = null
+        private var tapPress: Runnable? = null
 
         private fun give(down: Long, time: Long, action: Int, at: FloatArray) {
             val event = MotionEvent.obtain(down, time, action, at[0], at[1], 0)
