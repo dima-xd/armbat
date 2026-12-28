@@ -224,7 +224,7 @@ class ModMenu(private val activity: Activity, private val host: Host) {
         ),
         "Streets" to listOf(
             file("👥", "Fuller streets", "rio_budget", "-1", "100"),
-            key("🚦", "Where cars and people appear", "4116"),
+            key("🚦", "Cars, people appear", "4116"),
             bit("🚦", "Drivers choose their roads", 12),
             bit("🚦", "Cars go round what stands", 3),
             bit("🚦", "Lanes", 5),
