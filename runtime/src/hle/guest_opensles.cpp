@@ -5,11 +5,13 @@
 
 #include "armbat/log.h"
 
+#include <atomic>
 #include <condition_variable>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
 #include <deque>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -26,14 +28,14 @@
 // guest gets a block per object and per interface, and every method of every
 // interface is forwarded to the platform object it stands for.
 //
-// The container therefore keeps no OpenSL ES state of its own: no realized
-// flag, no play state, no queue depth, no volume, no pacing. Those were exactly
-// the defects of the previous implementation -- a Clear that did not clear, a
-// volume that never reached the device, an Enqueue that blocked instead of
-// reporting a full queue, an interface that silently answered "success" to
-// every unknown method. The platform implements all of it, and the guest was
-// written against the platform's behaviour, so the less this file does itself
-// the closer the guest gets to a real device.
+// The container keeps no OpenSL state except the tracked object state and queued
+// play-state changes: no queue depth, volume or pacing. Those were the defects of
+// the previous implementation -- a Clear that did not clear, a volume that never
+// reached the device, an Enqueue that blocked instead of reporting a full queue,
+// an interface that silently answered "success" to every unknown method. The
+// platform implements all of it, and the guest was written against the platform's
+// behaviour, so the less this file does itself the closer the guest gets to a
+// real device.
 //
 // What is left here is the ABI adapter:
 //
@@ -296,6 +298,19 @@ struct GuestObject {
     // An interface is handed out once: the platform returns the same pointer for
     // a repeated GetInterface, and an engine that compares them expects that.
     std::unordered_map<std::string, std::shared_ptr<Block>> interfaces;
+    // Play-state changes run on the worker pool; other interface calls still
+    // forward directly and keep the platform as the source of truth.
+    std::mutex state_mutex;
+    std::condition_variable state_cv;
+    std::deque<SLuint32> pending_play_states;
+    SLPlayItf play_host = nullptr;
+    SLuint32 requested_play_state = SL_PLAYSTATE_STOPPED;
+    std::uint32_t pending_play_ops = 0;
+    bool states_busy = false;
+    bool state_running = false;
+    bool state_closed = false;
+    SLuint32 object_state = SL_OBJECT_STATE_UNREALIZED;
+    std::atomic<std::uint32_t> active_calls{0};
 };
 
 HleRegistry* g_registry = nullptr;
@@ -305,10 +320,134 @@ HleRegistry* g_registry = nullptr;
 // guards the maps -- no platform call is made while it is held, so a Destroy
 // that blocks cannot stall another thread's audio.
 std::mutex g_mutex;
+std::condition_variable g_lifecycle_cv;
 std::unordered_map<std::uint32_t, std::shared_ptr<GuestObject>> g_objects;
 std::unordered_map<std::uint32_t, std::shared_ptr<Block>> g_blocks;
 std::unordered_map<std::string, std::uint32_t> g_vtables;
 std::uint64_t g_generation = 0;
+
+// Keeps a host object alive for the full duration of every HLE call that uses
+// it; Destroy erases the maps first and then waits for active_calls to drain.
+class ObjectCallGuard {
+public:
+    explicit ObjectCallGuard(std::uint32_t self) {
+        if (self == 0) {
+            return;
+        }
+        const std::lock_guard lock(g_mutex);
+        const auto direct = g_objects.find(self);
+        if (direct != g_objects.end()) {
+            object_ = direct->second;
+        } else {
+            const auto block = g_blocks.find(self);
+            if (block != g_blocks.end()) {
+                const auto object = g_objects.find(block->second->object);
+                if (object != g_objects.end()) {
+                    object_ = object->second;
+                }
+            }
+        }
+        if (object_ != nullptr) {
+            object_->active_calls.fetch_add(1u, std::memory_order_acq_rel);
+        }
+    }
+
+    ~ObjectCallGuard() {
+        if (object_ == nullptr) {
+            return;
+        }
+        const std::lock_guard lock(g_mutex);
+        object_->active_calls.fetch_sub(1u, std::memory_order_acq_rel);
+        if (object_->active_calls.load(std::memory_order_acquire) == 0) {
+            g_lifecycle_cv.notify_all();
+        }
+    }
+
+    ObjectCallGuard(const ObjectCallGuard&) = delete;
+    ObjectCallGuard& operator=(const ObjectCallGuard&) = delete;
+
+private:
+    std::shared_ptr<GuestObject> object_;
+};
+
+struct StateQueue {
+    std::mutex mutex;
+    std::condition_variable ready;
+    std::deque<std::shared_ptr<GuestObject>> objects;
+};
+
+StateQueue& StateQueueRef() {
+    static StateQueue* queue = new StateQueue;
+    return *queue;
+}
+
+void StateWorkerLoop() {
+    StateQueue& queue = StateQueueRef();
+    for (;;) {
+        std::shared_ptr<GuestObject> object;
+        {
+            std::unique_lock lock(queue.mutex);
+            queue.ready.wait(lock, [&queue] { return !queue.objects.empty(); });
+            object = queue.objects.front();
+            queue.objects.pop_front();
+        }
+        SLuint32 state = 0;
+        SLPlayItf play = nullptr;
+        bool run = false;
+        {
+            const std::lock_guard lock(object->state_mutex);
+            if (!object->state_closed && !object->pending_play_states.empty()) {
+                state = object->pending_play_states.front();
+                object->pending_play_states.pop_front();
+                play = object->play_host;
+                object->state_running = true;
+                run = true;
+            } else {
+                object->states_busy = false;
+                object->state_cv.notify_all();
+            }
+        }
+        if (!run) {
+            continue;
+        }
+        if (play != nullptr) {
+            (*play)->SetPlayState(play, state);
+        }
+        bool requeue = false;
+        {
+            const std::lock_guard lock(object->state_mutex);
+            object->state_running = false;
+            if (object->pending_play_ops > 0) {
+                --object->pending_play_ops;
+            }
+            requeue = !object->state_closed && !object->pending_play_states.empty();
+            if (!requeue) {
+                object->states_busy = false;
+                object->state_cv.notify_all();
+            }
+        }
+        if (requeue) {
+            const std::lock_guard lock(queue.mutex);
+            queue.objects.push_back(object);
+            queue.ready.notify_one();
+        }
+    }
+}
+
+void EnsureStateWorkers() {
+    static std::once_flag once;
+    std::call_once(once, [] {
+        constexpr int kWorkers = 4;
+        for (int i = 0; i < kWorkers; ++i) {
+            std::thread(StateWorkerLoop).detach();
+        }
+    });
+}
+
+bool ValidPlayState(SLuint32 state) {
+    return state == SL_PLAYSTATE_STOPPED || state == SL_PLAYSTATE_PAUSED ||
+           state == SL_PLAYSTATE_PLAYING;
+}
 
 // ---- callbacks -----------------------------------------------------------
 //
@@ -746,9 +885,14 @@ void ObjectRealize(HleCall& call) {
         // that callback carries six arguments this container does not deliver.
         LogOnce("opensles-async", "opensles: async realize not reported to the guest");
     }
-    call.Return((*object->host)
-                    ->Realize(object->host,
-                              async != 0 ? SL_BOOLEAN_TRUE : SL_BOOLEAN_FALSE));
+    const SLresult result =
+        (*object->host)->Realize(object->host,
+                                 async != 0 ? SL_BOOLEAN_TRUE : SL_BOOLEAN_FALSE);
+    if (result == SL_RESULT_SUCCESS && async == 0) {
+        const std::lock_guard lock(object->state_mutex);
+        object->object_state = SL_OBJECT_STATE_REALIZED;
+    }
+    call.Return(result);
 }
 
 void ObjectResume(HleCall& call) {
@@ -758,8 +902,13 @@ void ObjectResume(HleCall& call) {
         return;
     }
     const std::uint32_t async = call.Arg(1);
-    call.Return((*object->host)->Resume(object->host,
-                                        async != 0 ? SL_BOOLEAN_TRUE : SL_BOOLEAN_FALSE));
+    const SLresult result = (*object->host)->Resume(
+        object->host, async != 0 ? SL_BOOLEAN_TRUE : SL_BOOLEAN_FALSE);
+    if (result == SL_RESULT_SUCCESS && async == 0) {
+        const std::lock_guard lock(object->state_mutex);
+        object->object_state = SL_OBJECT_STATE_REALIZED;
+    }
+    call.Return(result);
 }
 
 void ObjectGetState(HleCall& call) {
@@ -769,7 +918,14 @@ void ObjectGetState(HleCall& call) {
         call.Return(SL_RESULT_PARAMETER_INVALID);
         return;
     }
-    call.Return((*object->host)->GetState(object->host, state));
+    const SLresult result = (*object->host)->GetState(object->host, state);
+    if (result == SL_RESULT_SUCCESS) {
+        const std::lock_guard lock(object->state_mutex);
+        if (!object->state_closed) {
+            object->object_state = *state;
+        }
+    }
+    call.Return(result);
 }
 
 void ObjectGetInterface(HleCall& call) {
@@ -870,6 +1026,19 @@ void ObjectDestroy(HleCall& call) {
             blocks.push_back(entry.second->address);
             g_blocks.erase(entry.second->address);
         }
+    }
+    {
+        std::unique_lock lock(g_mutex);
+        g_lifecycle_cv.wait(lock, [&object] {
+            return object->active_calls.load(std::memory_order_acquire) == 0;
+        });
+    }
+    {
+        std::unique_lock lock(object->state_mutex);
+        object->state_closed = true;
+        object->pending_play_states.clear();
+        object->pending_play_ops = 0;
+        object->state_cv.wait(lock, [&object] { return !object->state_running; });
     }
     if (object->host != nullptr) {
         (*object->host)->Destroy(object->host);
@@ -1432,19 +1601,65 @@ bool SetCallback(std::uint32_t self, std::uint32_t callback, std::uint32_t conte
 
 void PlaySetPlayState(HleCall& call) {
     const SLPlayItf play = InterfaceOf<SLPlayItf>(call.Arg(0), kKeyPlay);
-    if (play == nullptr) {
+    const std::shared_ptr<GuestObject> object = ResolveObject(call.Arg(0));
+    if (play == nullptr || object == nullptr) {
         call.Return(SL_RESULT_PARAMETER_INVALID);
         return;
     }
-    call.Return((*play)->SetPlayState(play, call.Arg(1)));
+    const SLuint32 state = call.Arg(1);
+    if (!ValidPlayState(state)) {
+        call.Return(SL_RESULT_PARAMETER_INVALID);
+        return;
+    }
+    bool queued = false;
+    {
+        const std::lock_guard lock(object->state_mutex);
+        if (object->state_closed) {
+            call.Return(SL_RESULT_PARAMETER_INVALID);
+            return;
+        }
+        if (object->object_state != SL_OBJECT_STATE_REALIZED) {
+            call.Return(SL_RESULT_PRECONDITIONS_VIOLATED);
+            return;
+        }
+        object->play_host = play;
+        object->pending_play_states.push_back(state);
+        object->requested_play_state = state;
+        ++object->pending_play_ops;
+        if (!object->states_busy) {
+            object->states_busy = true;
+            queued = true;
+        }
+    }
+    if (queued) {
+        EnsureStateWorkers();
+        StateQueue& queue = StateQueueRef();
+        const std::lock_guard lock(queue.mutex);
+        queue.objects.push_back(object);
+        queue.ready.notify_one();
+    }
+    call.Return(SL_RESULT_SUCCESS);
 }
 
 void PlayGetPlayState(HleCall& call) {
     const SLPlayItf play = InterfaceOf<SLPlayItf>(call.Arg(0), kKeyPlay);
+    const std::shared_ptr<GuestObject> object = ResolveObject(call.Arg(0));
     std::uint32_t* state = OutU32(call, call.Arg(1));
-    if (play == nullptr || state == nullptr) {
+    if (play == nullptr || object == nullptr || state == nullptr) {
         call.Return(SL_RESULT_PARAMETER_INVALID);
         return;
+    }
+    {
+        const std::lock_guard lock(object->state_mutex);
+        if (object->state_closed) {
+            call.Return(SL_RESULT_PARAMETER_INVALID);
+            return;
+        }
+        if (object->pending_play_ops > 0) {
+            *state = object->requested_play_state;
+            call.Return(SL_RESULT_SUCCESS);
+            return;
+        }
     }
     call.Return((*play)->GetPlayState(play, state));
 }
@@ -2385,110 +2600,122 @@ void StopGuestCallThread() {
 
 void RegisterOpenslesFunctions(HleRegistry& registry) {
     g_registry = &registry;
+    auto add = [&registry](const char* name, HleFunction function) {
+        if (std::strcmp(name, "sl.object.Destroy") == 0 ||
+            std::strcmp(name, "slCreateEngine") == 0 ||
+            std::strcmp(name, "sl.unsupported") == 0) {
+            registry.Add(name, std::move(function));
+            return;
+        }
+        registry.Add(name, [function = std::move(function)](HleCall& call) {
+            ObjectCallGuard guard(call.Arg(0));
+            function(call);
+        });
+    };
 
-    registry.Add("slCreateEngine", SlCreateEngine);
+    add("slCreateEngine", SlCreateEngine);
 
     // A slot the container does not forward. FEATURE_UNSUPPORTED is what the
     // platform itself answers for a method it does not implement, and it keeps a
     // caller from trusting out-parameters nobody wrote.
-    registry.Add("sl.unsupported",
+    add("sl.unsupported",
                  [](HleCall& call) { call.Return(SL_RESULT_FEATURE_UNSUPPORTED); });
 
-    registry.Add("sl.object.Realize", ObjectRealize);
-    registry.Add("sl.object.Resume", ObjectResume);
-    registry.Add("sl.object.GetState", ObjectGetState);
-    registry.Add("sl.object.GetInterface", ObjectGetInterface);
-    registry.Add("sl.object.AbortAsyncOperation", ObjectAbortAsyncOperation);
-    registry.Add("sl.object.Destroy", ObjectDestroy);
-    registry.Add("sl.object.SetPriority", ObjectSetPriority);
-    registry.Add("sl.object.GetPriority", ObjectGetPriority);
-    registry.Add("sl.object.SetLossOfControlInterfaces", ObjectSetLossOfControlInterfaces);
+    add("sl.object.Realize", ObjectRealize);
+    add("sl.object.Resume", ObjectResume);
+    add("sl.object.GetState", ObjectGetState);
+    add("sl.object.GetInterface", ObjectGetInterface);
+    add("sl.object.AbortAsyncOperation", ObjectAbortAsyncOperation);
+    add("sl.object.Destroy", ObjectDestroy);
+    add("sl.object.SetPriority", ObjectSetPriority);
+    add("sl.object.GetPriority", ObjectGetPriority);
+    add("sl.object.SetLossOfControlInterfaces", ObjectSetLossOfControlInterfaces);
 
-    registry.Add("sl.engine.CreateAudioPlayer", EngineCreateAudioPlayer);
-    registry.Add("sl.engine.CreateAudioRecorder", EngineCreateAudioRecorder);
-    registry.Add("sl.engine.CreateOutputMix", EngineCreateOutputMix);
-    registry.Add("sl.engine.QueryNumSupportedInterfaces", EngineQueryNumSupportedInterfaces);
-    registry.Add("sl.engine.QuerySupportedInterfaces", EngineQuerySupportedInterfaces);
-    registry.Add("sl.engine.QueryNumSupportedExtensions", EngineQueryNumSupportedExtensions);
-    registry.Add("sl.engine.QuerySupportedExtension", EngineQuerySupportedExtension);
-    registry.Add("sl.engine.IsExtensionSupported", EngineIsExtensionSupported);
+    add("sl.engine.CreateAudioPlayer", EngineCreateAudioPlayer);
+    add("sl.engine.CreateAudioRecorder", EngineCreateAudioRecorder);
+    add("sl.engine.CreateOutputMix", EngineCreateOutputMix);
+    add("sl.engine.QueryNumSupportedInterfaces", EngineQueryNumSupportedInterfaces);
+    add("sl.engine.QuerySupportedInterfaces", EngineQuerySupportedInterfaces);
+    add("sl.engine.QueryNumSupportedExtensions", EngineQueryNumSupportedExtensions);
+    add("sl.engine.QuerySupportedExtension", EngineQuerySupportedExtension);
+    add("sl.engine.IsExtensionSupported", EngineIsExtensionSupported);
 
-    registry.Add("sl.play.SetPlayState", PlaySetPlayState);
-    registry.Add("sl.play.GetPlayState", PlayGetPlayState);
-    registry.Add("sl.play.GetDuration", PlayGetDuration);
-    registry.Add("sl.play.GetPosition", PlayGetPosition);
-    registry.Add("sl.play.RegisterCallback", PlayRegisterCallback);
-    registry.Add("sl.play.SetCallbackEventsMask", PlaySetCallbackEventsMask);
-    registry.Add("sl.play.GetCallbackEventsMask", PlayGetCallbackEventsMask);
-    registry.Add("sl.play.SetMarkerPosition", PlaySetMarkerPosition);
-    registry.Add("sl.play.ClearMarkerPosition", PlayClearMarkerPosition);
-    registry.Add("sl.play.GetMarkerPosition", PlayGetMarkerPosition);
-    registry.Add("sl.play.SetPositionUpdatePeriod", PlaySetPositionUpdatePeriod);
-    registry.Add("sl.play.GetPositionUpdatePeriod", PlayGetPositionUpdatePeriod);
+    add("sl.play.SetPlayState", PlaySetPlayState);
+    add("sl.play.GetPlayState", PlayGetPlayState);
+    add("sl.play.GetDuration", PlayGetDuration);
+    add("sl.play.GetPosition", PlayGetPosition);
+    add("sl.play.RegisterCallback", PlayRegisterCallback);
+    add("sl.play.SetCallbackEventsMask", PlaySetCallbackEventsMask);
+    add("sl.play.GetCallbackEventsMask", PlayGetCallbackEventsMask);
+    add("sl.play.SetMarkerPosition", PlaySetMarkerPosition);
+    add("sl.play.ClearMarkerPosition", PlayClearMarkerPosition);
+    add("sl.play.GetMarkerPosition", PlayGetMarkerPosition);
+    add("sl.play.SetPositionUpdatePeriod", PlaySetPositionUpdatePeriod);
+    add("sl.play.GetPositionUpdatePeriod", PlayGetPositionUpdatePeriod);
 
-    registry.Add("sl.record.SetRecordState", RecordSetRecordState);
-    registry.Add("sl.record.GetRecordState", RecordGetRecordState);
-    registry.Add("sl.record.SetDurationLimit", RecordSetDurationLimit);
-    registry.Add("sl.record.GetPosition", RecordGetPosition);
-    registry.Add("sl.record.RegisterCallback", RecordRegisterCallback);
-    registry.Add("sl.record.SetCallbackEventsMask", RecordSetCallbackEventsMask);
-    registry.Add("sl.record.GetCallbackEventsMask", RecordGetCallbackEventsMask);
-    registry.Add("sl.record.SetMarkerPosition", RecordSetMarkerPosition);
-    registry.Add("sl.record.ClearMarkerPosition", RecordClearMarkerPosition);
-    registry.Add("sl.record.GetMarkerPosition", RecordGetMarkerPosition);
-    registry.Add("sl.record.SetPositionUpdatePeriod", RecordSetPositionUpdatePeriod);
-    registry.Add("sl.record.GetPositionUpdatePeriod", RecordGetPositionUpdatePeriod);
+    add("sl.record.SetRecordState", RecordSetRecordState);
+    add("sl.record.GetRecordState", RecordGetRecordState);
+    add("sl.record.SetDurationLimit", RecordSetDurationLimit);
+    add("sl.record.GetPosition", RecordGetPosition);
+    add("sl.record.RegisterCallback", RecordRegisterCallback);
+    add("sl.record.SetCallbackEventsMask", RecordSetCallbackEventsMask);
+    add("sl.record.GetCallbackEventsMask", RecordGetCallbackEventsMask);
+    add("sl.record.SetMarkerPosition", RecordSetMarkerPosition);
+    add("sl.record.ClearMarkerPosition", RecordClearMarkerPosition);
+    add("sl.record.GetMarkerPosition", RecordGetMarkerPosition);
+    add("sl.record.SetPositionUpdatePeriod", RecordSetPositionUpdatePeriod);
+    add("sl.record.GetPositionUpdatePeriod", RecordGetPositionUpdatePeriod);
 
-    registry.Add("sl.queue.Enqueue", QueueEnqueue);
-    registry.Add("sl.queue.Clear", QueueClear);
-    registry.Add("sl.queue.GetState", QueueGetState);
-    registry.Add("sl.queue.RegisterCallback", QueueRegisterCallback);
+    add("sl.queue.Enqueue", QueueEnqueue);
+    add("sl.queue.Clear", QueueClear);
+    add("sl.queue.GetState", QueueGetState);
+    add("sl.queue.RegisterCallback", QueueRegisterCallback);
 
-    registry.Add("sl.volume.SetVolumeLevel", VolumeSetLevel);
-    registry.Add("sl.volume.GetVolumeLevel", VolumeGetLevel);
-    registry.Add("sl.volume.GetMaxVolumeLevel", VolumeGetMaxLevel);
-    registry.Add("sl.volume.SetMute", VolumeSetMute);
-    registry.Add("sl.volume.GetMute", VolumeGetMute);
-    registry.Add("sl.volume.EnableStereoPosition", VolumeEnableStereoPosition);
-    registry.Add("sl.volume.IsEnabledStereoPosition", VolumeIsEnabledStereoPosition);
-    registry.Add("sl.volume.SetStereoPosition", VolumeSetStereoPosition);
-    registry.Add("sl.volume.GetStereoPosition", VolumeGetStereoPosition);
+    add("sl.volume.SetVolumeLevel", VolumeSetLevel);
+    add("sl.volume.GetVolumeLevel", VolumeGetLevel);
+    add("sl.volume.GetMaxVolumeLevel", VolumeGetMaxLevel);
+    add("sl.volume.SetMute", VolumeSetMute);
+    add("sl.volume.GetMute", VolumeGetMute);
+    add("sl.volume.EnableStereoPosition", VolumeEnableStereoPosition);
+    add("sl.volume.IsEnabledStereoPosition", VolumeIsEnabledStereoPosition);
+    add("sl.volume.SetStereoPosition", VolumeSetStereoPosition);
+    add("sl.volume.GetStereoPosition", VolumeGetStereoPosition);
 
-    registry.Add("sl.seek.SetPosition", SeekSetPosition);
-    registry.Add("sl.seek.SetLoop", SeekSetLoop);
-    registry.Add("sl.seek.GetLoop", SeekGetLoop);
+    add("sl.seek.SetPosition", SeekSetPosition);
+    add("sl.seek.SetLoop", SeekSetLoop);
+    add("sl.seek.GetLoop", SeekGetLoop);
 
-    registry.Add("sl.prefetchstatus.GetPrefetchStatus", PrefetchGetStatus);
-    registry.Add("sl.prefetchstatus.GetFillLevel", PrefetchGetFillLevel);
-    registry.Add("sl.prefetchstatus.RegisterCallback", PrefetchRegisterCallback);
-    registry.Add("sl.prefetchstatus.SetCallbackEventsMask", PrefetchSetCallbackEventsMask);
-    registry.Add("sl.prefetchstatus.GetCallbackEventsMask", PrefetchGetCallbackEventsMask);
-    registry.Add("sl.prefetchstatus.SetFillUpdatePeriod", PrefetchSetFillUpdatePeriod);
-    registry.Add("sl.prefetchstatus.GetFillUpdatePeriod", PrefetchGetFillUpdatePeriod);
+    add("sl.prefetchstatus.GetPrefetchStatus", PrefetchGetStatus);
+    add("sl.prefetchstatus.GetFillLevel", PrefetchGetFillLevel);
+    add("sl.prefetchstatus.RegisterCallback", PrefetchRegisterCallback);
+    add("sl.prefetchstatus.SetCallbackEventsMask", PrefetchSetCallbackEventsMask);
+    add("sl.prefetchstatus.GetCallbackEventsMask", PrefetchGetCallbackEventsMask);
+    add("sl.prefetchstatus.SetFillUpdatePeriod", PrefetchSetFillUpdatePeriod);
+    add("sl.prefetchstatus.GetFillUpdatePeriod", PrefetchGetFillUpdatePeriod);
 
-    registry.Add("sl.mutesolo.SetChannelMute", SetChannel<&SLMuteSoloItf_::SetChannelMute>);
-    registry.Add("sl.mutesolo.GetChannelMute", GetChannel<&SLMuteSoloItf_::GetChannelMute>);
-    registry.Add("sl.mutesolo.SetChannelSolo", SetChannel<&SLMuteSoloItf_::SetChannelSolo>);
-    registry.Add("sl.mutesolo.GetChannelSolo", GetChannel<&SLMuteSoloItf_::GetChannelSolo>);
-    registry.Add("sl.mutesolo.GetNumChannels", MuteSoloGetNumChannels);
+    add("sl.mutesolo.SetChannelMute", SetChannel<&SLMuteSoloItf_::SetChannelMute>);
+    add("sl.mutesolo.GetChannelMute", GetChannel<&SLMuteSoloItf_::GetChannelMute>);
+    add("sl.mutesolo.SetChannelSolo", SetChannel<&SLMuteSoloItf_::SetChannelSolo>);
+    add("sl.mutesolo.GetChannelSolo", GetChannel<&SLMuteSoloItf_::GetChannelSolo>);
+    add("sl.mutesolo.GetNumChannels", MuteSoloGetNumChannels);
 
-    registry.Add("sl.playbackrate.SetRate", RateSetRate);
-    registry.Add("sl.playbackrate.GetRate", RateGetRate);
-    registry.Add("sl.playbackrate.SetPropertyConstraints", RateSetPropertyConstraints);
-    registry.Add("sl.playbackrate.GetProperties", RateGetProperties);
-    registry.Add("sl.playbackrate.GetCapabilitiesOfRate", RateGetCapabilitiesOfRate);
-    registry.Add("sl.playbackrate.GetRateRange", RateGetRateRange);
+    add("sl.playbackrate.SetRate", RateSetRate);
+    add("sl.playbackrate.GetRate", RateGetRate);
+    add("sl.playbackrate.SetPropertyConstraints", RateSetPropertyConstraints);
+    add("sl.playbackrate.GetProperties", RateGetProperties);
+    add("sl.playbackrate.GetCapabilitiesOfRate", RateGetCapabilitiesOfRate);
+    add("sl.playbackrate.GetRateRange", RateGetRateRange);
 
-    registry.Add("sl.configuration.SetConfiguration", ConfigSetConfiguration);
-    registry.Add("sl.configuration.GetConfiguration", ConfigGetConfiguration);
-    registry.Add("sl.configuration.AcquireJavaProxy", ConfigAcquireJavaProxy);
-    registry.Add("sl.configuration.ReleaseJavaProxy", ConfigReleaseJavaProxy);
+    add("sl.configuration.SetConfiguration", ConfigSetConfiguration);
+    add("sl.configuration.GetConfiguration", ConfigGetConfiguration);
+    add("sl.configuration.AcquireJavaProxy", ConfigAcquireJavaProxy);
+    add("sl.configuration.ReleaseJavaProxy", ConfigReleaseJavaProxy);
 
-    registry.Add("sl.outputmix.GetDestinationOutputDeviceIDs",
+    add("sl.outputmix.GetDestinationOutputDeviceIDs",
                  MixGetDestinationOutputDeviceIDs);
-    registry.Add("sl.outputmix.RegisterDeviceChangeCallback",
+    add("sl.outputmix.RegisterDeviceChangeCallback",
                  MixRegisterDeviceChangeCallback);
-    registry.Add("sl.outputmix.ReRoute", MixReRoute);
+    add("sl.outputmix.ReRoute", MixReRoute);
 }
 
 }  // namespace armbat
