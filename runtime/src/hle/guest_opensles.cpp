@@ -1590,7 +1590,15 @@ void QueueEnqueue(HleCall& call) {
     }
     if (KeyIs(block->key, kKeyAndroidBufferQueue)) {
         const auto queue = static_cast<SLAndroidSimpleBufferQueueItf>(block->host);
-        const SLresult result = (*queue)->Enqueue(queue, rio_mix.load() ? rio_sound::Finish(data, size) : data, size);
+        const void* const play = rio_mix.load() ? rio_sound::Finish(data, size) : data;
+        if (rio_mix.load()) {
+            SLAndroidSimpleBufferQueueState state{};
+            rio_sound::Dry dry;
+            rio_sound::Record(play, size);
+            if ((*queue)->GetState(queue, &state) == SL_RESULT_SUCCESS && rio_sound::Watch(state.count, dry))
+                ARMBAT_LOG_INFO("RioSound", "buffers=%d of %u bytes, speaker ran dry %d times, longest wait %.0f ms", dry.count, static_cast<unsigned>(size), dry.dry, dry.longest);
+        }
+        const SLresult result = (*queue)->Enqueue(queue, play, size);
         if (LogAllowed("opensles-enqueue", 1)) {
             ARMBAT_LOG_INFO("Armbat", "opensles: first buffer of %u bytes, result %u",
                             static_cast<unsigned>(size), static_cast<unsigned>(result));

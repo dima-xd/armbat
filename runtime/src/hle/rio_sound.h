@@ -5,7 +5,11 @@
 #include <algorithm>
 #include <atomic>
 #include <cmath>
+#include <chrono>
 #include <cstdint>
+#include <cstdio>
+#include <string>
+#include <thread>
 #include <vector>
 
 namespace rio_sound {
@@ -80,5 +84,33 @@ inline const void* Finish(const void* data, std::uint32_t size) {
     to.resize(std::max<std::size_t>(to.size(), size / 2));
     master.Run(static_cast<const std::int16_t*>(data), to.data(), static_cast<int>(size / 4));
     return to.data();
+}
+
+/** For tests: files/rio_record with a number of seconds writes what goes to the speaker into files/rio_record.pcm (44.1 kHz, stereo, 16 bit) and forgets the wish. */
+inline std::atomic<int> record{0};                       // seconds asked for
+inline std::string record_path;                          // set before `record`
+inline void Record(const void* data, std::uint32_t size) {   // the thread that hands the buffers over
+    static std::vector<char>* kept = nullptr;
+    static std::size_t want = 0;
+    if (const int s = record.exchange(0); s > 0 && kept == nullptr) { want = static_cast<std::size_t>(std::min(s, 120)) * 176400; kept = new std::vector<char>; kept->reserve(want + 65536); }
+    if (kept == nullptr) return;
+    const char* p = static_cast<const char*>(data);
+    kept->insert(kept->end(), p, p + size);
+    if (kept->size() < want) return;
+    std::thread([all = kept, path = record_path] {
+        if (std::FILE* f = std::fopen((path + ".part").c_str(), "wb")) { std::fwrite(all->data(), 1, all->size(), f); std::fclose(f); std::rename((path + ".part").c_str(), path.c_str()); }
+        delete all;
+    }).detach();
+    kept = nullptr;
+}
+/** How often the speaker had nothing left to play: `waiting` = buffers in its queue as the next one comes. Every 20 s a line for the log. */
+struct Dry { int count = 0, dry = 0; float longest = 0; };
+inline bool Watch(std::uint32_t waiting, Dry& out) {
+    static Dry now; static auto last = std::chrono::steady_clock::now(), said = last;
+    const auto t = std::chrono::steady_clock::now();
+    const float gap = std::chrono::duration<float, std::milli>(t - last).count();
+    last = t; ++now.count; if (waiting == 0) ++now.dry; now.longest = std::max(now.longest, gap);
+    if (t - said < std::chrono::seconds(20)) return false;
+    said = t; out = now; now = {}; return true;
 }
 }  // namespace rio_sound

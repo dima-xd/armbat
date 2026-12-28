@@ -2829,6 +2829,13 @@ void RioBudgetFrame(float target) {     // the frame thread, once a frame
         }
         rio_budget_fixed = value;
         { std::FILE* f = std::fopen(RioFile("rio_clean").c_str(), "r"); rio_clean = f != nullptr; if (f != nullptr) std::fclose(f); }
+        if (std::FILE* f = std::fopen(RioFile("rio_record").c_str(), "r")) {
+            int seconds = 0;
+            if (std::fscanf(f, "%d", &seconds) != 1) seconds = 0;
+            std::fclose(f); std::remove(RioFile("rio_record").c_str());
+            if (rio_sound::record_path.empty()) rio_sound::record_path = RioFile("rio_record.pcm");
+            rio_sound::record = seconds;
+        }
         slow = 0;
         if (std::FILE* f = std::fopen(RioFile("rio_slow").c_str(), "r")) {
             if (std::fscanf(f, "%f", &slow) != 1) slow = 0;
