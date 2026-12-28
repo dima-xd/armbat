@@ -8,6 +8,7 @@
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
+#include <cstring>
 #include <string>
 #include <thread>
 #include <vector>
@@ -74,14 +75,16 @@ public:
     }
 };
 
+constexpr std::uint32_t kSpare = 4;   // room for this many more buffers in the queue than the game asked for
 /** The buffer to play in place of the game's own: that one is left alone, the game may play it twice. */
 inline const void* Finish(const void* data, std::uint32_t size) {
     static Master master;
-    static std::vector<std::int16_t> ring[8];
+    static std::vector<std::int16_t> ring[16];               // more than can wait in the speaker's queue (2 of the game + kSpare)
     static int next = 0;
-    if (mode.load(std::memory_order_relaxed) == 0 || size % 4 != 0 || size > 65536) return data;
-    std::vector<std::int16_t>& to = ring[next++ & 7];
+    if (size % 4 != 0 || size > 65536) return data;
+    std::vector<std::int16_t>& to = ring[next++ & 15];
     to.resize(std::max<std::size_t>(to.size(), size / 2));
+    if (mode.load(std::memory_order_relaxed) == 0) { std::memcpy(to.data(), data, size); return to.data(); }
     master.Run(static_cast<const std::int16_t*>(data), to.data(), static_cast<int>(size / 4));
     return to.data();
 }

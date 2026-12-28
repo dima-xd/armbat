@@ -4,6 +4,8 @@
 
 #include "armbat/log.h"
 
+#include <algorithm>
+#include <atomic>
 #include <condition_variable>
 #include <cstddef>
 #include <cstdint>
@@ -1002,7 +1004,7 @@ bool TranslateData(HleCall& call, std::uint32_t guest, bool is_sink, TranslatedD
             }
             if (type == SL_DATALOCATOR_ANDROIDSIMPLEBUFFERQUEUE) {
                 data->simple.locatorType = type;
-                data->simple.numBuffers = buffers;
+                data->simple.numBuffers = buffers == 2 ? buffers + rio_sound::kSpare : buffers;     // see RioPlay
                 *locator = &data->simple;
             } else if (type == SL_DATALOCATOR_ANDROIDBUFFERQUEUE) {
                 data->android.locatorType = type;
@@ -1010,7 +1012,7 @@ bool TranslateData(HleCall& call, std::uint32_t guest, bool is_sink, TranslatedD
                 *locator = &data->android;
             } else {
                 data->plain.locatorType = type;
-                data->plain.numBuffers = buffers;
+                data->plain.numBuffers = buffers == 2 ? buffers + rio_sound::kSpare : buffers;     // see RioPlay
                 *locator = &data->plain;
             }
             break;
@@ -1575,6 +1577,32 @@ void RecordGetPositionUpdatePeriod(HleCall& call) {
 // a buffer is done through the callback it registered -- which is what paces its
 // mixer. Queue depth, Clear and the "queue full" answer are the platform's.
 
+// Gangstar Rio: its mixer has two buffers and fills the next one when one has been played, so one late answer was a hole in the sound (his live test, 28 Dec: the street sound
+// stutters). A little silence goes in front of the very first buffer: from then on that many more are always waiting. The game fills its two again and again, so ours are copies.
+std::atomic<std::uint32_t> rio_extra{0};
+std::atomic<const void*> rio_begun{nullptr};        // the queue that has its silence; forgotten when the game empties it
+SLAndroidSimpleBufferQueueState* RioState(SLAndroidSimpleBufferQueueItf);
+SLBufferQueueState* RioState(SLBufferQueueItf);
+template <class Queue>
+const void* RioPlay(Queue queue, const void* data, std::uint32_t size) {
+    if (!rio_mix.load() || size % 4 != 0 || size > 65536) return data;
+    if (rio_begun.exchange(queue) != queue) {
+        const std::uint32_t extra = std::clamp((44100u * 4 / 20 + size - 1) / size, 1u, rio_sound::kSpare);     // about 50 ms
+        static const std::vector<char> silence(65536);
+        std::uint32_t done = 0;
+        while (done < extra && (*queue)->Enqueue(queue, silence.data(), size) == SL_RESULT_SUCCESS) ++done;
+        rio_extra = done;
+        ARMBAT_LOG_INFO("RioSound", "first buffer of %u bytes, %u of silence in front", static_cast<unsigned>(size), static_cast<unsigned>(done));
+    }
+    const void* const play = rio_sound::Finish(data, size);
+    rio_sound::Record(play, size);
+    std::uint32_t state[4] = {};
+    rio_sound::Dry dry;
+    if ((*queue)->GetState(queue, reinterpret_cast<decltype(RioState(queue))>(state)) == SL_RESULT_SUCCESS && rio_sound::Watch(state[0], dry))
+        ARMBAT_LOG_INFO("RioSound", "buffers=%d of %u bytes, speaker ran dry %d times, longest wait %.0f ms", dry.count, static_cast<unsigned>(size), dry.dry, dry.longest);
+    return play;
+}
+
 void QueueEnqueue(HleCall& call) {
     const std::uint32_t self = call.Arg(0);
     const std::uint32_t size = call.Arg(2);
@@ -1590,14 +1618,7 @@ void QueueEnqueue(HleCall& call) {
     }
     if (KeyIs(block->key, kKeyAndroidBufferQueue)) {
         const auto queue = static_cast<SLAndroidSimpleBufferQueueItf>(block->host);
-        const void* const play = rio_mix.load() ? rio_sound::Finish(data, size) : data;
-        if (rio_mix.load()) {
-            SLAndroidSimpleBufferQueueState state{};
-            rio_sound::Dry dry;
-            rio_sound::Record(play, size);
-            if ((*queue)->GetState(queue, &state) == SL_RESULT_SUCCESS && rio_sound::Watch(state.count, dry))
-                ARMBAT_LOG_INFO("RioSound", "buffers=%d of %u bytes, speaker ran dry %d times, longest wait %.0f ms", dry.count, static_cast<unsigned>(size), dry.dry, dry.longest);
-        }
+        const void* const play = RioPlay(queue, data, size);
         const SLresult result = (*queue)->Enqueue(queue, play, size);
         if (LogAllowed("opensles-enqueue", 1)) {
             ARMBAT_LOG_INFO("Armbat", "opensles: first buffer of %u bytes, result %u",
@@ -1608,7 +1629,7 @@ void QueueEnqueue(HleCall& call) {
     }
     if (KeyIs(block->key, kKeyBufferQueue)) {
         const auto queue = static_cast<SLBufferQueueItf>(block->host);
-        call.Return((*queue)->Enqueue(queue, data, size));
+        call.Return((*queue)->Enqueue(queue, RioPlay(queue, data, size), size));
         return;
     }
     call.Return(SL_RESULT_PARAMETER_INVALID);
@@ -1617,6 +1638,7 @@ void QueueEnqueue(HleCall& call) {
 void QueueClear(HleCall& call) {
     const std::uint32_t self = call.Arg(0);
     const std::shared_ptr<Block> block = Lookup(self);
+    rio_begun = nullptr;
     if (block == nullptr) {
         call.Return(SL_RESULT_PARAMETER_INVALID);
         return;
@@ -1647,6 +1669,7 @@ void QueueGetState(HleCall& call) {
         const auto queue = static_cast<SLAndroidSimpleBufferQueueItf>(block->host);
         const SLresult result = (*queue)->GetState(queue, &state);
         if (result == SL_RESULT_SUCCESS) {
+            if (rio_begun.load() == queue) state.count -= std::min<SLuint32>(state.count, rio_extra.load());
             call.CopyOut(out, &state, sizeof(state));
         }
         call.Return(result);
@@ -1657,6 +1680,7 @@ void QueueGetState(HleCall& call) {
         const auto queue = static_cast<SLBufferQueueItf>(block->host);
         const SLresult result = (*queue)->GetState(queue, &state);
         if (result == SL_RESULT_SUCCESS) {
+            if (rio_begun.load() == queue) state.count -= std::min<SLuint32>(state.count, rio_extra.load());
             call.CopyOut(out, &state, sizeof(state));
         }
         call.Return(result);
