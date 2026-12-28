@@ -429,6 +429,7 @@ class GuestActivity : ComponentActivity() {
     }
 
     private val devPresses = LongArray(3)
+    private val devVolumes = IntArray(3)
     private var devIndex = 0
 
     /**
@@ -442,9 +443,15 @@ class GuestActivity : ComponentActivity() {
             return false
         }
         val now = android.os.SystemClock.uptimeMillis()
+        val audio = getSystemService(android.media.AudioManager::class.java)
+        val music = android.media.AudioManager.STREAM_MUSIC
         devPresses[devIndex % 3] = now
+        devVolumes[devIndex % 3] = runCatching { audio.getStreamVolume(music) }.getOrDefault(-1)
         devIndex++
         if (devIndex >= 3 && now - devPresses[devIndex % 3] < 1500) {
+            // The three presses were for the menu: the sound goes back to where it was.
+            val before = devVolumes[devIndex % 3]
+            if (before >= 0) window.decorView.postDelayed({ runCatching { audio.setStreamVolume(music, before, 0) } }, 250)
             devIndex = 0
             mods?.toggleOpen() ?: showDevPanel()
         }
@@ -799,4 +806,4 @@ class GuestActivity : ComponentActivity() {
     }
 }
 
-private const val RIO_BUILD = 114
+private const val RIO_BUILD = 115
