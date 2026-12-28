@@ -502,8 +502,10 @@ void Mark(const std::byte* raw) {
     static long long since = 0, struck = 0;
     static float hp = 1, shown = 1;
     const long long t = Millis();
-    if (d.who == 0) { who = 0; return; }
-    if (d.who != who) { who = d.who; since = t; struck = 0; hp = shown = d.hp; }
+    static long long last = 0;
+    if (d.who == 0) return;
+    if (d.who != who || t - last > 250) { who = d.who; since = t; struck = 0; hp = shown = d.hp; }
+    last = t;
     if (d.hp < hp - 0.001f) struck = t;
     hp = d.hp;
     shown += (hp - shown) * 0.18f;
