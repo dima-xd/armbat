@@ -3318,6 +3318,8 @@ void main() {
   mediump vec3 light = rioSeaLight.rgb;
   gl_FragColor.rgb = gl_FragColor.rgb * light * mix(vec3(0.62, 0.82, 0.90), vec3(1.0, 1.03, 1.04), clamp(0.6 + 1.0 * h, 0.0, 1.0))
       + vec3(1.0, 0.96, 0.86) * max(light, vec3(0.12, 0.14, 0.18)) * (smoothstep(0.30, 0.62, h) * 0.22);
+  // rain clouds: a grey sea instead of a sunny blue one (rioAir[1].x = 1 in fine weather, 0.62 in the worst storm)
+  gl_FragColor.rgb = mix(gl_FragColor.rgb, dot(gl_FragColor.rgb, vec3(0.30, 0.59, 0.11)) * vec3(0.70, 0.78, 0.82), clamp((1.0 - rioAir[1].x) * 2.2, 0.0, 0.8));
 }
 )";
     return true;
@@ -4121,6 +4123,12 @@ void RegisterGlesFunctions(HleRegistry& registry) {
         if (call.Arg(0) == 0x52490009u) {
             std::byte* raw = call.Mapped(call.Arg(1), 144);
             if (raw != nullptr) RioMenuFrame(raw);
+            return;
+        }
+        if (call.Arg(0) == 0x52490024u) {                      // the weather, for the game's own decisions: how it colours the world (three), and 1 = no sun to throw a shadow
+            std::byte* raw = call.Mapped(call.Arg(1), 16);
+            const float now[4] = {rio_weather::air[4], rio_weather::air[5], rio_weather::air[6], RioGrey()};
+            if (raw != nullptr && now[0] > 0) std::memcpy(raw, now, sizeof(now));
             return;
         }
         if (call.Arg(0) == 0x5249000bu) {
