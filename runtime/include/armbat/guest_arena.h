@@ -118,6 +118,9 @@ public:
     // pages at once instead of asking about every byte.
     std::uint64_t MappedEnd(std::uint32_t addr) const;
 
+    // Goes up whenever a page is taken away or closed, so that the answer for a large range can be kept until then.
+    std::uint32_t Withdrawals() const { return withdrawals_.load(std::memory_order_acquire); }
+
     std::byte* Ptr(std::uint32_t addr) { return base_ + addr; }
     const std::byte* Ptr(std::uint32_t addr) const { return base_ + addr; }
 
@@ -128,6 +131,7 @@ private:
     // access gets. A page the guest protected still belongs to it (mprotect has
     // to be able to give the access back), so "inaccessible" is a state of its
     // own and not the same byte as "never mapped".
+    std::atomic<std::uint32_t> withdrawals_{0};
     static constexpr std::uint8_t kPageFree = 0;
     static constexpr std::uint8_t kPageReadWrite = 1;
     static constexpr std::uint8_t kPageGuard = 2;

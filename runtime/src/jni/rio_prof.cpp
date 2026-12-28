@@ -35,6 +35,8 @@ namespace armbat {
 void RioDrawReport(int frames);  // guest_gles.cpp
 extern std::atomic<bool> g_rio_draw_notes;
 extern std::atomic<bool> g_rio_compact;
+extern std::atomic<bool> g_rio_ring;
+extern std::atomic<std::uint32_t> g_rio_pictures;
 extern std::atomic<std::uint64_t> g_rio_compact_before;
 extern std::atomic<std::uint64_t> g_rio_compact_after;
 extern std::atomic<std::uint32_t> g_rio_compact_draws;
@@ -214,6 +216,8 @@ void RioProfFrame(A32Machine* machine) {
     static timer_t timer{};
     static bool running = false;
     static int frames = 0;
+    g_rio_pictures.fetch_add(1, std::memory_order_relaxed);
+    static const std::string ring_flag = FlagPath("rio_noring");          // gathered draws are copied by the driver, as before
     if (machine == nullptr || !machine->IdleHere()) {
         return;
     }
@@ -223,6 +227,7 @@ void RioProfFrame(A32Machine* machine) {
         checked = now;
         struct stat info {};
         const bool wanted = ::stat(flag.c_str(), &info) == 0;
+        g_rio_ring.store(::stat(ring_flag.c_str(), &info) != 0, std::memory_order_relaxed);
         g_rio_compact.store(::stat(stock_flag.c_str(), &info) != 0, std::memory_order_relaxed);
         if (wanted && !running) {
             if (g_samples == nullptr) {

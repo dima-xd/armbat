@@ -66,6 +66,8 @@ namespace armbat {
 
 std::atomic<bool> g_rio_draw_notes{false};
 std::atomic<bool> g_rio_compact{true};
+std::atomic<bool> g_rio_ring{true};                 // files/rio_noring: gathered draws go through the driver's copy as before
+std::atomic<std::uint32_t> g_rio_pictures{0};       // counted up after every picture
 std::atomic<std::uint64_t> g_rio_compact_before{0};
 std::atomic<std::uint64_t> g_rio_compact_after{0};
 std::atomic<std::uint32_t> g_rio_compact_draws{0};
@@ -765,6 +767,7 @@ struct GlesState {
         bool integer = false;
     };
     std::array<ClientArray, 16> attribs{};
+    std::uint32_t stale = 0;  // the driver's pointer of these still points into the ring, see SettleArrays
     ClientArray legacy_vertex;
     ClientArray legacy_color;
     ClientArray legacy_normal;
@@ -1089,6 +1092,139 @@ void GatherFixed(std::byte* out, const std::byte* base, std::size_t stride, cons
     }
 }
 
+// The gathered vertices go straight into memory the graphics chip reads (GL_EXT_buffer_storage), so the driver has nothing
+// left to copy. Four parts used in turn; a part is written again only after the fence behind its last draw has passed.
+class DrawRing {
+public:
+    static constexpr std::size_t kPart = std::size_t{6} << 20;
+    static constexpr unsigned kParts = 4;
+
+    // Room for bytes, or null: then the driver copies as before.
+    std::byte* Take(std::size_t bytes, std::size_t* at) {
+        const std::uint32_t picture = g_rio_pictures.load(std::memory_order_relaxed);
+        if (picture != picture_) {
+            picture_ = picture;
+            if (!Alive()) Make();
+        }
+        if (map_ == nullptr || bytes > kPart) return nullptr;
+        if (used_ + bytes > kPart) {
+            fences_[part_] = fence_(0x9117, 0);  // GL_SYNC_GPU_COMMANDS_COMPLETE
+            part_ = (part_ + 1) % kParts;
+            used_ = 0;
+            if (fences_[part_] != nullptr) {
+                const unsigned how = wait_(fences_[part_], 1, 1000000000ull);
+                forget_(fences_[part_]);
+                fences_[part_] = nullptr;
+                if (how == 0x911B || how == 0x911D) {  // over a second, or failed: not worth the risk
+                    ARMBAT_LOG_WARN("RioRing", "wait ended with 0x%x, ring off", how);
+                    map_ = nullptr;
+                    refused_ = true;
+                    return nullptr;
+                }
+            }
+        }
+        *at = part_ * kPart + used_;
+        used_ = (used_ + bytes + 63) & ~std::size_t{63};
+        return map_ + *at;
+    }
+    unsigned Name() const { return name_; }
+
+private:
+    bool Alive() {
+        if (refused_) return true;
+        if (map_ == nullptr || CurrentEglContext() != context_) return false;
+        int bound = 0;
+        void* map = nullptr;
+        get_(0x8894, &bound);
+        bind_(0x8892, name_);
+        pointer_(0x8892, 0x88BD, &map);
+        bind_(0x8892, static_cast<unsigned>(bound));
+        if (map != map_) {
+            while (error_() != 0) {}
+            return false;
+        }
+        return true;
+    }
+    void Make() {
+        map_ = nullptr;
+        name_ = 0;
+        used_ = 0;
+        part_ = 0;
+        fences_.fill(nullptr);  // a lost context took them along
+        context_ = CurrentEglContext();
+        const auto text = Gl<const unsigned char* (*)(unsigned)>("glGetString");
+        const char* const list = text != nullptr ? reinterpret_cast<const char*>(text(0x1F03)) : nullptr;
+        const auto storage = Gl<void (*)(unsigned, std::intptr_t, const void*, unsigned)>("glBufferStorageEXT");
+        const auto range = Gl<void* (*)(unsigned, std::intptr_t, std::intptr_t, unsigned)>("glMapBufferRange");
+        const auto names = Gl<void (*)(int, unsigned*)>("glGenBuffers");
+        get_ = Gl<void (*)(unsigned, int*)>("glGetIntegerv");
+        bind_ = Gl<void (*)(unsigned, unsigned)>("glBindBuffer");
+        pointer_ = Gl<void (*)(unsigned, unsigned, void**)>("glGetBufferPointerv");
+        fence_ = Gl<void* (*)(unsigned, unsigned)>("glFenceSync");
+        wait_ = Gl<unsigned (*)(void*, unsigned, std::uint64_t)>("glClientWaitSync");
+        forget_ = Gl<void (*)(void*)>("glDeleteSync");
+        error_ = Gl<unsigned (*)()>("glGetError");
+        if (list == nullptr || std::strstr(list, "GL_EXT_buffer_storage") == nullptr || storage == nullptr || range == nullptr || names == nullptr || get_ == nullptr ||
+            bind_ == nullptr || pointer_ == nullptr || fence_ == nullptr || wait_ == nullptr || forget_ == nullptr || error_ == nullptr) {
+            refused_ = true;
+            ARMBAT_LOG_INFO("RioRing", "not available here");
+            return;
+        }
+        int bound = 0;
+        get_(0x8894, &bound);
+        names(1, &name_);
+        bind_(0x8892, name_);
+        constexpr unsigned kHow = 0x2 | 0x40 | 0x80;  // write, persistent, coherent
+        storage(0x8892, kPart * kParts, nullptr, kHow);
+        map_ = static_cast<std::byte*>(range(0x8892, 0, kPart * kParts, kHow));
+        bind_(0x8892, static_cast<unsigned>(bound));
+        if (map_ == nullptr) {
+            refused_ = true;
+            while (error_() != 0) {}
+        }
+        ARMBAT_LOG_INFO("RioRing", "ring of %zu MB %s", kPart * kParts >> 20, map_ != nullptr ? "ready" : "refused");
+    }
+
+    std::byte* map_ = nullptr;
+    void* context_ = nullptr;
+    unsigned name_ = 0, part_ = 0;
+    std::size_t used_ = 0;
+    std::uint32_t picture_ = 0xffffffff;
+    bool refused_ = false;
+    std::array<void*, kParts> fences_{};
+    void (*get_)(unsigned, int*) = nullptr;
+    void (*bind_)(unsigned, unsigned) = nullptr;
+    void (*pointer_)(unsigned, unsigned, void**) = nullptr;
+    void* (*fence_)(unsigned, unsigned) = nullptr;
+    unsigned (*wait_)(void*, unsigned, std::uint64_t) = nullptr;
+    void (*forget_)(void*) = nullptr;
+    unsigned (*error_)() = nullptr;
+};
+
+// Before a draw that reads the guest's own arrays: the pointers a gathered draw left in the ring go back.
+void SettleArrays(HleCall& call, const std::shared_ptr<GlesState>& state) {
+    const std::lock_guard lock(state->mutex);
+    if (state->stale == 0) {
+        return;
+    }
+    static const auto attrib_pointer =
+        Gl<void (*)(unsigned int, int, unsigned int, unsigned char, int, const void*)>("glVertexAttribPointer");
+    static const auto bind = Gl<void (*)(unsigned int, unsigned int)>("glBindBuffer");
+    if (state->array_buffer != 0) {
+        bind(0x8892, 0);
+    }
+    for (unsigned int i = 0; i < state->attribs.size(); ++i) {
+        if ((state->stale >> i & 1) != 0) {
+            const GlesState::ClientArray& a = state->attribs[i];
+            attrib_pointer(i, a.size, a.type, a.normalized ? 1 : 0, a.stride, call.Mapped(a.pointer, 1));
+        }
+    }
+    state->stale = 0;
+    if (state->array_buffer != 0) {
+        bind(0x8892, state->array_buffer);
+    }
+}
+
 bool DrawCompact(HleCall& call, const std::shared_ptr<GlesState>& state, unsigned int mode, int count,
                  unsigned int type, const void* indices, std::uint64_t max_index) {
     if (type != 0x1403 || count < 3 || count > 65535 || max_index > 0xffff ||
@@ -1200,12 +1336,18 @@ bool DrawCompact(HleCall& call, const std::shared_ptr<GlesState>& state, unsigne
         streams[k].at = total;
         total += (streams[k].width * vertices + 15) & ~std::size_t{15};
     }
-    if (packed.size() < total) {
+    thread_local DrawRing ring;
+    std::size_t ring_at = 0;
+    const std::size_t index_at = total;
+    std::byte* const direct = g_rio_ring.load(std::memory_order_relaxed)
+                                  ? ring.Take(total + static_cast<std::size_t>(count) * 2, &ring_at) : nullptr;
+    if (direct == nullptr && packed.size() < total) {
         packed.resize(total * 2);
     }
+    std::byte* const target = direct != nullptr ? direct : packed.data();
     for (int k = 0; k < stream_count; ++k) {
         const Stream& s = streams[k];
-        std::byte* out = packed.data() + s.at;
+        std::byte* out = target + s.at;
         switch (s.width) {
             case 4: GatherFixed<1>(out, s.data, s.stride, used.data(), vertices); break;
             case 8: GatherFixed<2>(out, s.data, s.stride, used.data(), vertices); break;
@@ -1222,7 +1364,33 @@ bool DrawCompact(HleCall& call, const std::shared_ptr<GlesState>& state, unsigne
                 }
         }
     }
+    if (direct != nullptr) {
+        std::memcpy(direct + index_at, renumbered.data(), static_cast<std::size_t>(count) * 2);
+    }
     if (rio_clock2.on) rio_clock2.Out(RioParts2::kGather);
+    if (direct != nullptr) {
+        bind(0x8892, ring.Name());
+        bind(0x8893, ring.Name());
+        std::uint32_t stale = 0;
+        for (int i = 0; i < attrib_count; ++i) {
+            const Attrib& a = attribs[i];
+            const Stream& s = streams[a.stream];
+            attrib_pointer(a.index, a.array.size, a.array.type, a.array.normalized ? 1 : 0, static_cast<int>(s.width),
+                           reinterpret_cast<const void*>(ring_at + s.at + (a.array.pointer - s.base)));
+            stale |= 1u << a.index;
+        }
+        draw(mode, count, type, reinterpret_cast<const void*>(ring_at + index_at));
+        bind(0x8893, 0);
+        bind(0x8892, bound);
+        {
+            const std::lock_guard lock(state->mutex);
+            state->stale |= stale;
+        }
+        g_rio_compact_draws.fetch_add(1, std::memory_order_relaxed);
+        g_rio_compact_before.fetch_add(before, std::memory_order_relaxed);
+        g_rio_compact_after.fetch_add(total, std::memory_order_relaxed);
+        return true;
+    }
     if (bound != 0) {
         bind(0x8892, 0);
     }
@@ -5563,6 +5731,7 @@ void RegisterGlesFunctions(HleRegistry& registry) {
             array.stride = stride;
             array.normalized = (call.Arg(3) & 0xff) != 0;
             array.integer = false;
+            state->stale &= ~(1u << index);
         }
         function(index, size, type, static_cast<unsigned char>(call.Arg(3)), stride, pointer);
     });
@@ -5598,6 +5767,7 @@ void RegisterGlesFunctions(HleRegistry& registry) {
             array.buffer = buffer;
             array.size = size;
             array.type = type;
+            state->stale &= ~(1u << index);
             array.integer = true;
             array.stride = stride;
         }
@@ -5722,6 +5892,7 @@ void RegisterGlesFunctions(HleRegistry& registry) {
         function(call.Arg(0), call.Arg(1), out);
     });
     registry.Add("glGetVertexAttribPointerv", [&registry, state](HleCall& call) {
+        SettleArrays(call, state);
         static const auto function =
             Gl<void (*)(unsigned int, unsigned int, void**)>("glGetVertexAttribPointerv");
         if (function == nullptr) {
@@ -5772,6 +5943,7 @@ void RegisterGlesFunctions(HleRegistry& registry) {
                 return;
             }
         }
+        SettleArrays(call, state);
         function(call.Arg(0), first, count);
     });
     registry.Add("glDrawElements", [state](HleCall& call) {
@@ -5871,6 +6043,7 @@ void RegisterGlesFunctions(HleRegistry& registry) {
             DrawCompact(call, state, call.Arg(0), count, call.Arg(2), indices, noted_max)) {
             return;
         }
+        SettleArrays(call, state);
         function(call.Arg(0), count, call.Arg(2), indices);
     });
 

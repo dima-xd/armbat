@@ -111,6 +111,7 @@ bool GuestArena::Unmap(std::uint32_t addr, std::uint64_t len) {
     for (std::uint64_t index = start / page; index < end / page; ++index) {
         pages_[index].store(kPageFree, std::memory_order_release);
     }
+    withdrawals_.fetch_add(1, std::memory_order_acq_rel);
     if (mprotect(base_ + start, static_cast<std::size_t>(end - start), PROT_NONE) != 0) {
         return false;
     }
@@ -225,6 +226,9 @@ bool GuestArena::Protect(std::uint32_t addr, std::uint64_t len, int prot) {
     // accessible must be able to touch it.
     for (std::uint64_t index = first_index; index < last_index; ++index) {
         pages_[index].store(state, std::memory_order_release);
+    }
+    if (state == kPageGuard) {
+        withdrawals_.fetch_add(1, std::memory_order_acq_rel);
     }
     return true;
 }

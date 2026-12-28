@@ -1,0 +1,241 @@
+diff --git a/src/dynarmic/backend/arm64/a32_address_space.cpp b/src/dynarmic/backend/arm64/a32_address_space.cpp
+index fd23c90..79cd41e 100644
+--- a/src/dynarmic/backend/arm64/a32_address_space.cpp
++++ b/src/dynarmic/backend/arm64/a32_address_space.cpp
+@@ -166,7 +166,7 @@ A32AddressSpace::A32AddressSpace(const A32::UserConfig& conf)
+ // Revival: the kernel's compare-and-swap helper as armbat installs it, and libgcc's add and subtract built on it.
+ // Returns 1 (cmpxchg), 2 (add), 3 (sub), 4 (a hash table's find), 5 (the loop of the transparent nodes' heapsort),
+ // 6 (memcpy), 7 and 8 (the skinning loops for two and for four streams), 9 (the start of that heapsort),
+-// 10 and 11 (listing a piece of the city, adding it to a draw) or 0.
++// 10 and 11 (listing a piece of the city, adding it to a draw), 12 and 13 (the culler's loops over a cell) or 0.
+ // The words must match exactly.
+ u32 A32AddressSpace::FindIntrinsic(IR::LocationDescriptor descriptor) const {
+     static constexpr std::array<u32, 8> cmpxchg{0xE1923F9F, 0xE1530000, 0x1A000002, 0xE1823F91, 0xE3530000, 0x03A00000, 0x13A00001, 0xE12FFF1E};
+@@ -175,7 +175,7 @@ u32 A32AddressSpace::FindIntrinsic(IR::LocationDescriptor descriptor) const {
+     static constexpr std::array<u32, 28> lookup{0xE92D41F0, 0xE5925000, 0xE5917018, 0xE1A04000, 0xE5916014, 0xE1A00005, 0xE1A01007, 0xEBFDD317, 0xE7963101, 0xE0861101, 0xE3530000, 0x0A000005, 0xE5132008, 0xE1550002, 0x0A000008, 0xE5933000, 0xE3530000, 0x1AFFFFF9, 0xE0863107, 0xE5843000, 0xE7963107, 0xE1A00004, 0xE5843004, 0xE8BD81F0, 0xE5841000, 0xE1A00004, 0xE5843004, 0xE8BD81F0};
+     static constexpr std::array<u32, 6> uidivmod{0xE3510000, 0x0AFFFFD7, 0xE733F110, 0xE0610193, 0xE1A00003, 0xE12FFF1E};
+     const A32::LocationDescriptor location{descriptor};
+-    constexpr u32 any = A32::RevivalAtomics | A32::RevivalLookups | A32::RevivalSort | A32::RevivalMemcpy | A32::RevivalSkin | A32::RevivalFarBands | A32::RevivalPieces;
++    constexpr u32 any = A32::RevivalAtomics | A32::RevivalLookups | A32::RevivalSort | A32::RevivalMemcpy | A32::RevivalSkin | A32::RevivalFarBands | A32::RevivalPieces | A32::RevivalCull;
+     if ((conf.revival_fast & any) == 0 || !conf.fastmem_pointer || location.TFlag() || location.EFlag()
+         || location.SingleStepping() || !fastmem_manager.SupportsFastmem() || !fastmem_manager.ShouldFastmem({descriptor, 0})) {
+         return 0;
+@@ -217,6 +217,22 @@ u32 A32AddressSpace::FindIntrinsic(IR::LocationDescriptor descriptor) const {
+             return hash == 0x6CEDBE008D9EEF6E ? (list ? 10 : 11) : 0;
+         }
+     }
++    if ((conf.revival_fast & A32::RevivalCull) != 0 && A32::IsCullLoop(first, word(1), word(2), word(3))) {
++        const bool partly = first == 0xE5D63000;
++        struct Part {
++            u32 offset;
++            u32 words;
++        };
++        static constexpr std::array<Part, 3> parts{{{0x4664E8, 738}, {0x3FDC68, 29}, {0x40C898, 28}}};
++        const u32 base = pc - (partly ? 0x466A94 : 0x4666E4);
++        u64 hash = 0xCBF29CE484222325;
++        for (const Part& part : parts) {
++            for (u32 i = 0; i < part.words; i++) {
++                hash = (hash ^ conf.callbacks->MemoryReadCode(base + part.offset + i * 4).value_or(0)) * 0x100000001B3;
++            }
++        }
++        return hash == 0xD1F5D95F14F2C3FB ? (partly ? 13 : 12) : 0;
++    }
+     if ((conf.revival_fast & A32::RevivalSkin) != 0) {
+         if (first == 0xE5913004 && word(1) == 0xE2467004 && word(2) == 0xE1A01006) {
+             return hash_of(pc - 0x830, 862) == 0x990B6DA87586F0E1 ? 7 : 0;
+@@ -295,7 +311,7 @@ IR::Block A32AddressSpace::GenerateIR(IR::LocationDescriptor descriptor) const {
+         Optimization::NamingPass(block);
+         return block;
+     }
+-    IR::Block ir_block = A32::Translate(A32::LocationDescriptor{descriptor}, conf.callbacks, {conf.arch_version, conf.define_unpredictable_behaviour, conf.hook_hint_instructions, (conf.revival_fast & A32::RevivalLongBlocks) != 0});
++    IR::Block ir_block = A32::Translate(A32::LocationDescriptor{descriptor}, conf.callbacks, {conf.arch_version, conf.define_unpredictable_behaviour, conf.hook_hint_instructions, (conf.revival_fast & A32::RevivalLongBlocks) != 0, (conf.revival_fast & A32::RevivalCull) != 0});
+ 
+     Optimization::PolyfillPass(ir_block, {});
+     Optimization::NamingPass(ir_block);
+diff --git a/src/dynarmic/backend/arm64/emit_arm64_a32.cpp b/src/dynarmic/backend/arm64/emit_arm64_a32.cpp
+index b97c1c1..6ad0ed9 100644
+--- a/src/dynarmic/backend/arm64/emit_arm64_a32.cpp
++++ b/src/dynarmic/backend/arm64/emit_arm64_a32.cpp
+@@ -1308,12 +1308,128 @@ static bool AddPieceToDraw(u8* memory, u32* regs, u32) {
+     return true;
+ }
+ 
++// Revival: the two loops of CCustomCuller::cullStart over the numbers of the city pieces in one cell of the grid, at
++// 0x4666e4 (cells wholly in view) and 0x466a94 (cells partly in view) of libgl2jni.so. Most numbers lead to nothing: seen
++// in another cell already, not loaded, or outside the view. This runs over those and stops at the first piece that has to
++// be listed, which the game's own code then does. The guest goes on at the address left in r14.
++template<bool partly>
++static bool SkipPieces(u8* memory, u32* regs, u32 pc) {
++    const CityNode g{memory};
++    const u32 base = pc - (partly ? 0x466A94 : 0x4666E4);
++    const u32 stack = regs[13];
++    const u32 self = regs[7];
++    const u32 end = g.Get(stack + 0x64);
++    const u32 mesh = g.Get(self + 0x20);
++    const u32 seen = g.Get(self + 0x54);
++    const u32 pieces = g.Get(self + 0x60);
++    u32 at = partly ? regs[6] : g.Get(stack + 0x0C);
++    u32 first = g.Get(stack + (partly ? 0x0C : 0x10));
++
++    const auto long_number = [&](u32 from) {
++        return static_cast<u32>(memory[from]) << 24 | static_cast<u32>(memory[from + 1]) << 16 | static_cast<u32>(memory[from + 2]) << 8 | memory[from + 3];
++    };
++    // How far the numbers reach: one byte, or 255 and two bytes, or 255 255 255 and four.
++    const auto read = [&](u32 from, u32& next) -> u32 {
++        const u32 a = memory[from];
++        if (a != 255) {
++            next = from + 1;
++            return a;
++        }
++        const u32 b = memory[from + 1], c = memory[from + 2];
++        if (b == 255 && c == 255) {
++            next = from + 7;
++            return long_number(from + 3);
++        }
++        next = from + 3;
++        return b << 8 | c;
++    };
++    const auto outside = [&](u32 box) {
++        std::array<float, 6> b, v;
++        std::memcpy(b.data(), memory + box, 24);
++        const u32 view = regs[11];
++        std::memcpy(v.data(), memory + view + 0x6C, 24);
++        const bool inside = b[0] >= v[0] && b[1] >= v[1] && b[2] >= v[2] && b[3] <= v[3] && b[4] <= v[4] && b[5] <= v[5];
++        if (!inside && !(b[0] <= v[3] && b[1] <= v[4] && b[2] <= v[5] && v[0] <= b[3] && b[4] >= v[1] && b[5] >= v[2])) {
++            return true;
++        }
++        const u32 planes = g.Get(g.Get(stack + 0x40) + g.Get(base + 0x467060));
++        for (u32 i = 0; i < 3; i++) {
++            const u32 plane = view + 0x0C + g.Get(planes + i * 4) * 16;
++            const float x = g.Get<float>(plane), y = g.Get<float>(plane + 4), z = g.Get<float>(plane + 8);
++            volatile float sum = y * (y >= 0 ? b[1] : b[4]);  // volatile: no product may be fused with a sum
++            volatile float part = x * (x >= 0 ? b[0] : b[3]);
++            sum = sum + part;
++            part = z * (z >= 0 ? b[2] : b[5]);
++            sum = sum + part;
++            sum = sum + g.Get<float>(plane + 12);
++            if (sum > 0) {
++                return true;
++            }
++        }
++        return false;
++    };
++
++    while (true) {
++        u32 next;
++        const u32 piece = first + read(at, next);
++        const u32 word = seen + (piece >> 5) * 4;
++        const u32 bit = 1u << (piece & 31);
++        if (piece >= pieces) {
++            return false;  // the game has something to say about this one: it takes over right here
++        }
++        if ((g.Get(word) & bit) == 0) {
++            if (const u32 segment = g.FindValue(mesh + 100, piece); segment != 0) {
++                if (!partly || !outside(g.Get(segment + 8))) {
++                    const u32 step = at + 1;  // the game steps on from the number's first byte
++                    if constexpr (partly) {
++                        regs[6] = at;
++                        regs[5] = step;
++                        regs[9] = piece;
++                        g.Set(stack + 0x10, piece >> 5);
++                        g.Set(stack + 0x14, bit);
++                        regs[14] = base + 0x466CAC;
++                    } else {
++                        g.Set(stack + 0x0C, at);
++                        regs[6] = step;
++                        regs[11] = piece;
++                        g.Set(stack + 0x14, piece >> 5);
++                        g.Set(stack + 0x18, bit);
++                        regs[14] = base + 0x466748;
++                    }
++                    return true;
++                }
++                g.Set(self + 0x0C, g.Get(self + 0x0C) + 1);
++                g.Set(word, g.Get(word) | bit);
++            }
++        }
++        const u32 gap = read(at, next);
++        first += gap + 1;
++        at = next;
++        if (at == end) {
++            regs[14] = base + (partly ? 0x466E3C : 0x4668B4);
++            return true;
++        }
++        if constexpr (partly) {  // so that the game can take over at any number
++            regs[6] = at;
++            g.Set(stack + 0x0C, first);
++        } else {
++            g.Set(stack + 0x0C, at);
++            g.Set(stack + 0x10, first);
++        }
++        regs[0] = end;
++    }
++}
++
+ static void EmitPiece(oaknut::CodeGenerator& code, EmitContext& ctx) {
+     oaknut::Label original;
+     code.MOV(X0, Xfastmem);
+     code.ADD(X1, Xstate, offsetof(A32JitState, regs));
+     code.MOV(W2, ctx.conf.intrinsic_pc);
+-    code.MOV(Xscratch0, ctx.conf.intrinsic == 10 ? mcl::bit_cast<u64>(&RegisterPiece) : mcl::bit_cast<u64>(&AddPieceToDraw));
++    const u32 kind = ctx.conf.intrinsic;
++    code.MOV(Xscratch0, kind == 10   ? mcl::bit_cast<u64>(&RegisterPiece)
++                        : kind == 11 ? mcl::bit_cast<u64>(&AddPieceToDraw)
++                        : kind == 12 ? mcl::bit_cast<u64>(&SkipPieces<false>)
++                                     : mcl::bit_cast<u64>(&SkipPieces<true>));
+     code.BLR(Xscratch0);
+     code.TBZ(W0, 0, original);
+     EmitGuestReturn(code, ctx);
+diff --git a/src/dynarmic/frontend/A32/translate/a32_translate.h b/src/dynarmic/frontend/A32/translate/a32_translate.h
+index 3aa3b15..bd662a9 100644
+--- a/src/dynarmic/frontend/A32/translate/a32_translate.h
++++ b/src/dynarmic/frontend/A32/translate/a32_translate.h
+@@ -33,8 +33,16 @@ struct TranslationOptions {
+     /// Revival: blocks continue past forward conditional branches and predicated instructions.
+     /// Only the arm64 backend implements the A32SideExit this emits.
+     bool long_blocks = false;
++
++    /// Revival: a block ends in front of the culler's two loops (IsCullLoop), so that each turn starts a block.
++    bool stop_at_cull_loops = false;
+ };
+ 
++/// Revival: the first four words of the two loops in CCustomCuller::cullStart.
++constexpr bool IsCullLoop(u32 a, u32 b, u32 c, u32 d) {
++    return (a == 0xE59DC00C && b == 0xE5DC3000 && c == 0xE35300FF && d == 0x11A0E00C) || (a == 0xE5D63000 && b == 0xE35300FF && c == 0x11A02003 && d == 0x12865001);
++}
++
+ /**
+  * This function translates instructions in memory into our intermediate representation.
+  * @param descriptor The starting location of the basic block. Includes information like PC, Thumb state, &c.
+diff --git a/src/dynarmic/frontend/A32/translate/translate_arm.cpp b/src/dynarmic/frontend/A32/translate/translate_arm.cpp
+index 8e351f3..ccb3915 100644
+--- a/src/dynarmic/frontend/A32/translate/translate_arm.cpp
++++ b/src/dynarmic/frontend/A32/translate/translate_arm.cpp
+@@ -30,6 +30,15 @@ IR::Block TranslateArm(LocationDescriptor descriptor, TranslateCallbacks* tcb, c
+         const u32 arm_pc = visitor.ir.current_location.PC();
+         u64 ticks_for_instruction = 1;
+ 
++        if (options.stop_at_cull_loops && arm_pc != descriptor.PC() && visitor.cond_state == ConditionalState::None) {
++            const auto word = [&](u32 i) { return tcb->MemoryReadCode(arm_pc + i * 4).value_or(0); };
++            const u32 first = word(0);
++            if ((first == 0xE59DC00C || first == 0xE5D63000) && IsCullLoop(first, word(1), word(2), word(3))) {
++                visitor.ir.SetTerm(IR::Term::LinkBlockFast{visitor.ir.current_location});
++                break;
++            }
++        }
++
+         if (!tcb->PreCodeReadHook(false, arm_pc, visitor.ir)) {
+             should_continue = false;
+             break;
+diff --git a/src/dynarmic/interface/A32/config.h b/src/dynarmic/interface/A32/config.h
+index f5e38cf..a02ffd1 100644
+--- a/src/dynarmic/interface/A32/config.h
++++ b/src/dynarmic/interface/A32/config.h
+@@ -132,6 +132,7 @@ enum RevivalFast : std::uint32_t {
+     RevivalSkin = 512,      ///< the vertex loops of glitch's CSoftwareSkinTechnique::skin run natively, see SkinVertices
+     RevivalFarBands = 1024, ///< see-through city pieces beyond 100 m are drawn band by band and batch by batch (changes the order)
+     RevivalPieces = 2048,   ///< listing a piece of the city and adding it to a running draw are native, see RegisterPiece
++    RevivalCull = 4096,     ///< the loops of CCustomCuller::cullStart over the pieces in a cell run natively, see SkipPieces
+     RevivalLongBlocks = 16, ///< ARM blocks run on past forward conditional branches and predicated instructions
+ };
+ 

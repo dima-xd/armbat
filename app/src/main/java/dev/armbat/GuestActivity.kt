@@ -134,6 +134,7 @@ class GuestActivity : ComponentActivity() {
             ArmbatLog.i("RioBuild", "Gangstar Rio build $RIO_BUILD")
             mods = ModMenu(this, modHost)
             window.decorView.postDelayed({ showDevButton() }, 1500)
+            window.decorView.postDelayed({ mods?.meter() }, 2500)
             window.decorView.postDelayed({ StickOverlay.attach(this) }, 1500)
             gamepad.start()
         }
@@ -791,4 +792,4 @@ class GuestActivity : ComponentActivity() {
     }
 }
 
-private const val RIO_BUILD = 107
+private const val RIO_BUILD = 108

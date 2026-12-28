@@ -1,5 +1,6 @@
 package dev.armbat
 
+import kotlin.math.roundToInt
 import android.annotation.SuppressLint
 import android.app.Activity
 import android.content.Context
@@ -214,7 +215,8 @@ class ModMenu(private val activity: Activity, private val host: Host) {
         Item("🖥", "Textures", value = { if (picture()[1] == "0") "Full" else "Half" }) { val (scale, mip) = picture(); picture(scale, if (mip == "0") "1" else "0") },
         setting("🖥", "Near buildings", "88", false, "Normal" to "7680", "Everything sharp" to "15360"),
         cycle("📱", "Frame rate", listOf("Auto" to 0f, "60" to 60f, "30" to 30f)) { host.frameRate(if (it == 0f) null else it.toInt()) },
-        switch("🎯", "Show fps", FPS),
+        Item("🎯", "Show fps", value = { if (prefs.getBoolean("meter_fps", false)) "ON" else "OFF" }) { flip("meter_fps") },
+        Item("🔥", "Show heat", value = { if (prefs.getBoolean("meter_heat", false)) "ON" else "OFF" }) { flip("meter_heat") },
         Item("↻", "Restart game", ask = true) { host.restart() },
     )
 
@@ -489,6 +491,47 @@ class ModMenu(private val activity: Activity, private val host: Host) {
     }
 
     private var photo = false
+
+    // ---- frames a second and the battery's heat, at the top of the screen; they stay on for the next start ----
+
+    private var meter: PopupWindow? = null
+    private var meterFrames = 0
+    private var meterAt = 0L
+
+    private fun flip(key: String) { prefs.edit().putBoolean(key, !prefs.getBoolean(key, false)).apply(); meter(); reopen() }
+
+    /** Shows or hides the line; also called when the game's window is there. */
+    fun meter() {
+        ui.removeCallbacks(meterBeat)
+        if (prefs.getBoolean("meter_fps", false) || prefs.getBoolean("meter_heat", false)) {
+            meterFrames = GuestPresent.pictures; meterAt = System.nanoTime(); ui.postDelayed(meterBeat, 1000)
+        } else hideMeter()
+    }
+    fun hideMeter() { ui.removeCallbacks(meterBeat); runCatching { meter?.dismiss() }; meter = null }
+
+    private val meterBeat = object : Runnable {
+        override fun run() {
+            if (activity.isFinishing || activity.isDestroyed) { hideMeter(); return }
+            ui.postDelayed(this, 1000)
+            val now = System.nanoTime(); val seen = GuestPresent.pictures
+            val fps = ((seen - meterFrames) * 1e9 / maxOf(now - meterAt, 1L)).roundToInt()
+            meterFrames = seen; meterAt = now
+            if (photo || File(activity.filesDir, "rio_clean").exists()) { runCatching { meter?.dismiss() }; meter = null; return }
+            val heat = if (prefs.getBoolean("meter_heat", false)) activity.registerReceiver(null, android.content.IntentFilter(android.content.Intent.ACTION_BATTERY_CHANGED))
+                ?.getIntExtra(android.os.BatteryManager.EXTRA_TEMPERATURE, 0)?.takeIf { it > 0 }?.div(10f) else null
+            val text = listOfNotNull(if (prefs.getBoolean("meter_fps", false)) "$fps fps" else null, heat?.let { "%.0f °C".format(it) }).joinToString("   ")
+            val color = when { heat == null || heat < 40f -> Color.WHITE; heat < 45f -> 0xFFFFA726.toInt(); else -> RED }
+            val view = meter?.contentView as? TextView
+            if (view != null) { view.text = text; view.setTextColor(color); return }
+            runCatching {
+                val fresh = label(text, 11f, color, true).apply { setShadowLayer(3f, 0f, 1f, Color.BLACK); alpha = 0.85f; setPadding(dp(6), dp(2), dp(6), dp(2)) }
+                meter = PopupWindow(fresh, WindowManager.LayoutParams.WRAP_CONTENT, WindowManager.LayoutParams.WRAP_CONTENT, false).apply {
+                    isTouchable = false
+                    showAtLocation(activity.window.decorView, Gravity.TOP or Gravity.CENTER_HORIZONTAL, 0, dp(32))
+                }
+            }.onFailure { meter = null }  // the window is not there yet: the next second tries again
+        }
+    }
     val padCamera get() = prefs.getFloat("padcam", 1f)
     private fun number(i: Int) = Float.fromBits(info[i])
     private fun hour(): String { val h = number(5); return String.format(Locale.US, "%02d:%02d", h.toInt(), ((h - h.toInt()) * 60).toInt()) }
@@ -520,7 +563,7 @@ class ModMenu(private val activity: Activity, private val host: Host) {
         confirming = null
     }
 
-    fun destroy() { close(); landing(); runCatching { camera?.dismiss() }; camera = null; runCatching { mark?.dismiss() }; mark = null }
+    fun destroy() { close(); hideMeter(); landing(); runCatching { camera?.dismiss() }; camera = null; runCatching { mark?.dismiss() }; mark = null }
 
     private val beat = object : Runnable {
         override fun run() {

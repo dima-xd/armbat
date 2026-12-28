@@ -26,10 +26,15 @@ import javax.microedition.khronos.opengles.GL10
  */
 object GuestPresent {
 
+    /** Counted up with every picture; read by the menu's fps line. Only the drawing thread writes it. */
+    @Volatile var pictures = 0
+        private set
+
     /** Sharpens the frame the current context has just finished. */
     @JvmStatic
     fun present() {
         nativePresent()
+        pictures++
         GuestNatives.rioBudget(maxOf(paceNanos, panelNanos) / 1e6f)
         FrameStats.frame(pace())
     }

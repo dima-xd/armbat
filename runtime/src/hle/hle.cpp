@@ -1,6 +1,7 @@
 #include "armbat/hle.h"
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <cctype>
 #include <cerrno>
@@ -252,6 +253,34 @@ bool HleCall::CStringLength(std::uint32_t address, std::uint64_t& length) const 
 }
 
 std::byte* HleCall::Mapped(std::uint32_t address, std::size_t length) {
+    if (length > 65536) {
+        // Revival: the city is drawn from a few large pools, and every draw asked about each of their pages again.
+        struct Known {
+            const GuestArena* arena = nullptr;
+            std::uint32_t withdrawals = 0;
+            std::uint64_t from = 0, to = 0;
+        };
+        thread_local std::array<Known, 8> known;
+        thread_local unsigned next = 0;
+        const std::uint32_t now = arena_.Withdrawals();
+        const std::uint64_t end = static_cast<std::uint64_t>(address) + length;
+        for (Known& k : known) {
+            if (k.arena == &arena_ && k.withdrawals == now && k.from <= address && end <= k.to) {
+                return reinterpret_cast<std::byte*>(arena_.Ptr(address));
+            }
+        }
+        if (!arena_.IsMapped(address, length)) {
+            return nullptr;
+        }
+        for (Known& k : known) {  // one that grew takes the place of its shorter self
+            if (k.arena == &arena_ && k.from == address) {
+                k = {&arena_, now, address, end};
+                return reinterpret_cast<std::byte*>(arena_.Ptr(address));
+            }
+        }
+        known[next++ % known.size()] = {&arena_, now, address, end};
+        return reinterpret_cast<std::byte*>(arena_.Ptr(address));
+    }
     if (length != 0 && !arena_.IsMapped(address, length)) {
         return nullptr;
     }

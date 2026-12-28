@@ -679,7 +679,7 @@ namespace {
 // of the bits; without the file it is all of them, and 0 is the translation as it was up to b64.
 std::uint32_t RevivalFastBits() {
     static const std::uint32_t bits = [] {
-        std::uint32_t value = 4095;
+        std::uint32_t value = 8191;
         char cmdline[256] = {};
         if (FILE* f = std::fopen("/proc/self/cmdline", "rb")) {
             std::fread(cmdline, 1, sizeof(cmdline) - 1, f);
@@ -692,7 +692,7 @@ std::uint32_t RevivalFastBits() {
         if (FILE* f = std::fopen(("/data/data/" + package + "/files/rio_jit").c_str(), "rb")) {
             unsigned read = 0;
             if (std::fscanf(f, "%u", &read) == 1) {
-                value = read & 4095u;
+                value = read & 8191u;
             }
             std::fclose(f);
         }
