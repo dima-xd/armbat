@@ -167,6 +167,12 @@ object GuestPresent {
         view.setRenderer(Presenting(renderer))
     }
 
+    /** Overload for calls verified through an interface the view implements. */
+    @JvmStatic
+    fun setRenderer(view: Any, renderer: GLSurfaceView.Renderer) {
+        setRenderer(view as GLSurfaceView, renderer)
+    }
+
     /** The archive's renderer, with the presentation appended to each frame. */
     private class Presenting(
         private val target: GLSurfaceView.Renderer,

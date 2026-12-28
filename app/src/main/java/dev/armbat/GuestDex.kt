@@ -91,7 +91,7 @@ import java.util.zip.ZipFile
 object GuestDex {
 
     /** Bump when the rewrite rules or the cache layout change. */
-    private const val CACHE_VERSION = 49
+    private const val CACHE_VERSION = 51
 
     private const val CACHE_MARKER = ".ok"
     private const val DEX_CLASS_LOADER_CLASS = "Ldalvik/system/DexClassLoader;"
@@ -255,6 +255,7 @@ object GuestDex {
     private const val BYTE_BUFFER_CLASS = "Ljava/nio/ByteBuffer;"
     private const val GL_SURFACE_VIEW_CLASS = "Landroid/opengl/GLSurfaceView;"
     private const val GL_SURFACE_VIEW_RENDERER = "Landroid/opengl/GLSurfaceView\$Renderer;"
+    private const val OBJECT_CLASS = "Ljava/lang/Object;"
     private const val GUEST_PRESENT = "Ldev/armbat/GuestPresent;"
 
     private const val WEBVIEW_CLASS = "Landroid/webkit/WebView;"
@@ -500,7 +501,7 @@ object GuestDex {
         }
         // The same owner rule applies to classes extending GLSurfaceView.
         val glOwners = glSurfaceViewOwners
-            ?: resolveSubclassOwners(listOf(dex), GL_SURFACE_VIEW_CLASS)
+            ?: resolveGlSurfaceViewOwners(listOf(dex))
         val brokenReferences = mutableSetOf<String>()
         val replacements = DEX_LOADER_REPLACEMENT +
             (if (legacySparseArrays) LEGACY_SPARSE_ARRAYS else emptyMap()) +
@@ -1069,7 +1070,7 @@ object GuestDex {
                 emptySet()
             }
             val glSurfaceViewOwners =
-                collectSubclassOwners(allTargets, GL_SURFACE_VIEW_CLASS)
+                collectGlSurfaceViewOwners(allTargets)
             // The dex that decodes a bitmap need not be the one that reads it.
             val readsPixels = readsPixels(allTargets)
             for ((_, target) in targets) {
@@ -1334,7 +1335,7 @@ object GuestDex {
             ImmutableMethodReference(
                 GUEST_PRESENT,
                 reference.name,
-                listOf(GL_SURFACE_VIEW_CLASS) + reference.parameterTypes,
+                listOf(OBJECT_CLASS) + reference.parameterTypes,
                 reference.returnType,
             )
         reference.name == "allocateDirect" &&
@@ -1411,6 +1412,39 @@ object GuestDex {
             }
         }
         return resolveSubclassOwners(dexes, baseClass)
+    }
+
+    /** Also accepts interfaces whose every archive implementor is a GLSurfaceView subclass. */
+    private fun collectGlSurfaceViewOwners(files: List<File>): Set<String> {
+        val dexes = ArrayList<DexFile>(files.size)
+        for (file in files) {
+            try {
+                dexes += loadDex(file)
+            } catch (error: Exception) {
+                // The rewrite of that file reports the unreadable dex itself.
+            }
+        }
+        return resolveGlSurfaceViewOwners(dexes)
+    }
+
+    /** Subclasses of GLSurfaceView plus interfaces they alone implement. */
+    private fun resolveGlSurfaceViewOwners(dexes: Iterable<DexFile>): Set<String> {
+        val owners = resolveSubclassOwners(dexes, GL_SURFACE_VIEW_CLASS)
+        val implementors = HashMap<String, MutableSet<String>>()
+        for (dex in dexes) {
+            for (classDef in dex.classes) {
+                for (iface in classDef.interfaces) {
+                    implementors.getOrPut(iface) { HashSet() } += classDef.type
+                }
+            }
+        }
+        val result = HashSet(owners)
+        for ((iface, types) in implementors) {
+            if (types.isNotEmpty() && types.all { it in owners }) {
+                result += iface
+            }
+        }
+        return result
     }
 
     private fun resolveSubclassOwners(
