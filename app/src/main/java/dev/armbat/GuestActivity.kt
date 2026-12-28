@@ -104,7 +104,7 @@ class GuestActivity : ComponentActivity() {
                 val fastest = (0 until Runtime.getRuntime().availableProcessors()).maxOfOrNull { runCatching { java.io.File("/sys/devices/system/cpu/cpu$it/cpufreq/cpuinfo_max_freq").readText().trim().toInt() }.getOrDefault(0) } ?: 0
                 if (memory < 4.5 || fastest in 1..2250000) {
                     chosen.writeText("0.6 1 hand\n"); streets.writeText("100\n")
-                    val low = mapOf("4096" to "1.5", "76" to "18000000", "4127" to "-1", "4120" to "0.5", "92" to "30000") ; java.io.File(filesDir, "rio_models").writeText("0\n"); java.io.File(filesDir, "rio_carpics").writeText("0\n"); java.io.File(filesDir, "rio_posts").writeText("0\n")
+                    val low = mapOf("4096" to "1.5", "76" to "18000000", "4127" to "-1", "4120" to "0.5", "92" to "30000") ; java.io.File(filesDir, "rio_models").writeText("0\n"); java.io.File(filesDir, "rio_carpics").writeText("0\n"); java.io.File(filesDir, "rio_posts").writeText("0\n"); java.io.File(filesDir, "rio_grain").writeText("0\n")
                     tune.writeText((tune.readLines().filter { it.trim().substringBefore(' ') !in low } + low.map { "${it.key} ${it.value}" }).joinToString("\n", postfix = "\n"))
                 } else { chosen.writeText("1.0 0 hand\n"); streets.writeText("100\n") }
             } else if (!streets.exists()) streets.writeText(if (who.endsWith("max")) "150\n" else "100\n")

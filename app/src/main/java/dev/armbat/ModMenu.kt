@@ -169,7 +169,7 @@ class ModMenu(private val activity: Activity, private val host: Host) {
     /** The preset all settings belong to, or null when something was changed by hand. */
     private fun quality(): Quality? = qualities.firstOrNull { q -> text("rio_quality") == q.file && q.tune.all { same(tuned(it.key), it.value) } && text("rio_budget") == q.streets }
     private fun quality(to: Quality) {
-        val done = runCatching { tune(to.tune); put("rio_quality", to.file); put("rio_budget", to.streets); put("rio_models", if (to.name == "Low") "0" else null); put("rio_carpics", if (to.name == "Low" || to.name == "Medium") "0" else null); put("rio_posts", if (to.name == "Low") "0" else null) }.isSuccess
+        val done = runCatching { tune(to.tune); put("rio_quality", to.file); put("rio_budget", to.streets); put("rio_models", if (to.name == "Low") "0" else null); put("rio_carpics", if (to.name == "Low" || to.name == "Medium") "0" else null); put("rio_posts", if (to.name == "Low") "0" else null); put("rio_grain", if (to.name == "Low" || to.name == "Medium") "0" else null) }.isSuccess
         host.toast(if (done) "${to.name}: restart the game to see all of it" else "Could not save the quality")
     }
 
@@ -208,6 +208,7 @@ class ModMenu(private val activity: Activity, private val host: Host) {
             file("⛅", "City shadows that move", "rio_light_off", "1", null),
             key("👤", "People and car shadows", "4120", off = "0.5"),
             file("💡", "Lamppost shadows", "rio_posts", "0", null),
+            file("🛣", "Sharper streets up close", "rio_grain", "0", null),
             Part("🌈", "Richer colours", { !same(looks()[0], "0") }) { looks(0, if (it) "1" else "0") },
             Part("🚗", "Shiny paint", { !same(looks()[1], "0") }) { looks(1, if (it) "1" else "0") },
             file("🚗", "Rounder tyres and cars", "rio_models", "0", null),

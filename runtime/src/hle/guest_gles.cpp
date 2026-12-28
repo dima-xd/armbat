@@ -2807,6 +2807,7 @@ std::atomic<bool> rio_clean{false};
 bool rio_dome = false, rio_dome_mask = true;   // between the marks 64 and 32: what the game asks of glDepthMask waits
 bool rio_past_world = false;            // the world of this picture is drawn, what follows is the game's buttons
 bool rio_posts_on = true;                                         // files/rio_posts: 0 = no sharp shadows of lampposts
+float rio_grain = 1;                                              // files/rio_grain: 0 = the ground up close as the game has it
 bool RioPostsOn() { return rio_posts_on; }
 void RioSheetsFrame();
 void RioBudgetFrame(float target) {     // the frame thread, once a frame
@@ -2834,6 +2835,7 @@ void RioBudgetFrame(float target) {     // the frame thread, once a frame
             std::fclose(f);
         }
         rio_budget_fixed = value;
+        { std::FILE* f = std::fopen(RioFile("rio_grain").c_str(), "r"); float g = 1; if (f != nullptr) { if (std::fscanf(f, "%f", &g) != 1) g = 1; std::fclose(f); } rio_grain = std::clamp(g, 0.0f, 2.0f); }
         { std::FILE* f = std::fopen(RioFile("rio_posts").c_str(), "r"); int on = 1; if (f != nullptr) { if (std::fscanf(f, "%d", &on) != 1) on = 1; std::fclose(f); } rio_posts_on = on != 0; }
         { std::FILE* f = std::fopen(RioFile("rio_clean").c_str(), "r"); rio_clean = f != nullptr; if (f != nullptr) std::fclose(f); }
         if (std::FILE* f = std::fopen(RioFile("rio_record").c_str(), "r")) {
@@ -3861,6 +3863,35 @@ constexpr const char* kAir = "uniform highp vec4 rioAir[43];\n#define rioLamp ri
 // moonlight (blue) in one picture, and the night's darkening took both down.
 // The orange part is lifted again, its weak edges most, so that a lamp lights
 // the road and not a spot; windows that glow by themselves glow at night.
+// Streets and pavements up close ("the resolution of the pavement could be increased as well without using AI", 28 Dec 23:07). A dot of the game's ground is 2 to 5 cm wide, so near the camera
+// everything ran into each other. Within 15 m: edges in the picture are drawn harder, and level ground gets a grain of stones of 5, 1.6 and 0.6 cm (the finest strongest: with much of the coarse the paving stones drowned in it), worked out from the place in the world.
+constexpr const char* kNear = R"(highp float rioStones(highp vec2 p, highp float size) {
+  highp vec2 k = p / size, i = floor(k), t = k - i, m = vec2(floor(4000.0 / size + 0.5)); t = t * t * (3.0 - 2.0 * t);
+  return mix(mix(rioHash(mod(i, m)), rioHash(mod(i + vec2(1.0, 0.0), m)), t.x), mix(rioHash(mod(i + vec2(0.0, 1.0), m)), rioHash(mod(i + 1.0, m)), t.x), t.y) - 0.5;
+}
+mediump float rioNear() {
+  mediump float k = 1.0;
+  mediump vec3 l = vec3(0.30, 0.59, 0.11);
+  highp float e = 0.00044;
+  mediump float here = dot(texture2D(DiffuseSampler, vTexCoord0).rgb, l), round_ = 0.25 * dot(texture2D(DiffuseSampler, vTexCoord0 + vec2(e, 0.0)).rgb + texture2D(DiffuseSampler, vTexCoord0 - vec2(e, 0.0)).rgb
+      + texture2D(DiffuseSampler, vTexCoord0 + vec2(0.0, e)).rgb + texture2D(DiffuseSampler, vTexCoord0 - vec2(0.0, e)).rgb, l);
+  k += clamp(1.8 * (here - round_) / max(round_, 0.08), -0.26, 0.20) * clamp(1.4 - rioD.w / 800.0, 0.0, 1.0) * rioAir[26].w;
+#ifdef RIO_WET
+  highp vec3 n = cross(dFdx(rioD.xyz), dFdy(rioD.xyz));
+  if (abs(n.z) > 0.82 * length(n)) {
+    highp vec2 g = rioD.xy + rioAir[8].xy;
+    // a stone smaller than a dot of the screen would only shimmer
+    mediump float a = clamp(1.5 - rioD.w / 1000.0, 0.0, 1.0), b = clamp(1.5 - rioD.w / 560.0, 0.0, 1.0), d = clamp(1.5 - rioD.w / 300.0, 0.0, 1.0);
+    mediump float s = 0.04 * a * rioStones(g, 5.0);
+    if (b > 0.0) s += 0.10 * b * rioStones(g + 1300.0, 1.6);
+    if (d > 0.0) s += 0.15 * d * rioStones(g + 2100.0, 0.625);
+    k *= 1.0 + s * rioAir[26].w;
+  }
+#endif
+  return k;
+}
+)";
+
 bool PatchLamps(std::string& source) {
     const std::string end = "color.rgb *= lmcolor;";
     const std::size_t at = source.find(end);
@@ -3984,6 +4015,7 @@ bool Patch(std::string& source) {
     if (lamps || car) end += "    if (rioAir[3].y > 0.01) c = rioWet(c);\n";
     else if (!sea) end += "    c *= 1.0 - 0.30 * rioAir[3].y;\n";                        // clothes, hair and leaves: soaked cloth is darker
     if (!sea) end += "#ifndef AB\n    if (rioAir[18].z > -90000.0) c *= rioShade();\n#endif\n";
+    if (lamps) end += "#ifndef AB\n    if (rioAir[26].w > 0.0 && rioD.w < 1500.0) c *= rioNear();\n#endif\n";
     if (lamps) end += "#ifndef AB\n    if (rioAir[27].w > 0.0 && rioLit > 0.02 && rioD.w < 9000.0) c *= rioPosts();\n#endif\n";
     if (!sea) end += "#ifndef AB\n    if (rioAir[9].w > 0.0) c = rioBeams(c);\n#endif\n";
     // rioAir[8].w = how rich the colours are (files/rio_look): by day more depth between light and shade, sunlight warm, shade cool, pale colours
@@ -4095,6 +4127,7 @@ mediump vec3 rioWet(mediump vec3 c) {
   }
 )";
         before += "  return c;\n#else\n  return c * (1.0 - 0.22 * rioAir[3].y);\n#endif\n}\n";
+        if (lamps) before += kNear;
     }
     wrap(before, end);
     return true;
@@ -4833,6 +4866,7 @@ void RegisterGlesFunctions(HleRegistry& registry) {
             if ((look.on & 4u) != 0) rio_weather::Step(rio_sea::light, rio_sea::light[3], (look.on & 8u) != 0 || rio_roofs::Over(look.cam[0], look.cam[1], look.cam[2]), (look.on & 16u) != 0, look.cam, look.view, look.proj);
             if ((look.on & 4u) != 0) rio_umbrella::Fill(rio_weather::air + 72, look.cam, rio_sun_hour, RioGrey(), rio_sun_hour > 0 && (look.on & 16u) == 0);
             if ((look.on & 4u) != 0) rio_posts::Fill(rio_weather::air + 108, look.cam, rio_weather::air + 104, RioPostsOn());
+            rio_weather::air[107] = rio_grain;
             if ((look.on & 3u) != 0) RioField(raw);
             if ((look.on & 4u) != 0) RioPadTest(look.at);
             rio_past_world = rio_clean;                        // files/rio_clean: a picture without buttons, map and texts, for films; touches still work
