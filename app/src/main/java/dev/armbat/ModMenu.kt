@@ -153,7 +153,7 @@ class ModMenu(private val activity: Activity, private val host: Host) {
     private val qualities = listOf(
         Quality("Low", "0.6 1 hand", normal + mapOf("4096" to "1.5", "76" to "18000000", "4127" to "-1", "4120" to "0.5", "92" to "30000"), "100"),
         Quality("Medium", "0.8 0 hand", normal + mapOf("4120" to "0.5"), "75"), Quality("High", "1.0 0 hand", normal, "100"),
-        Quality("Max", "1.0 0 max", normal + mapOf("4096" to "0.25", "92" to "160000", "96" to "320000", "88" to "30720", "212" to "50000", "228" to "58000"), "150"),   // GuestActivity brings older files up to this
+        Quality("Max", "1.0 0 max", normal + mapOf("4096" to "0.25", "88" to "30720", "212" to "50000", "228" to "58000"), "150"),   // GuestActivity brings older files up to this
     )
     private fun text(name: String) = runCatching { File(activity.filesDir, name).readText().trim() }.getOrNull()
     private fun put(name: String, text: String?) { val f = File(activity.filesDir, name); if (text == null) f.delete() else f.writeText(text + "\n") }
@@ -287,7 +287,10 @@ class ModMenu(private val activity: Activity, private val host: Host) {
         look("🌗", "Darkness of shadows", 6, "Light" to "0.6", "Normal" to "1", "Dark" to "1.35"),
         head("How far"),
         look("⛅", "Haze far away", 7, "Thick" to "0", "Light" to "0.5", "None" to "1"),
-        setting("👁", "View distance", "92", true, "120 m" to "12000", "150 m" to "15000", "220 m" to "22000", "350 m" to "35000", "600 m" to "60000", "Whole city" to "160000"),
+        Item("👁", "View distance", value = { "${(tuned("92").toFloatOrNull() ?: 60000f).toInt() / 100} m" }) {
+            val steps = listOf(12000, 15000, 22000, 30000, 45000, 60000, 90000, 160000); val next = steps[(steps.indexOf(tuned("92").toFloatOrNull()?.toInt() ?: 60000) + 1) % steps.size]
+            runCatching { tune(mapOf("92" to "$next", "96" to "${maxOf(120000, next * 2)}")) }; reopen()          // 96 = where the far picture ends: it has to lie behind the near one, or there is no sky
+        },
         setting("👁", "Detail distance", "4096", true, "Very short" to "2.0", "Short" to "1.5", "Normal" to "1.0", "Far" to "0.75", "Very far" to "0.6", "Extreme" to "0.4", "Everything" to "0.25"),
         setting("🏠", "Room for detail", "88", false, "Normal" to "7680", "Double" to "15360", "Four times" to "30720"),
         Item("🏠", "Loaded around you", value = { "${(tuned("212").toFloatOrNull() ?: 34000f).toInt() / 100} m" }) {

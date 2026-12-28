@@ -112,9 +112,8 @@ class GuestActivity : ComponentActivity() {
             val max = java.io.File(filesDir, "rio_quality").let { it.exists() && it.readText().trim().endsWith("max") }
             val now = tune.readLines()
             if (max && now.contains("88 15360") && now.none { it.startsWith("212 ") }) tune.writeText((now.map { if (it == "88 15360") "88 30720" else it } + listOf("212 50000", "228 58000")).joinToString("\n", postfix = "\n"))
-            // Up to b125 Max stopped at 600 m, with half of it in haze, and things turned from coarse to fine 50 to 200 m in front of him ("still building everything in my eyes", 28 Dec 19:37)
-            val then = tune.readLines()
-            if (max && then.contains("4096 0.6") && then.contains("92 60000")) tune.writeText((then.filter { !it.startsWith("96 ") }.map { when (it) { "4096 0.6" -> "4096 0.25"; "92 60000" -> "92 160000"; else -> it } } + "96 320000").joinToString("\n", postfix = "\n"))
+            // Up to b125 half of what lay 600 m away was haze (rio_weather.inc), and on Max things turned from coarse to fine 50 to 200 m in front of him ("still building everything in my eyes", 28 Dec 19:37)
+            if (max) tune.writeText(tune.readLines().joinToString("\n", postfix = "\n") { if (it == "4096 0.6") "4096 0.25" else it })
         }
         guest = GuestLauncher(this)
         // The archive has no activity left, so the task is over. A world that
