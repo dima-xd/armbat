@@ -9,12 +9,14 @@
 namespace rio_weather {
 
 struct Sky { float cover, rain, fog, wind; };
-float air[36] = {1, 1, 1, 0, 1, 1, 1, 0, 1, 1, 1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
+// 0-35 the air; from 36 on four pairs of headlights, two vectors each: place seen from the camera and strength (0 = no more), way and half the distance between the two
+float air[68] = {1, 1, 1, 0, 1, 1, 1, 0, 1, 1, 1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
 //     0 colour + 1/cm, 1 light + most, 2 sky's light + seconds, 3 lamps, wet, rain now, seconds, 4-7 screen to world seen from the camera, 8 camera on a 40 m grid
 unsigned stamp = 1;                                                    // moves on with every picture: a program gets the numbers once in each
 Sky now{0.25f, 0, 0, 0.3f}, to{0.25f, 0, 0, 0.3f}, front{0.25f, 0, 0, 0.3f};
 float wet = 0, dark = 0, shade = 0, gust = 1;
 float flash = 0, covered = 0, drift = 0;
+float beams[33] = {};     // from the game (tools/mod/mod.c, headlights()): how many, then eight numbers each, places of the world
 bool indoors = false;   // inside a house: no drops (they fell in the nightclub, 28 Dec)
 bool off = false;
 std::mt19937 dice{std::random_device{}()};
@@ -225,8 +227,8 @@ void Step(const float* sky, float lamps, bool roof, bool room, const float* cam,
         if ((next -= dt) <= 0) { next = Between(9, 32); flash = 1; thunder.store((roof || room ? 0.35f : 0.8f) * Between(0.4f, 1.0f), std::memory_order_relaxed); }
     }
     flash = flash > 0.01f ? flash * std::exp(-dt * (flash > 0.6f ? 9.0f : 4.0f)) : 0;
-    loud.store(std::min(1.0f, now.rain * gust) * (roof || room ? 0.4f : 1.0f), std::memory_order_relaxed);
-    windy.store(std::clamp(now.wind * gust - 0.35f, 0.0f, 1.0f) * (roof || room ? 0.2f : 0.8f), std::memory_order_relaxed);
+    loud.store(std::min(1.0f, now.rain * gust) * (room ? 0.0f : roof ? 0.4f : 1.0f), std::memory_order_relaxed);
+    windy.store(std::clamp(now.wind * gust - 0.35f, 0.0f, 1.0f) * (room ? 0.0f : roof ? 0.2f : 0.8f), std::memory_order_relaxed);
     if (now.rain > 0.03f || now.wind > 0.5f || flash > 0.5f) sound.Start();
 
     const float grey = std::min(1.0f, grey_sky + now.fog), low = 1.0f - 0.36f * dark;
@@ -252,6 +254,12 @@ void Step(const float* sky, float lamps, bool roof, bool room, const float* cam,
     else air[13] = air[14] = 0;
     for (int i = 0; i < 2; ++i) { air[32 + i] = std::fmod(cam[i], 4000.0f); if (air[32 + i] < 0) air[32 + i] += 4000.0f; }
     air[34] = cam[2];
+    const int lit = room ? 0 : std::clamp(static_cast<int>(beams[0]), 0, 4);
+    for (int i = 0; i < 4; ++i) {
+        const float* b = beams + 1 + 8 * i; float* to = air + 36 + 8 * i;
+        for (int k = 0; k < 3; ++k) { to[k] = i < lit ? b[k] - cam[k] : 0.0f; to[4 + k] = i < lit ? b[4 + k] : 0.0f; }
+        to[3] = i < lit ? b[3] : 0.0f; to[7] = i < lit ? b[7] : 0.0f;
+    }
     ++stamp;
 }
 

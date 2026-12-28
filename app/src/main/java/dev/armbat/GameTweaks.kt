@@ -49,7 +49,7 @@ object GameTweaks {
         // on the right half turns the camera, and the buttons there are taps,
         // which the look tuner leaves where they are.
         "com.gameloft.android.ANMP.GloftG4HM" to Profile(
-            lookZoneStart = 0.30f,
+            lookZoneStart = 0.44f,
             lookGain = 1.6f,
             // Lower than before: the old 0.35 added visible lag to every turn.
             lookSmoothing = 0.12f,
@@ -94,9 +94,6 @@ class LookTuner(private val profile: GameTweaks.Profile) {
     /** Floating-stick pointers: the offset that moves each onto the stick centre. */
     private val sticks = HashMap<Int, FloatArray>()
 
-    /** Left-side pointers that have not moved far enough to become the stick yet. */
-    private val pending = HashMap<Int, FloatArray>()
-
     /** Where each stick finger first landed, in guest pixels (the overlay's ring). */
     private val stickBase = HashMap<Int, FloatArray>()
     private var downLogs = 0
@@ -117,63 +114,20 @@ class LookTuner(private val profile: GameTweaks.Profile) {
         }
     }
 
-    /** Events the caller delivers before the one [apply] returns (lift + re-press). */
-    private val extras = ArrayList<MotionEvent>()
-
-    fun takeExtras(): List<MotionEvent> {
-        if (extras.isEmpty()) return emptyList()
-        val out = ArrayList(extras)
-        extras.clear()
-        return out
-    }
-
     /**
-     * Turns pending left-side pointers that have dragged past the slop into the
-     * stick: the game sees that finger lift where it landed and press again on
-     * the stick centre, then follows it with the offset applied.
+     * A short tap on the left: the game saw it on the stick, where it does nothing. It is
+     * given again where the finger was, so a menu or a question on that side still answers.
      */
-    private fun promote(ev: MotionEvent, width: Int, height: Int) {
-        if (pending.isEmpty() || ev.actionMasked != MotionEvent.ACTION_MOVE) return
-        val slop = width * 0.012f
-        val ready = ArrayList<Int>()
-        for ((id, start) in pending) {
-            val i = ev.findPointerIndex(id)
-            if (i < 0) continue
-            val dx = ev.getX(i) - start[0]
-            val dy = ev.getY(i) - start[1]
-            if (dx * dx + dy * dy >= slop * slop) ready.add(id)
-        }
-        for (id in ready) {
-            val start = pending.remove(id) ?: continue
-            val i = ev.findPointerIndex(id)
-            val count = ev.pointerCount
-            val props = Array(count) { MotionEvent.PointerProperties() }
-            val coords = Array(count) { MotionEvent.PointerCoords() }
-            for (k in 0 until count) {
-                ev.getPointerProperties(k, props[k])
-                ev.getPointerCoords(k, coords[k])
-                if (sticks[props[k].id] != null) {
-                    mapStick(props[k].id, coords[k], width, height)
-                }
-            }
-            val single = count == 1
-            val upAction = if (single) MotionEvent.ACTION_UP
-                else MotionEvent.ACTION_POINTER_UP or (i shl MotionEvent.ACTION_POINTER_INDEX_SHIFT)
-            val downAction = if (single) MotionEvent.ACTION_DOWN
-                else MotionEvent.ACTION_POINTER_DOWN or (i shl MotionEvent.ACTION_POINTER_INDEX_SHIFT)
-            extras.add(MotionEvent.obtain(ev.downTime, ev.eventTime, upAction, count, props, coords,
-                ev.metaState, ev.buttonState, ev.xPrecision, ev.yPrecision, ev.deviceId, ev.edgeFlags, ev.source, ev.flags))
-            // Re-press on the stick centre; following moves keep the offset.
-            val cx = width * profile.stickCentreX
-            val cy = height * profile.stickCentreY
-            coords[i].x = cx
-            coords[i].y = cy
-            val downTime = if (single) ev.eventTime else ev.downTime
-            extras.add(MotionEvent.obtain(downTime, ev.eventTime, downAction, count, props, coords,
-                ev.metaState, ev.buttonState, ev.xPrecision, ev.yPrecision, ev.deviceId, ev.edgeFlags, ev.source, ev.flags))
-            sticks[id] = floatArrayOf(cx - start[0], cy - start[1])
-            stickBase[id] = start
-        }
+    private var tap: FloatArray? = null
+    fun takeTap(): FloatArray? = tap.also { tap = null }
+
+    private class Landing(val at: Long) { var moved = false }
+    private val landings = HashMap<Int, Landing>()
+
+    private fun lifted(id: Int, ev: MotionEvent) {
+        val landing = landings.remove(id) ?: return
+        val base = stickBase[id] ?: return
+        if (ev.actionMasked == MotionEvent.ACTION_UP && !landing.moved && ev.eventTime - landing.at < 260) tap = floatArrayOf(base[0], base[1])
     }
 
     /**
@@ -188,7 +142,8 @@ class LookTuner(private val profile: GameTweaks.Profile) {
                 if (action == MotionEvent.ACTION_DOWN) {
                     tracks.clear()
                     sticks.clear()
-                    pending.clear()
+                    landings.clear()
+                    stickBase.clear()
                 }
                 val index = ev.actionIndex
                 val x = ev.getX(index)
@@ -210,22 +165,23 @@ class LookTuner(private val profile: GameTweaks.Profile) {
                 } else if (profile.stickCentreX >= 0f && stickGate() && y >= height * profile.stickZoneTop &&
                     !(x < width * profile.stickExcludeW && y < height * profile.stickExcludeH)
                 ) {
-                    // Anywhere in the lower-left zone becomes the stick: the
-                    // finger lands on the stick centre and drags from there.
-                    // Pending until the finger drags: a tap is delivered exactly
-                    // where it landed, so menu buttons on the left still work.
-                    pending[ev.getPointerId(index)] = floatArrayOf(x, y)
+                    // Anywhere on the left is the stick, from the first moment. Up to build 115 the game first got
+                    // the finger where it landed and only after a short drag on the stick: it took the jump between
+                    // the two as a drag of the camera (his live test of 28 Dec: "it moves my camera down").
+                    val id = ev.getPointerId(index)
+                    if (sticks.isEmpty()) {
+                        sticks[id] = floatArrayOf(0f, 0f); stickBase[id] = floatArrayOf(x, y); landings[id] = Landing(ev.eventTime)
+                    }
                 }
             }
             MotionEvent.ACTION_CANCEL -> {
                 tracks.clear()
                 sticks.clear()
-                pending.clear()
+                landings.clear()
                 stickEnded()
                 return null
             }
         }
-        promote(ev, width, height)
         if (tracks.isEmpty() && sticks.isEmpty()) {
             clearEnded(ev)
             return null
@@ -279,16 +235,17 @@ class LookTuner(private val profile: GameTweaks.Profile) {
     private fun clearEnded(ev: MotionEvent) {
         when (ev.actionMasked) {
             MotionEvent.ACTION_UP -> {
+                lifted(ev.getPointerId(ev.actionIndex), ev)
                 tracks.clear()
                 sticks.clear()
-                pending.clear()
+                landings.clear()
                 stickEnded()
             }
             MotionEvent.ACTION_POINTER_UP -> {
                 val id = ev.getPointerId(ev.actionIndex)
                 tracks.remove(id)
                 sticks.remove(id)
-                pending.remove(id)
+                landings.remove(id)
                 stickBase.remove(id)
                 stickEnded()
             }
@@ -328,7 +285,11 @@ class LookTuner(private val profile: GameTweaks.Profile) {
     private fun tune(id: Int, c: MotionEvent.PointerCoords, width: Int, height: Int) {
         val stick = sticks[id]
         if (stick != null) {
-            stickBase[id]?.let { base -> onStick?.invoke(base[0], base[1], c.x, c.y) }
+            stickBase[id]?.let { base ->
+                val dx = c.x - base[0]; val dy = c.y - base[1]; val slop = width * 0.012f
+                if (dx * dx + dy * dy > slop * slop) landings[id]?.moved = true
+                onStick?.invoke(base[0], base[1], c.x, c.y)
+            }
             mapStick(id, c, width, height)
             return
         }

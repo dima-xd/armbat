@@ -437,7 +437,7 @@ class GuestActivity : ComponentActivity() {
      * no button on the screen unless Settings > MOD button says so.
      */
     private fun devPanelKey(event: KeyEvent): Boolean {
-        if (!GameBundle.present(this) || event.keyCode != KeyEvent.KEYCODE_VOLUME_DOWN ||
+        if (!GameBundle.present(this) || mods?.buttonShown == true || event.keyCode != KeyEvent.KEYCODE_VOLUME_DOWN ||
             event.action != KeyEvent.ACTION_DOWN || event.repeatCount != 0
         ) {
             return false
@@ -806,4 +806,4 @@ class GuestActivity : ComponentActivity() {
     }
 }
 
-private const val RIO_BUILD = 115
+private const val RIO_BUILD = 116

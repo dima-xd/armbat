@@ -1194,6 +1194,7 @@ class GuestLauncher(private val host: Activity) {
             // This frame is the guest's window: the one place an event enters
             // the archive, already in the archive's own pixels.
             if (ev.actionMasked == MotionEvent.ACTION_DOWN) {
+                tapLift?.let { removeCallbacks(it); it.run() }
                 forwarding = false
                 val x = (ev.x - shiftX) / factor
                 val y = (ev.y - shiftY) / factor
@@ -1224,23 +1225,6 @@ class GuestLauncher(private val host: Activity) {
                 scaled.recycle()
                 scaled = tuned
             }
-            // A left-side drag that became the floating stick arrives as a
-            // lift where the finger landed and a press on the stick centre,
-            // delivered ahead of the event itself.
-            look?.takeExtras()?.forEach { extra ->
-                try {
-                    if (!(native && GuestNatives.touch(extra))) {
-                        val java = withGuestRawCoordinates(extra)
-                        try {
-                            guest.dispatchTouchEvent(java)
-                        } finally {
-                            java.recycle()
-                        }
-                    }
-                } finally {
-                    extra.recycle()
-                }
-            }
             val handled = try {
                 // A window whose activity took the input queue reads touches
                 // there and nowhere else; the platform stops dispatching such a
@@ -1269,7 +1253,28 @@ class GuestLauncher(private val host: Activity) {
             // that never arrives leaves the guest's button stuck pressed.
             forwarding = ev.actionMasked != MotionEvent.ACTION_UP &&
                 ev.actionMasked != MotionEvent.ACTION_CANCEL
+            look?.takeTap()?.let { at ->
+                val time = android.os.SystemClock.uptimeMillis()
+                give(time, time, MotionEvent.ACTION_DOWN, at)
+                val lift = Runnable { tapLift = null; give(time, android.os.SystemClock.uptimeMillis(), MotionEvent.ACTION_UP, at) }
+                tapLift = lift
+                postDelayed(lift, 60)
+            }
             return handled || forwarding
+        }
+
+        /** The end of a tap that was given again (LookTuner.takeTap); the next finger waits for it. */
+        private var tapLift: Runnable? = null
+
+        private fun give(down: Long, time: Long, action: Int, at: FloatArray) {
+            val event = MotionEvent.obtain(down, time, action, at[0], at[1], 0)
+            event.source = android.view.InputDevice.SOURCE_TOUCHSCREEN
+            try {
+                if (!(native && GuestNatives.touch(event))) {
+                    val java = withGuestRawCoordinates(event)
+                    try { guest.dispatchTouchEvent(java) } finally { java.recycle() }
+                }
+            } finally { event.recycle() }
         }
 
         /**

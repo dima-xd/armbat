@@ -3418,6 +3418,20 @@ void Link(unsigned int program, void (*link)(unsigned int)) {
 #include "rio_weather.inc"
 float RioGrey() { return std::min(1.0f, rio_weather::dark * 1.5f + 0.8f * rio_weather::now.fog); }
 
+// The picture sheet with the flat light in front of the lamps (_packEtc/gloweffects.tga, 512 x 512 in blocks of 4): that part turns black, which adds nothing to the
+// screen, because the headlights are worked out where they fall now (rioBeams). The glow on the lamps stays. Known by what is in it: our sheet or the game's own.
+bool RioOldBeam(const unsigned char* in, std::vector<unsigned char>& out) {
+    std::uint32_t h = 0x811c9dc5u;
+    for (int y = 69; y < 95; ++y) for (const unsigned char *b = in + (y * 128 + 13) * 8, *e = b + 43 * 8; b < e; ++b) h = (h ^ *b) * 0x01000193u;
+    const bool ours = h == 0x1aafef1eu;
+    if (!ours && h != 0x401b95f7u) return false;
+    static const unsigned char black[8] = {0, 0, 0, 0, 0xff, 0xff, 0, 0};
+    out.assign(in, in + 131072);
+    for (int y = 69; y < 95; ++y) for (int x = ours ? 13 : 0; x < 56; ++x) std::memcpy(out.data() + (y * 128 + x) * 8, black, 8);
+    ARMBAT_LOG_INFO("RioBeam", "flat headlight pictures off (%s)", ours ? "ours" : "the game's");
+    return true;
+}
+
 namespace rio_sea {
 
 struct Program {
@@ -3430,7 +3444,7 @@ std::vector<Program> programs;
 float light[4] = {1.0f, 1.0f, 1.0f, 0.0f};   // sea r g b, lamps
 constexpr const char* kLamp = "rioLamp";
 constexpr const char* kMark = "rioAir";
-constexpr const char* kAir = "uniform highp vec4 rioAir[9];\n#define rioLamp rioAir[3].x\n#define rioSeaLight rioAir[2]\n";
+constexpr const char* kAir = "uniform highp vec4 rioAir[17];\n#define rioLamp rioAir[3].x\n#define rioSeaLight rioAir[2]\n";
 
 // Streets and houses: the painted night light holds lamplight (orange) and
 // moonlight (blue) in one picture, and the night's darkening took both down.
@@ -3546,6 +3560,7 @@ bool Patch(std::string& source) {
     end += std::string("    c = mix(c, vec3(dot(c, vec3(0.30, 0.59, 0.11)))") + (sea ? " * vec3(0.86, 0.96, 1.0), clamp((1.0 - rioAir[1].b) * 3.4, 0.0, 0.80));\n" : ", clamp((1.0 - rioAir[1].b) * 1.1, 0.0, 0.30));\n");
     if (lamps || car) end += "    if (rioAir[3].y > 0.01) c = rioWet(c);\n";
     else if (!sea) end += "    c *= 1.0 - 0.30 * rioAir[3].y;\n";                        // clothes, hair and leaves: soaked cloth is darker
+    if (!sea) end += "#ifndef AB\n    if (rioAir[9].w > 0.0) c = rioBeams(c);\n#endif\n";
     // rioAir[8].w = how rich the colours are (files/rio_look): by day more depth between light and shade, sunlight warm, shade cool, pale colours
     // stronger; at night only the colours, or the dark would swallow the streets. Done here it costs no extra pass over the picture.
     end += "    mediump float k = rioAir[8].w, day = clamp(dot(rioAir[0].rgb, vec3(0.5)), 0.0, 1.0), l = dot(c, vec3(0.30, 0.59, 0.11));\n"
@@ -3556,6 +3571,23 @@ bool Patch(std::string& source) {
     end += "#ifdef AB\n    gl_FragColor.rgb = c * (1.0 - f);\n#else\n    gl_FragColor.rgb = mix(c, rioAir[0].rgb, f);\n#endif\n  }\n}\n";
     std::string before = lamps || sea ? "" : kAir;
     before += "varying highp vec4 rioD;\n";
+    // Headlights that light what they fall on. The game has flat pictures of a light lying in the air in front of the lamps: they cut through the road wherever it is not as level or
+    // as far below the lamps as they expect (his live test, 28 Dec: "half under the road", worst on low cars). Two cones a car, bright low down, dark above the lamps.
+    if (!sea) before += R"(mediump vec3 rioBeams(mediump vec3 c) {
+  mediump float sum = 0.0;
+  for (int i = 0; i < 4; i++) {
+    highp vec4 a = rioAir[9 + 2 * i], b = rioAir[10 + 2 * i];
+    if (a.w <= 0.0) break;
+    highp vec3 v = (rioD.xyz - a.xyz) * 0.01;
+    mediump float d = dot(v, b.xyz);
+    if (d > 0.1 && d < 34.0) {
+      mediump float x = v.x * b.y - v.y * b.x, up = (v.z - d * b.z) / d, w = 0.30 + 0.17 * d, l = (x - b.w) / w, r = (x + b.w) / w;
+      sum += a.w * (exp(-l * l) + exp(-r * r)) * smoothstep(0.09, -0.03, up) * smoothstep(-1.1, -0.28, up) / (1.0 + 0.012 * d * d) * smoothstep(34.0, 18.0, d);
+    }
+  }
+  return c + (c * 3.6 + 0.035) * vec3(1.0, 0.93, 0.78) * (sum * (1.0 - 0.6 * clamp(max(c.r, max(c.g, c.b)), 0.0, 1.0)));
+}
+)";
     if (lamps || car) {
         // Which way a surface looks comes from its neighbours on the screen: the city's meshes do not promise a normal.
         const std::size_t version = source.find("#version"), line = version == std::string::npos ? std::string::npos : source.find('\n', version);
@@ -3695,7 +3727,7 @@ void Used(unsigned int id) {
     rio_weather::air[11] = t;
     rio_weather::air[34] = shine;
     rio_weather::air[35] = look;
-    set(program->location, 9, rio_weather::air);
+    set(program->location, 17, rio_weather::air);
 }
 
 }  // namespace rio_sea
@@ -4343,6 +4375,11 @@ void RegisterGlesFunctions(HleRegistry& registry) {
             // Revival: the game found a street light picture of the wrong hour.
             const std::uint32_t n = call.Arg(1);
             if (n <= 20 || n % 50 == 0) ARMBAT_LOG_INFO("RioClock", "light set corrected, %u so far", n);
+            return;
+        }
+        if (call.Arg(0) == 0x52490030u) {
+            const std::byte* raw = call.Mapped(call.Arg(1), sizeof(rio_weather::beams));
+            if (raw != nullptr) std::memcpy(rio_weather::beams, raw, sizeof(rio_weather::beams));
             return;
         }
         if (call.Arg(0) == 0x52490007u) {
@@ -7390,11 +7427,15 @@ void RegisterGlesFunctions(HleRegistry& registry) {
         if (size < 0) {
             return;
         }
-        const UploadPixels data(registry, call, state, call.Arg(7),
-                                static_cast<std::size_t>(size), "glCompressedTexImage2D");
-        if (!data.ok()) {
+        const UploadPixels plain(registry, call, state, call.Arg(7),
+                                 static_cast<std::size_t>(size), "glCompressedTexImage2D");
+        if (!plain.ok()) {
             return;
         }
+        std::vector<unsigned char> darker;
+        const UploadPixels& data = plain;
+        const void* etc = plain.bytes();
+        if (call.Arg(2) == kEtc1Rgb8Oes && plain.cpu() && size == 131072 && call.Arg(3) == 512 && RioOldBeam(static_cast<const unsigned char*>(etc), darker)) etc = darker.data();
         // ETC1 is decoded by the container: an old engine ships ETC1 pages, and a
         // newer GPU is not required to accept them. The advertised name is true
         // because this path exists, not because Android promises it.
@@ -7417,14 +7458,14 @@ void RegisterGlesFunctions(HleRegistry& registry) {
                     compressed(call.Arg(0), static_cast<int>(call.Arg(1)),
                                0x9274 /* GL_COMPRESSED_RGB8_ETC2 */,
                                static_cast<int>(call.Arg(3)), static_cast<int>(call.Arg(4)),
-                               static_cast<int>(call.Arg(5)), size, data.bytes());
+                               static_cast<int>(call.Arg(5)), size, etc);
                 })) {
                 return;
             }
         }
         if (call.Arg(2) == kEtc1Rgb8Oes) {
             std::vector<unsigned char> staged;
-            const void* source = data.bytes();
+            const void* source = etc;
             if (!data.cpu()) {
                 staged.resize(static_cast<std::size_t>(size));
                 if (!ReadBackRange(0x88ec /* GL_PIXEL_UNPACK_BUFFER */,
