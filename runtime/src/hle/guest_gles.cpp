@@ -4377,6 +4377,11 @@ void RegisterGlesFunctions(HleRegistry& registry) {
             if (n <= 20 || n % 50 == 0) ARMBAT_LOG_INFO("RioClock", "light set corrected, %u so far", n);
             return;
         }
+        if (call.Arg(0) == 0x52490031u) {
+            const std::byte* raw = call.Mapped(call.Arg(1), 152);
+            if (raw != nullptr) rio_weather::Mark(raw);
+            return;
+        }
         if (call.Arg(0) == 0x52490030u) {
             const std::byte* raw = call.Mapped(call.Arg(1), sizeof(rio_weather::beams));
             if (raw != nullptr) std::memcpy(rio_weather::beams, raw, sizeof(rio_weather::beams));

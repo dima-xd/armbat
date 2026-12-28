@@ -471,4 +471,110 @@ void Draw(const float* cam, const float* view, const float* proj, bool sky_part)
     if (st_on) enable(0x0B90);
 }
 
+// The mark on the one he is locked on (mod.c, cursor()): a thin ring that is also the health bar, four ticks that close in as the lock takes hold, a dot in the middle, a short cross
+// when he is hit. White = the game picked, amber = locked by hand, red ticks = that one is after him. Always the same size on the glass but a little larger near by.
+constexpr const char* kMarkVs = R"(attribute vec4 p; uniform mat4 V, P; uniform vec4 at, size; varying vec2 q;
+void main(){ q = p.xy; vec4 c = P * (V * vec4(at.xyz, 1.0)); c.xy += p.xy * size.xy * c.w; gl_Position = c; })";
+constexpr const char* kMarkFs = R"(precision highp float; varying vec2 q; uniform vec4 state, tick;
+float line(float d, float w){ return 1.0 - smoothstep(w, w + 1.4 / tick.a, abs(d)); }
+void main(){
+  float r = length(q), turn = atan(q.x, q.y) / 6.2831853; if (turn < 0.0) turn += 1.0;
+  float hp = state.x, in_ = state.y, hit = state.z, px = 1.0 / tick.a;
+  float ring = line(r - 0.58, 1.3 * px), edge = line(r - 0.58, 3.0 * px);
+  vec3 life = hp > 0.5 ? mix(vec3(0.95, 0.80, 0.25), vec3(0.45, 0.90, 0.45), hp * 2.0 - 1.0) : mix(vec3(0.95, 0.25, 0.20), vec3(0.95, 0.80, 0.25), hp * 2.0);
+  float full = step(turn, hp);
+  float swing = (1.0 - in_) * 0.9; mat2 m = mat2(cos(swing), sin(swing), -sin(swing), cos(swing)); vec2 t = abs(m * q);
+  float a = max(t.x, t.y), b = min(t.x, t.y), from = 0.68 + 0.16 * (1.0 - in_) - 0.05 * hit;
+  float along = smoothstep(from - px, from, a) * (1.0 - smoothstep(from + 0.13, from + 0.13 + px, a));
+  float ticks = along * line(b, 1.5 * px), under = along * line(b, 3.0 * px);
+  float dot_ = 1.0 - smoothstep(2.2 * px, 3.4 * px, r), dark = 1.0 - smoothstep(3.6 * px, 5.0 * px, r);
+  float x = line(abs(q.x) - abs(q.y), 1.8 * px) * smoothstep(0.20, 0.22, r) * (1.0 - smoothstep(0.42, 0.44, r)) * hit;
+  float shade = max(max(edge * 0.45, under * 0.55), dark * 0.5);
+  vec3 col = life * ring * full + vec3(1.0) * ring * (1.0 - full) * 0.28; float al = ring * mix(0.28, 1.0, full);
+  col = mix(col, tick.rgb, ticks); al = max(al, ticks); col = mix(col, vec3(1.0), max(dot_, x)); al = max(al, max(dot_, x));
+  float all = (al + shade * (1.0 - al)) * in_ * state.w; gl_FragColor = vec4(col * in_ * state.w, all); })";
+
+void Mark(const std::byte* raw) {
+    struct { std::uint32_t who; float at[3], hp; std::uint32_t how; float view[16], proj[16]; } d;
+    static_assert(sizeof(d) == 152);
+    std::memcpy(&d, raw, sizeof(d));
+    static std::uint32_t who = 0;
+    static long long since = 0, struck = 0;
+    static float hp = 1, shown = 1;
+    const long long t = Millis();
+    if (d.who == 0) { who = 0; return; }
+    if (d.who != who) { who = d.who; since = t; struck = 0; hp = shown = d.hp; }
+    if (d.hp < hp - 0.001f) struck = t;
+    hp = d.hp;
+    shown += (hp - shown) * 0.18f;
+    static const auto get = Gl<void (*)(unsigned, int*)>("glGetIntegerv");
+    static const auto is = Gl<unsigned char (*)(unsigned)>("glIsEnabled");
+    static const auto enable = Gl<void (*)(unsigned)>("glEnable");
+    static const auto disable = Gl<void (*)(unsigned)>("glDisable");
+    static const auto use = Gl<void (*)(unsigned)>("glUseProgram");
+    static const auto place = Gl<int (*)(unsigned, const char*)>("glGetUniformLocation");
+    static const auto matrix = Gl<void (*)(int, int, unsigned char, const float*)>("glUniformMatrix4fv");
+    static const auto vec4 = Gl<void (*)(int, float, float, float, float)>("glUniform4f");
+    static const auto bind = Gl<void (*)(unsigned, unsigned)>("glBindBuffer");
+    static const auto on_attr = Gl<void (*)(unsigned)>("glEnableVertexAttribArray");
+    static const auto off_attr = Gl<void (*)(unsigned)>("glDisableVertexAttribArray");
+    static const auto attr = Gl<void (*)(unsigned, int, unsigned, unsigned char, int, const void*)>("glVertexAttribPointer");
+    static const auto attr_is = Gl<void (*)(unsigned, unsigned, int*)>("glGetVertexAttribiv");
+    static const auto attr_at = Gl<void (*)(unsigned, unsigned, void**)>("glGetVertexAttribPointerv");
+    static const auto blend = Gl<void (*)(unsigned, unsigned, unsigned, unsigned)>("glBlendFuncSeparate");
+    static const auto draw = Gl<void (*)(unsigned, int, int)>("glDrawArrays");
+    static const auto buffers = Gl<void (*)(int, unsigned*)>("glGenBuffers");
+    static const auto fill = Gl<void (*)(unsigned, long, const void*, unsigned)>("glBufferData");
+    static bool bad = false;
+    static unsigned prog = 0, quad = 0;
+    static int u[5];
+    if (bad || get == nullptr || attr_is == nullptr || blend == nullptr || fill == nullptr) return;
+    int was_program = 0, array = 0, view[4] = {0, 0, 1, 1};
+    get(0x8B8D, &was_program); get(0x8894, &array); get(0x0BA2, view);
+    if (prog == 0) {
+        prog = Program(kMarkVs, kMarkFs, "mark");
+        if (prog == 0) { bad = true; return; }
+        const char* n[] = {"V", "P", "at", "size", "state"};
+        for (int i = 0; i < 5; ++i) u[i] = place(prog, n[i]);
+        const float v[] = {-1, -1, 0, 0, 1, -1, 0, 0, -1, 1, 0, 0, 1, 1, 0, 0};
+        buffers(1, &quad);
+        bind(0x8892, quad);
+        fill(0x8892, static_cast<long>(sizeof(v)), v, 0x88E4);
+    }
+    int src_rgb = 0, dst_rgb = 0, src_a = 0, dst_a = 0, a_on = 0, a_size = 0, a_type = 0, a_norm = 0, a_stride = 0, a_buffer = 0;
+    void* a_ptr = nullptr;
+    get(0x80C9, &src_rgb); get(0x80C8, &dst_rgb); get(0x80CB, &src_a); get(0x80CA, &dst_a);
+    attr_is(0, 0x8622, &a_on); attr_is(0, 0x8623, &a_size); attr_is(0, 0x8625, &a_type); attr_is(0, 0x886A, &a_norm); attr_is(0, 0x8624, &a_stride); attr_is(0, 0x889F, &a_buffer);
+    attr_at(0, 0x8645, &a_ptr);
+    const bool b_on = is(0x0BE2) != 0, d_on = is(0x0B71) != 0, c_on = is(0x0B44) != 0, s_on = is(0x0C11) != 0, st_on = is(0x0B90) != 0;
+    enable(0x0BE2); disable(0x0B71); disable(0x0B44); disable(0x0C11); disable(0x0B90);
+    blend(1, 0x0303, 0, 1);
+    bind(0x8892, quad);
+    on_attr(0);
+    attr(0, 4, 0x1406, 0, 16, nullptr);
+    use(prog);
+    const float depth = -(d.view[2] * d.at[0] + d.view[6] * d.at[1] + d.view[10] * d.at[2] + d.view[14]), metres = std::max(1.0f, std::fabs(depth) * 0.01f);
+    const float grow = std::clamp(9.0f / metres, 0.0f, 1.0f), in = std::min(1.0f, static_cast<float>(t - since) / 170.0f), ease = 1 - (1 - in) * (1 - in);
+    const float half = static_cast<float>(view[3]) * (0.030f + 0.022f * grow);                  // half the picture's side in points of the glass
+    const float hit = struck != 0 ? std::max(0.0f, 1.0f - static_cast<float>(t - struck) / 220.0f) : 0.0f;
+    matrix(u[0], 1, 0, d.view); matrix(u[1], 1, 0, d.proj);
+    vec4(u[2], d.at[0], d.at[1], d.at[2], 0);
+    vec4(u[3], 2 * half / static_cast<float>(std::max(1, view[2])), 2 * half / static_cast<float>(std::max(1, view[3])), 0, 0);
+    vec4(u[4], shown, ease, hit, 0.95f);
+    static const int u_tick = place(prog, "tick");
+    if ((d.how & 1u) != 0) vec4(u_tick, 1.0f, 0.74f, 0.20f, half); else if ((d.how & 2u) != 0) vec4(u_tick, 0.98f, 0.34f, 0.27f, half); else vec4(u_tick, 0.96f, 0.96f, 0.94f, half);
+    draw(5, 0, 4);
+    bind(0x8892, static_cast<unsigned>(a_buffer));
+    if (a_size >= 1 && a_size <= 4 && a_type != 0) attr(0, a_size, static_cast<unsigned>(a_type), static_cast<unsigned char>(a_norm), a_stride, a_ptr);
+    if (a_on == 0) off_attr(0);
+    bind(0x8892, static_cast<unsigned>(array));
+    use(static_cast<unsigned>(was_program));
+    blend(static_cast<unsigned>(src_rgb), static_cast<unsigned>(dst_rgb), static_cast<unsigned>(src_a), static_cast<unsigned>(dst_a));
+    if (!b_on) disable(0x0BE2);
+    if (d_on) enable(0x0B71);
+    if (c_on) enable(0x0B44);
+    if (s_on) enable(0x0C11);
+    if (st_on) enable(0x0B90);
+}
+
 }  // namespace rio_weather
