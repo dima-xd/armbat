@@ -3845,8 +3845,8 @@ bool Patch(std::string& source) {
         if (const std::size_t at = source.find(paint); at != std::string::npos) {
             source.insert(at + paint.size(), "\n\tmediump vec2 rioBend = vec2(0.0);\n\tif (rioAir[8].z > 0.0) {\n\t\thighp vec2 e = vec2(0.0008, 0.0);\n"
                 "\t\tmediump vec3 x0 = texture2D(DiffuseSampler, vCoord0 - e.xy).rgb, x1 = texture2D(DiffuseSampler, vCoord0 + e.xy).rgb, y0 = texture2D(DiffuseSampler, vCoord0 - e.yx).rgb, y1 = texture2D(DiffuseSampler, vCoord0 + e.yx).rgb;\n"
-                "\t\tmediump vec3 w = vec3(0.30, 0.59, 0.11);\n\t\trioBend = vec2(dot(x1 - x0, w), dot(y1 - y0, w)) * rioAir[8].z;\n"
-                "\t\tcolor.rgb = clamp(color.rgb + (color.rgb - (x0 + x1 + y0 + y1) * 0.25) * (0.6 * rioAir[8].z), 0.0, 1.0) * (1.0 + clamp(dot(rioBend, vec2(0.3, 0.7)), -0.22, 0.30));\n\t}\n");
+                "\t\tmediump vec3 w = vec3(0.30, 0.59, 0.11);\n\t\trioBend = vec2(dot(x1 - x0, w), dot(y1 - y0, w));\n\t\trioBend = sign(rioBend) * max(abs(rioBend) - 0.045, 0.0) * rioAir[8].z;\n"
+                "\t\tcolor.rgb = clamp(color.rgb + (color.rgb - (x0 + x1 + y0 + y1) * 0.25) * (0.6 * rioAir[8].z * smoothstep(0.03, 0.12, abs(dot(x1 - x0, w)) + abs(dot(y1 - y0, w)))), 0.0, 1.0) * (1.0 + clamp(dot(rioBend, vec2(0.3, 0.7)), -0.22, 0.30));\n\t}\n");
             const std::string sky = "texture2D(ReflectionSampler, vCoord1)";
             for (std::size_t i = source.find(sky); i != std::string::npos; i = source.find(sky, i + 10)) source.replace(i, sky.size(), "texture2D(ReflectionSampler, vCoord1 + rioBend * 0.30)");
         }
