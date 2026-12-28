@@ -74,12 +74,19 @@ internal object ModMenuData {
         "Disciple, big" to "DispBig00", "Man in black" to "MIB1", "Fumo" to "Fumo_Combat", "Zombie" to "ZombieMale00",
     )
 
-    class Place(val name: String, val x: Float, val y: Float, val z: Float)
+    /** door = the game's own door: he goes through it, wherever he is. */
+    class Place(val name: String, val x: Float, val y: Float, val z: Float, val door: String? = null)
 
     val places = listOf(
-        "Homes" to listOf(
-            Place("Favela house", 7074f, 12265f, 1244f), Place("Larissa's house", -15f, 65202f, 714f),
-            Place("Penthouse", -16517f, -49987f, 315f), Place("Yacht", 42759f, -23951f, 305f),
+        "Inside" to listOf(
+            Place("Nightclub", 22837f, -39564f, 433f, "CheckpointInteriorNightClub_Enter"),
+            Place("Bank", 26647f, 50544f, 504f, "CheckpointInteriorBank_Enter"),
+            Place("Meth lab", 1878f, 9878f, 4443f, "CheckpointInteriorMethLab_Enter"),
+            Place("Morgue", 33463f, -4462f, 454f, "CheckpointInteriorMorgue_Enter"),
+            Place("Favela house", 7074f, 12265f, 1244f, "CheckpointSafeHouseFavela_Enter"),
+            Place("Larissa's house", -15f, 65202f, 714f, "CheckpointSafeHouseLarissa_Enter"),
+            Place("Penthouse", -16517f, -49987f, 315f, "CheckpointSafeHousePenthouse_Enter"),
+            Place("Yacht", 42759f, -23951f, 305f, "CheckpointSafeHouseYacht_Enter"),
         ),
         "Weapons" to listOf(
             Place("Weapons, downtown", 40231f, -18097f, 148f), Place("Weapons, favela", 17618f, 14932f, 617f),
@@ -106,7 +113,7 @@ internal object ModMenuData {
             Place("Helipad, hospital roof", 35191f, -4663f, 3156f), Place("Helipad, east", 43893f, 41715f, 271f), Place("Helipad, south", -25928f, -36419f, 340f),
         ),
         "City" to listOf(
-            Place("Police station", 35010f, -22083f, 275f), Place("Nightclub (inside)", 22837f, -39564f, 433f), Place("Bank (inside)", 26647f, 50544f, 504f),
+            Place("Police station", 35010f, -22083f, 275f), Place("Nightclub, street", 22837f, -39164f, 433f), Place("Bank, street", 26647f, 50144f, 504f),
             Place("TV studio", 38492f, -20740f, 169f), Place("Refinery", -43872f, 65267f, 1384f), Place("Copacabana", -16674f, -50675f, 309f),
             Place("South beach", -18907f, -54484f, 240f),
         ),

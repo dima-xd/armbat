@@ -319,7 +319,7 @@ class ModMenu(private val activity: Activity, private val host: Host) {
     private fun everyone(icon: String, name: String, what: Int, done: String, red: Boolean = false) =
         Item(icon, name, red = red) { send(22, what.toFloat(), 15f, done = done) }
 
-    private fun teleport(name: String, x: Float, y: Float, z: Float) = Item("📍", name) { send(31, x, y, z, done = name) }
+    private fun teleport(name: String, x: Float, y: Float, z: Float, door: String? = null) = Item(if (door != null) "🚪" else "📍", name) { send(31, x, y, z, door, done = name) }
 
     private fun myPlaces(): List<Item> {
         val all = JSONArray(prefs.getString("places", "[]"))
@@ -440,9 +440,9 @@ class ModMenu(private val activity: Activity, private val host: Host) {
                 ) },
             open("📍", "Teleport") { listOf(
                 open("⭐", "My places") { myPlaces() },
-                Item("🎲", "Surprise me") { ModMenuData.places.flatMap { it.second }.random().let { send(31, it.x, it.y, it.z + 30f, done = it.name) } },
+                Item("🎲", "Surprise me") { ModMenuData.places.flatMap { it.second }.random().let { send(31, it.x, it.y, it.z + 30f, it.door, done = it.name) } },
             ) +
-                ModMenuData.places.map { (name, items) -> open("📍", name) { items.map { teleport(it.name, it.x, it.y, it.z + 30f) } } } },
+                ModMenuData.places.map { (name, items) -> open("📍", name) { items.map { teleport(it.name, it.x, it.y, it.z + 30f, it.door) } } } },
             open("🌙", "World") { listOf(
                 Item("⛅", "Weather", value = { weathers.firstOrNull { it.second == text("rio_weather") }?.first ?: "Auto" }) {
                     val next = weathers[(weathers.indexOfFirst { it.second == text("rio_weather") } + 1) % weathers.size]
