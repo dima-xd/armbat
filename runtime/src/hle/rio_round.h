@@ -92,6 +92,17 @@ inline bool Make(const Corner* c, int n, const std::uint16_t* index, int triangl
                 plan.refs.push_back({static_cast<std::uint16_t>(s.first), static_cast<std::uint16_t>(s.second), w});
             }
             const V3 d = c[k.second].p - c[k.first].p;
+            // Something that lies on the body, a number plate or a badge, must not drown in the new curve (the plate of the Froggy did, 28 Dec): there the edge stays straight
+            const float high2 = Dot(sum, sum), wide2 = 0.16f * Dot(d, d);
+            if (high2 > 0.04f) {
+                const float high = std::sqrt(high2);
+                const V3 way = sum * (1 / high), m = (c[k.first].p + c[k.second].p) * 0.5f;
+                for (int i = 0; i < n; ++i) {
+                    const V3 q = c[i].p - m;
+                    const float up = Dot(q, way);
+                    if (up > 0.02f && up < high * 1.4f && Dot(q, q) - up * up < wide2 && weld[i] != k.first && weld[i] != k.second) { plan.refs.resize(first); break; }
+                }
+            }
             if (Dot(sum, sum) > 0.0625f * Dot(d, d)) plan.refs.resize(first);                    // more than a quarter of its length: a broken normal
         }
         number[k] = static_cast<int>(plan.edges.size());

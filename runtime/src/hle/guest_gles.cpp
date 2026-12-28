@@ -3869,7 +3869,7 @@ bool Patch(std::string& source) {
            "      c = max(mix(vec3(l), c, 1.0 + 0.30 * k * smoothstep(0.10, 0.28, chroma) * (1.0 - smoothstep(0.30, 0.62, chroma)) * (0.4 + 0.6 * day)), 0.0);\n"
            "      c *= mix(vec3(1.0), mix(vec3(0.96, 0.99, 1.05), vec3(1.03, 1.01, 0.97), clamp(l * 1.6, 0.0, 1.0)), min(k, 1.2) * day);\n"
            // Midday was too bright, the grass above all (his live test, 28 Dec 18:20): a tenth less in all, yellow greens a quarter less, whites from 66 % on softer
-           "      c *= 1.0 - day * (0.10 + 0.20 * smoothstep(0.04, 0.22, min(c.r, c.g) - c.b) * smoothstep(0.0, 0.10, c.g * 1.14 - c.r));\n"
+           "      c *= 1.0 - day * (0.10 + 0.20 * smoothstep(0.04, 0.22, min(c.r, c.g) - c.b) * smoothstep(0.0, 0.05, c.g * 1.05 - c.r));\n"
            // Sunlit sand, walls and roads ran into the top of the scale and lost their drawing (yellow and white patches at noon, 28 Dec). From 72 % on the light now bends off slowly.
            "      mediump float m = max(c.r, max(c.g, c.b));\n"
            "      if (m > 0.66) { mediump float to = 0.66 + 0.30 * (1.0 - exp(-(m - 0.66) * 2.2)); c = mix(c * (to / m), vec3(to), clamp((m - 1.0) * 0.5, 0.0, 0.3)); }\n    }\n"
