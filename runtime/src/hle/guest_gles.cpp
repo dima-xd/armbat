@@ -2511,13 +2511,12 @@ void RioPadFrame(std::byte* raw) {
 }
 
 // ---- revival: how full the streets are -------------------------------------
-// files/rio_budget: no file or 0 = automatic, 1 to 150 = fixed (50 = middle, 100 = full, 150 = crowded), below 0 = the game's own limits.
+// files/rio_budget: no file or 0 = 100, 1 to 150 = that much, nothing changes by itself any more (his wish, 28 Dec) (50 = middle, 100 = full, 150 = crowded), below 0 = the game's own limits.
 RioBudget rio_budget;
 std::atomic<int> rio_budget_fixed{0};
 std::atomic<float> rio_budget_level{0.5f};
 std::string RioClockPath();
 std::string RioFile(const char* name);
-void RioQualityWatch(float frame, float work, float target);
 std::atomic<bool> rio_clean{false};
 bool rio_dome = false, rio_dome_mask = true;   // between the marks 64 and 32: what the game asks of glDepthMask waits
 bool rio_past_world = false;            // the world of this picture is drawn, what follows is the game's buttons
@@ -2553,7 +2552,6 @@ void RioBudgetFrame(float target) {     // the frame thread, once a frame
         }
     }
     rio_budget_level = rio_budget.level;
-    if (window) RioQualityWatch(rio_budget.last_avg, rio_budget.last_work, std::max(target, 11.0f));
     if (window && ++logged >= 5) {
         logged = 0;
         ARMBAT_LOG_INFO("RioBudget", "level=%.2f fixed=%d frame=%.1f work=%.1f target=%.1f", rio_budget.level,
@@ -2574,22 +2572,21 @@ void RioBudgetApply(std::byte* perf) {  // gPhonePerf, every frame of play: tota
     const int fixed = rio_budget_fixed;
     int now[4] = {own[0], own[1], own[2], own[3]};
     if (fixed >= 0) {
-        const auto l = RioBudget::For(fixed > 0 ? fixed / 100.0f : rio_budget_level.load(), rio_vehicle.load(std::memory_order_relaxed) != 0);
+        const auto l = RioBudget::For(fixed > 0 ? fixed / 100.0f : 1.0f, rio_vehicle.load(std::memory_order_relaxed) != 0);
         now[0] = l.total; now[1] = l.people; now[2] = l.parked; now[3] = l.driving;
     }
     std::memcpy(perf + 0x8c, now, sizeof(now));
 }
 
 // ---- revival: picture size and textures ------------------------------------
-// The game starts at full size (tools/quality.py). A device whose graphics chip cannot keep up gets a smaller
-// picture at the next start: files/rio_quality, "scale mip" (1.0 0 = everything), written by the budget below.
+// The game starts at full size (tools/quality.py). files/rio_quality, "scale mip" (1.0 0 = everything),
+// is written by the menu's presets.
 std::string RioFile(const char* name) {
     std::string path = RioClockPath();
     return path.replace(path.rfind('/') + 1, std::string::npos, name);
 }
 std::atomic<float> rio_scale{1.0f};
 std::atomic<int> rio_mip{0};
-std::atomic<bool> rio_quality_by_hand{false};              // chosen in the menu: not changed by itself
 void RioQualityApply(std::byte* perf) {
     if (perf == nullptr) return;
     float scale = 1.0f;
@@ -2597,10 +2594,9 @@ void RioQualityApply(std::byte* perf) {
     if (std::FILE* f = std::fopen(RioFile("rio_quality").c_str(), "r")) {
         char who[8] = "";
         if (std::fscanf(f, "%f %d %7s", &scale, &mip, who) < 1) scale = 1.0f;
-        rio_quality_by_hand = who[0] != 0;
         std::fclose(f);
     }
-    scale = std::clamp(scale, 0.5f, 1.0f);
+    scale = std::clamp(scale, 0.35f, 1.0f);
     mip = std::clamp(mip, 0, 2);
     std::memcpy(perf + 0x64, &scale, 4);
     std::memcpy(perf + 0x6c, &mip, 4);
@@ -2608,22 +2604,6 @@ void RioQualityApply(std::byte* perf) {
     rio_mip = mip;
     ARMBAT_LOG_INFO("RioQuality", "picture %.2f, textures skip %d", static_cast<double>(scale), mip);
 }
-// Late frames although the processor has time to spare: the graphics chip is the brake. After 40 such seconds in all, once a start.
-void RioQualityWatch(float frame, float work, float target) {
-    static int slow = 0;
-    static bool done = false;
-    if (done || rio_quality_by_hand) return;
-    if (frame > 1.12f * target && work < 0.72f * frame) ++slow; else if (slow > 0 && work < 0.9f * target) --slow;
-    if (slow < 40) return;
-    done = true;
-    const float scale = std::clamp(rio_scale.load() * std::sqrt(target / frame) * 0.97f, 0.5f, 1.0f);
-    if (std::FILE* f = std::fopen(RioFile("rio_quality").c_str(), "w")) {
-        std::fprintf(f, "%.2f %d\n", static_cast<double>(scale), scale < 0.65f ? 1 : 0);
-        std::fclose(f);
-    }
-    ARMBAT_LOG_INFO("RioQuality", "graphics too slow (%.1f ms, %.1f of it work): picture %.2f from the next start", static_cast<double>(frame), static_cast<double>(work), static_cast<double>(scale));
-}
-
 // ---- revival: shadows that move with the sun -------------------------------
 // files/rio_light holds a light picture for every district and every hour of daylight (tools/shadows/all.py) and one for the night, in the game's own file
 // format: 128 bytes, then ETC1 blocks, all sizes down to 1 x 1. The game library (tools/squad/squad.c, lightset()) names the two textures of each district,
@@ -2640,7 +2620,7 @@ public:
         if (now - checked_ > std::chrono::seconds(2)) {
             checked_ = now;
             struct stat info {};
-            on_ = ::stat(RioFile("rio_light/ready").c_str(), &info) == 0 && RioEtc2State() == 1;
+            on_ = ::stat(RioFile("rio_light/ready").c_str(), &info) == 0 && RioEtc2State() == 1 && ::stat(RioFile("rio_light_off").c_str(), &info) != 0;
         }
         const std::uint32_t n = std::min<std::uint32_t>(list->n, 24);
         list->on = on_ ? 1 : 0;
@@ -2818,10 +2798,12 @@ void RioLightForget(unsigned int target, int level) {             // the game it
 bool rio_flat_on = false;                                        // people: their corners come in the place of the world, so the matrix of the draw is changed
 float rio_flat[16];
 bool rio_state_known = false;                                    // what the driver answered about blending, depth and stencil still holds: the game has changed nothing since
+bool rio_mask = false;                                           // he himself, drawn into the stencil alone: nothing darkens him, so his shadow may be drawn a hand above the ground
+float rio_shade_much = 1;                                        // how dark the shadows of people and vehicles are, from the menu
 int rio_shade = 0;                                               // thousandths of the light that is left; 0 = normal drawing
 float RioGrey();                                                 // rio_weather.inc: 0 = sun, 1 = no sun to throw a shadow
 void RioShade(int left) {
-    if (left > 0) left += static_cast<int>(static_cast<float>(1000 - left) * 0.92f * RioGrey());
+    if (left > 0) left = std::clamp(1000 - static_cast<int>(static_cast<float>(1000 - left) * rio_shade_much * (1 - 0.50f * RioGrey())), 200, 999);   // under clouds half as dark, still his own shape: no round blob any more (his pictures, 28 Dec 18:27)
     static bool said = false;
     static const auto get = Gl<void (*)(unsigned int, int*)>("glGetIntegerv");
     if (left > 0 && rio_shade == 0) {
@@ -2852,6 +2834,12 @@ public:
             gl.floats(0x8005, colour_); gl.floats(0x8038, &offset_[0]); gl.floats(0x2a00, &offset_[1]);
             rio_state_known = true;
         }
+        if (rio_mask) {
+            gl.enable(0x0b71); gl.enable(0x0b90); gl.disable(0x0be2);
+            gl.colormask(0, 0, 0, 0); gl.depthmask(0); gl.depthfunc(0x0203); gl.polygonoffset(-1.0f, -4.0f); gl.enable(0x8037);
+            gl.stencilfunc(0x0207, 1, 0xff); gl.stencilop(0x1e00, 0x1e00, 0x1e01);
+            return;
+        }
         const float k = static_cast<float>(rio_shade) / 1000.0f;
         gl.enable(0x0be2); gl.enable(0x0b71); gl.enable(0x8037); gl.enable(0x0b90); gl.disable(0x0b44);
         gl.blendfunc(0, 0x8001, 0, 1); gl.blendequation(0x8006, 0x8006); gl.blendcolor(k * 0.96f, k * 0.98f, std::min(k * 1.06f, 1.0f), 1.0f);
@@ -2862,6 +2850,7 @@ public:
     ~RioShadeDraw() {
         if (!on_) return;
         const Api& gl = Functions();
+        if (rio_mask) gl.colormask(1, 1, 1, 1);
         if (place_ >= 0) gl.matrix(place_, 1, 0, before_);
         for (int i = 0; i < 6; ++i) (was_[i] ? gl.enable : gl.disable)(kCaps[i]);
         gl.blendfunc(blend_[0], blend_[1], blend_[2], blend_[3]); gl.blendequation(equation_[0], equation_[1]);
@@ -2884,13 +2873,27 @@ private:
         if (place_ < 0) place_ = gl.where(static_cast<unsigned int>(program), "matWorldViewProjection");
         if (place_ < 0) return;
         gl.read(static_cast<unsigned int>(program), place_, before_);
+        // his own: the corners go 14 cm towards the eye, in depth only (the same dot of the screen), for roads that are seen above the one he stands on
+        const float feet[3] = {rio_flat[3], rio_flat[7], rio_flat[11]};
+        float flat[16];
+        std::memcpy(flat, rio_flat, 64);
+        flat[3] = flat[7] = flat[11] = 0;                          // the bottom row carries his feet
         float now[16];
         for (int c = 0; c < 4; ++c)
             for (int r = 0; r < 4; ++r) {
                 float v = 0;
-                for (int k = 0; k < 4; ++k) v += before_[4 * k + r] * rio_flat[4 * c + k];
+                for (int k = 0; k < 4; ++k) v += before_[4 * k + r] * flat[4 * c + k];
                 now[4 * c + r] = v;
             }
+        if (feet[0] != 0 || feet[1] != 0) {
+            const float* m = before_;
+            const float ww = m[3] * m[3] + m[7] * m[7] + m[11] * m[11];
+            const float away = m[3] * feet[0] + m[7] * feet[1] + m[11] * feet[2] + m[15];
+            if (ww > 1e-12f && away > 60) {
+                const float a = (m[2] * m[3] + m[6] * m[7] + m[10] * m[11]) / ww, b = m[14] - a * m[15];
+                now[14] += b * (14.0f / (away - 14.0f));
+            }
+        }
         gl.matrix(place_, 1, 0, now);
     }
     struct Api {
@@ -2907,6 +2910,7 @@ private:
         std::add_const_t<void (*)(unsigned int, unsigned int)> blendequation = Gl<void (*)(unsigned int, unsigned int)>("glBlendEquationSeparate");
         std::add_const_t<void (*)(float, float, float, float)> blendcolor = Gl<void (*)(float, float, float, float)>("glBlendColor");
         std::add_const_t<void (*)(unsigned char)> depthmask = Gl<void (*)(unsigned char)>("glDepthMask");
+        std::add_const_t<void (*)(unsigned char, unsigned char, unsigned char, unsigned char)> colormask = Gl<void (*)(unsigned char, unsigned char, unsigned char, unsigned char)>("glColorMask");
         std::add_const_t<void (*)(unsigned int)> depthfunc = Gl<void (*)(unsigned int)>("glDepthFunc");
         std::add_const_t<void (*)(float, float)> polygonoffset = Gl<void (*)(float, float)>("glPolygonOffset");
         std::add_const_t<void (*)(unsigned int, int, unsigned int)> stencilfunc = Gl<void (*)(unsigned int, int, unsigned int)>("glStencilFunc");
@@ -3444,7 +3448,7 @@ std::vector<Program> programs;
 float light[4] = {1.0f, 1.0f, 1.0f, 0.0f};   // sea r g b, lamps
 constexpr const char* kLamp = "rioLamp";
 constexpr const char* kMark = "rioAir";
-constexpr const char* kAir = "uniform highp vec4 rioAir[17];\n#define rioLamp rioAir[3].x\n#define rioSeaLight rioAir[2]\n";
+constexpr const char* kAir = "uniform highp vec4 rioAir[18];\n#define rioLamp rioAir[3].x\n#define rioSeaLight rioAir[2]\n";
 
 // Streets and houses: the painted night light holds lamplight (orange) and
 // moonlight (blue) in one picture, and the night's darkening took both down.
@@ -3568,9 +3572,14 @@ bool Patch(std::string& source) {
            "      mediump float chroma = clamp(max(s.r, max(s.g, s.b)) - min(s.r, min(s.g, s.b)), 0.0, 1.0);\n"      // asphalt, sand and white walls stay what they are (seen 23 Dec: a salmon road)
            "      c = max(mix(vec3(l), c, 1.0 + 0.30 * k * smoothstep(0.10, 0.28, chroma) * (1.0 - smoothstep(0.30, 0.62, chroma)) * (0.4 + 0.6 * day)), 0.0);\n"
            "      c *= mix(vec3(1.0), mix(vec3(0.96, 0.99, 1.05), vec3(1.03, 1.01, 0.97), clamp(l * 1.6, 0.0, 1.0)), min(k, 1.2) * day);\n"
+           // Midday was too bright, the grass above all (his live test, 28 Dec 18:20): a tenth less in all, yellow greens a quarter less, whites from 66 % on softer
+           "      c *= 1.0 - day * (0.10 + 0.20 * smoothstep(0.04, 0.22, min(c.r, c.g) - c.b) * step(c.r, c.g * 1.12));\n"
            // Sunlit sand, walls and roads ran into the top of the scale and lost their drawing (yellow and white patches at noon, 28 Dec). From 72 % on the light now bends off slowly.
            "      mediump float m = max(c.r, max(c.g, c.b));\n"
-           "      if (m > 0.72) { mediump float to = 0.72 + 0.28 * (1.0 - exp(-(m - 0.72) * 2.4)); c = mix(c * (to / m), vec3(to), clamp((m - 1.0) * 0.5, 0.0, 0.3)); }\n    }\n";
+           "      if (m > 0.66) { mediump float to = 0.66 + 0.30 * (1.0 - exp(-(m - 0.66) * 2.2)); c = mix(c * (to / m), vec3(to), clamp((m - 1.0) * 0.5, 0.0, 0.3)); }\n    }\n"
+           // the menu's own: brightness, contrast, strength of the colours, warmth (files/rio_look, all 1 1 1 0 = as made)
+           "    c *= rioAir[17].x * vec3(1.0 + 0.10 * rioAir[17].w, 1.0, 1.0 - 0.12 * rioAir[17].w);\n"
+           "    c = max((c - 0.42) * rioAir[17].y + 0.42, 0.0);\n    c = max(mix(vec3(dot(c, vec3(0.30, 0.59, 0.11))), c, rioAir[17].z), 0.0);\n";
     end += "#ifdef AB\n    gl_FragColor.rgb = c * (1.0 - f);\n#else\n    gl_FragColor.rgb = mix(c, rioAir[0].rgb, f);\n#endif\n  }\n}\n";
     std::string before = lamps || sea ? "" : kAir;
     before += "varying highp vec4 rioD;\n";
@@ -3700,7 +3709,7 @@ void Used(unsigned int id) {
     using Clock = std::chrono::steady_clock;
     static auto last = Clock::now();
     static auto checked = last - std::chrono::seconds(3);
-    static float speed = 0.25f, t = 0, look = 1, shine = 1;
+    static float speed = 0.25f, t = 0, look = 1, shine = 1, own[4] = {1, 1, 1, 0};
     const auto now = Clock::now();
     if (now - checked > std::chrono::seconds(2)) {
         checked = now;
@@ -3712,12 +3721,18 @@ void Used(unsigned int id) {
             if (std::fscanf(f, "%f", &value) == 1 && value >= 0 && value <= 4) speed = value;
             std::fclose(f);
         }
-        // files/rio_look = "colours polish", 0 = as in 2011, 1 = normal, up to 2
+        // files/rio_look = "colours polish brightness contrast saturation warmth shadows"; the first two: 0 = as in 2011, 1 = normal, up to 2; the rest may be missing
         path.replace(path.rfind('/') + 1, std::string::npos, "rio_look");
-        look = shine = 1;
+        look = shine = own[0] = own[1] = own[2] = rio_shade_much = 1;
+        own[3] = 0;
         if (std::FILE* f = std::fopen(path.c_str(), "r")) {
-            float a = 1, b = 1;
-            if (std::fscanf(f, "%f %f", &a, &b) == 2 && a >= 0 && a <= 2 && b >= 0 && b <= 2) look = a, shine = b;
+            float v[7] = {1, 1, 1, 1, 1, 0, 1};
+            if (std::fscanf(f, "%f %f %f %f %f %f %f", v, v + 1, v + 2, v + 3, v + 4, v + 5, v + 6) >= 2) {
+                look = std::clamp(v[0], 0.0f, 2.0f), shine = std::clamp(v[1], 0.0f, 2.0f);
+                for (int i = 0; i < 3; ++i) own[i] = std::clamp(v[2 + i], 0.5f, 1.6f);
+                own[3] = std::clamp(v[5], -1.0f, 1.0f);
+                rio_shade_much = std::clamp(v[6], 0.3f, 1.6f);
+            }
             std::fclose(f);
         }
         path.replace(path.rfind('/') + 1, std::string::npos, "rio_sound");
@@ -3730,7 +3745,8 @@ void Used(unsigned int id) {
     rio_weather::air[11] = t;
     rio_weather::air[34] = shine;
     rio_weather::air[35] = look;
-    set(program->location, 17, rio_weather::air);
+    std::copy(own, own + 4, rio_weather::air + 68);
+    set(program->location, 18, rio_weather::air);
 }
 
 }  // namespace rio_sea
@@ -4471,6 +4487,7 @@ void RegisterGlesFunctions(HleRegistry& registry) {
         }
         if (call.Arg(0) == 0x52490021u) { rio_clock2.on = true; rio_clock2.In(static_cast<int>(call.Arg(1) & 63)); return; }
         if (call.Arg(0) == 0x52490022u) { rio_clock2.Out(static_cast<int>(call.Arg(1) & 63)); return; }
+        if (call.Arg(0) == 0x52490032u) { rio_mask = call.Arg(1) != 0; return; }
         if (call.Arg(0) == 0x52490020u) {
             const auto* flat = call.Arg(1) != 0 ? call.Mapped(call.Arg(1), 64) : nullptr;
             rio_flat_on = flat != nullptr;

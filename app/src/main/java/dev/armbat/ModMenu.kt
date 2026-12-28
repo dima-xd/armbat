@@ -63,8 +63,10 @@ class ModMenu(private val activity: Activity, private val host: Host) {
     /** One line. value: what stands at the right; null = an arrow (page) or nothing (does something). */
     private class Item(
         val icon: String, val name: String, val page: Page? = null, val value: (() -> String)? = null,
-        val red: Boolean = false, val ask: Boolean = false, val run: () -> Unit = {},
+        val red: Boolean = false, val ask: Boolean = false, val head: Boolean = false, val run: () -> Unit = {},
     )
+    /** A line of small capitals between groups; it cannot be chosen. */
+    private fun head(name: String) = Item("", name, head = true)
     private class Page(val icon: String, val name: String, val items: () -> List<Item>) { var at = 0 }
 
     private val prefs = activity.getSharedPreferences("rio_menu", Context.MODE_PRIVATE)
@@ -147,11 +149,11 @@ class ModMenu(private val activity: Activity, private val host: Host) {
      */
     private class Quality(val name: String, val file: String?, val tune: Map<String, String>, val streets: String? = null)
     private val normal = mapOf("4096" to "1.0", "88" to "7680", "76" to "81000000", "4127" to "0", "4120" to "0", "92" to "60000", "212" to "34000", "228" to "42000")
+    /** Nothing changes by itself any more (28 Dec): each preset says how large, how far and how many. */
     private val qualities = listOf(
-        Quality("Auto", null, normal),
-        Quality("Low", "0.6 1 hand", normal + mapOf("4096" to "1.5", "76" to "18000000", "4127" to "-1", "4120" to "0.5", "92" to "15000"), "25"),
-        Quality("Medium", "0.8 0 hand", normal + mapOf("4120" to "0.5")), Quality("High", "1.0 0 hand", normal),
-        Quality("Max", "1.0 0 max", normal + mapOf("4096" to "0.6", "88" to "30720", "212" to "50000", "228" to "58000")),   // GuestActivity brings older files up to this
+        Quality("Low", "0.6 1 hand", normal + mapOf("4096" to "1.5", "76" to "18000000", "4127" to "-1", "4120" to "0.5", "92" to "15000"), "50"),
+        Quality("Medium", "0.8 0 hand", normal + mapOf("4120" to "0.5"), "75"), Quality("High", "1.0 0 hand", normal, "100"),
+        Quality("Max", "1.0 0 max", normal + mapOf("4096" to "0.6", "88" to "30720", "212" to "50000", "228" to "58000"), "150"),   // GuestActivity brings older files up to this
     )
     private fun text(name: String) = runCatching { File(activity.filesDir, name).readText().trim() }.getOrNull()
     private fun put(name: String, text: String?) { val f = File(activity.filesDir, name); if (text == null) f.delete() else f.writeText(text + "\n") }
@@ -165,7 +167,7 @@ class ModMenu(private val activity: Activity, private val host: Host) {
     }
     private fun same(a: String, b: String) = a == b || (a.toFloatOrNull() != null && a.toFloatOrNull() == b.toFloatOrNull())
     /** The preset all settings belong to, or null when something was changed by hand. */
-    private fun quality(): Quality? = qualities.firstOrNull { q -> text("rio_quality").let { it == q.file || (q.file == null && it?.endsWith("hand") != true && it?.endsWith("max") != true) } && q.tune.all { same(tuned(it.key), it.value) } && text("rio_budget") == q.streets }
+    private fun quality(): Quality? = qualities.firstOrNull { q -> text("rio_quality") == q.file && q.tune.all { same(tuned(it.key), it.value) } && text("rio_budget") == q.streets }
     private fun quality(to: Quality) {
         val done = runCatching { tune(to.tune); put("rio_quality", to.file); put("rio_budget", to.streets) }.isSuccess
         host.toast(if (done) "${to.name}: restart the game to see all of it" else "Could not save the quality")
@@ -180,43 +182,125 @@ class ModMenu(private val activity: Activity, private val host: Host) {
     /** Size of the picture and of the textures, "scale mip who" in files/rio_quality. */
     private fun picture(): List<String> = (text("rio_quality") ?: "1.0 0").split(' ').let { listOf(it.getOrElse(0) { "1.0" }, it.getOrElse(1) { "0" }, it.getOrElse(2) { "" }) }
     private fun picture(scale: String, mip: String) { runCatching { put("rio_quality", "$scale $mip " + if (picture()[2] == "max") "max" else "hand") }; host.toast("After a restart"); reopen() }
-    /** Colours and polish, two numbers in files/rio_look, seen within two seconds. */
-    private fun look(icon: String, name: String, which: Int, vararg options: Pair<String, String>): Item {
-        fun all() = (text("rio_look") ?: "1 1").split(' ').let { listOf(it.getOrElse(0) { "1" }, it.getOrElse(1) { "1" }) }
-        return Item(icon, name, value = { options.firstOrNull { same(it.second, all()[which]) }?.first ?: all()[which] }) {
-            val next = options[(options.indexOfFirst { same(it.second, all()[which]) } + 1) % options.size]
-            runCatching { put("rio_look", all().mapIndexed { i, v -> if (i == which) next.second else v }.joinToString(" ")) }; host.toast("$name: ${next.first}"); reopen()
-        }
+    /** Colours, polish, brightness, contrast, strength of colours, warmth, darkness of shadows: seven numbers in files/rio_look, seen within two seconds. */
+    private val plainLook = listOf("1", "1", "1", "1", "1", "0", "1")
+    private fun looks(): List<String> { val now = (text("rio_look") ?: "").split(' ').filter { it.isNotBlank() }; return plainLook.mapIndexed { i, v -> now.getOrElse(i) { v } } }
+    private fun looks(which: Int, value: String) { runCatching { put("rio_look", looks().mapIndexed { i, v -> if (i == which) value else v }.takeIf { it != plainLook }?.joinToString(" ")) } }
+    private fun look(icon: String, name: String, which: Int, vararg options: Pair<String, String>) = Item(icon, name, value = { options.firstOrNull { same(it.second, looks()[which]) }?.first ?: looks()[which] }) {
+        val next = options[(options.indexOfFirst { same(it.second, looks()[which]) } + 1) % options.size]
+        looks(which, next.second); host.toast("$name: ${next.first}"); reopen()
     }
+
+    // ---- original or new: every change of ours has its switch, and one for all ("Vanilla", his wish of 28 Dec) ----
+
+    /** isNew = ours is on. later = seen after a restart. */
+    private class Part(val icon: String, val name: String, val isNew: () -> Boolean, val later: Boolean = false, val set: (Boolean) -> Unit)
+    /** Key 4113 holds the parts without a key of their own as bits: -(1000 + bits) = these are off (tools/off.h). */
+    private fun bits(): Int { val v = tuned("4113").toFloatOrNull()?.toInt() ?: 0; return if (v <= -1000) -v - 1000 else if (v < 0) 1 shl -v else 0 }
+    private fun bit(icon: String, name: String, n: Int) = Part(icon, name, { bits() shr n and 1 == 0 }) { new ->
+        val b = if (new) bits() and (1 shl n).inv() else bits() or (1 shl n); tune(mapOf("4113" to if (b == 0) "0" else "-${1000 + b}"))
+    }
+    private fun key(icon: String, name: String, vararg keys: String, off: String = "-1") = Part(icon, name, { (tuned(keys[0]).toFloatOrNull() ?: 0f) >= 0f && !same(tuned(keys[0]), off) }) { new -> tune(keys.associateWith { if (new) "0" else off }) }
+    private fun file(icon: String, name: String, file: String, off: String?, on: String?, later: Boolean = false) = Part(icon, name, { text(file) != off || off == null }, later) { new -> put(file, if (new) on else off) }
+    private val parts: List<Pair<String, List<Part>>> by lazy { listOf(
+        "Light and picture" to listOf(
+            key("☀", "Light of the day and night", "4108", "4110"),
+            file("⛅", "City shadows that move", "rio_light_off", "1", null),
+            key("👤", "Shadows of people and cars", "4120", off = "0.5"),
+            Part("🌈", "Richer colours", { !same(looks()[0], "0") }) { looks(0, if (it) "1" else "0") },
+            Part("🚗", "Shiny paint", { !same(looks()[1], "0") }) { looks(1, if (it) "1" else "0") },
+            bit("🔦", "Headlights on the road", 14),
+            file("🌧", "Weather", "rio_weather", "off", null),
+            key("🌳", "Trees further away", "4127"),
+        ),
+        "Driving" to listOf(
+            key("🚗", "Weight, brakes and jumps", "4099"),
+            key("🔧", "Suspension", "4114"),
+        ),
+        "Angel" to listOf(
+            key("🏃", "Walking, running, turning", "4098", "4124"),
+            bit("🎯", "Aim and mark", 7),
+        ),
+        "Streets" to listOf(
+            file("👥", "Fuller streets", "rio_budget", "-1", "100"),
+            key("🚦", "Where cars and people appear", "4116"),
+            bit("🚦", "Drivers choose their roads", 12),
+            bit("🚦", "Cars go round what stands", 3),
+            bit("🚦", "Lanes", 5),
+            key("🚌", "Buses, planes, helicopters", "4115"),
+            key("👥", "More variety", "4119"),
+            bit("👥", "People who stand and lie", 10),
+            key("👥", "Street scenes", "4117"),
+            key("🚓", "Police rules", "4125"),
+        ),
+        "Sound and screen" to listOf(
+            file("🔊", "Clearer sound", "rio_sound", "0", null),
+            bit("🔊", "Sound of the streets", 13),
+            bit("📐", "Larger map", 6),
+            Part("📐", "New game menus", { !File(activity.filesDir, "rio_menus_old").exists() }, true) { put("rio_menus_old", if (it) null else "1") },
+        ),
+    ) }
+    private val vanilla get() = parts.all { g -> g.second.none { runCatching(it.isNew).getOrDefault(true) } }
+    private fun vanilla(on: Boolean) {
+        val all = parts.flatMap { it.second }
+        val done = runCatching {
+            if (on) {
+                prefs.edit().putString("new_parts", all.filter { it.isNew() }.joinToString("|") { it.name }).putString("new_look", text("rio_look")).putString("new_streets", text("rio_budget")).putString("new_feel", tuned("4099")).apply()
+                all.forEach { it.set(false) }
+            } else {
+                val before = prefs.getString("new_parts", null)?.split('|')
+                all.forEach { it.set(before == null || it.name in before) }
+                if (before != null) { put("rio_look", prefs.getString("new_look", null)); put("rio_budget", prefs.getString("new_streets", null)); prefs.getString("new_feel", null)?.let { v -> tune(mapOf("4099" to v)) } }
+            }
+        }.isSuccess
+        host.toast(if (!done) "Could not change it" else if (on) "Vanilla: the game of 2011" else "The revival is back, as you had it")
+    }
+    private fun part(p: Part) = Item(p.icon, p.name, value = { if (p.isNew()) "New" else "Original" }) {
+        val new = !p.isNew(); val done = runCatching { p.set(new) }.isSuccess
+        host.toast(if (!done) "Could not change it" else "${p.name}: ${if (new) "new" else "original"}${if (p.later) ", after a restart" else ""}"); reopen()
+    }
+    private fun vanillaItem() = Item("🕹", "Vanilla", value = { if (vanilla) "ON" else "OFF" }) { vanilla(!vanilla); reopen() }
+
     /** Clouds, rain, fog and wind, 0 to 1 (rio_weather.inc). Auto mixes them by itself. */
     private val weathers = listOf("Auto" to null, "Clear" to "0.12 0 0 0.2", "Sun and clouds" to "0.55 0 0 0.5", "Sun and showers" to "0.6 0.35 0 0.4", "Drizzle and mist" to "0.92 0.2 0.4 0.15",
         "Rain" to "1 0.6 0.2 0.4", "Storm" to "1 1 0.3 1", "Fog" to "0.6 0 1 0.05", "Fog and rain" to "1 0.4 0.8 0.2", "Original" to "off")
     private fun graphics(): List<Item> = listOf(
         Item("🖥", "Preset", value = { quality()?.name ?: "Custom" }) { quality(qualities[(qualities.indexOf(quality()) + 1) % qualities.size]); reopen() },
-        // One tap for the look the game had: light by the hour, lamps, colours, car polish. Quality, view distance, day cycle, weather and moving shadows stay as chosen.
-        Item("🌆", "Style", value = { if ((tuned("4108").toFloatOrNull() ?: 0f) < 0f) "Original" else "New" }) {
-            val old = (tuned("4108").toFloatOrNull() ?: 0f) >= 0f; val v = if (old) "-1" else "0"
-            val done = runCatching { tune(mapOf("4108" to v, "4110" to v)); put("rio_look", if (old) "0 0" else null) }.isSuccess
-            host.toast(if (!done) "Could not save it" else if (old) "Original style" else "New style"); reopen()
+        head("Picture"),
+        Item("🖥", "Resolution", value = { "${((picture()[0].toFloatOrNull() ?: 1f) * 100).roundToInt()} %" }) {
+            val steps = listOf("0.4", "0.5", "0.6", "0.7", "0.8", "0.9", "1.0"); val (scale, mip) = picture(); picture(steps[(steps.indexOfFirst { same(it, scale) } + 1) % steps.size], mip)
         },
+        Item("🖥", "Textures", value = { when (picture()[1]) { "0" -> "Full"; "1" -> "Half"; else -> "Quarter" } }) { val (scale, mip) = picture(); picture(scale, when (mip) { "0" -> "1"; "1" -> "2"; else -> "0" }) },
+        cycle("📱", "Frame rate", listOf("Screen" to 0f, "60" to 60f, "45" to 45f, "30" to 30f)) { host.frameRate(if (it == 0f) null else it.toInt()) },
+        head("Colours"),
         look("🌈", "Colours", 0, "Original" to "0", "Rich" to "1", "Vivid" to "1.8"),
-        look("🚗", "Car polish", 1, "Original" to "0", "Shiny" to "1", "Showroom" to "2"),
+        look("☀", "Brightness", 2, "70 %" to "0.7", "80 %" to "0.8", "90 %" to "0.9", "100 %" to "1", "110 %" to "1.1", "120 %" to "1.2", "130 %" to "1.3"),
+        look("🌗", "Contrast", 3, "80 %" to "0.8", "90 %" to "0.9", "100 %" to "1", "110 %" to "1.1", "120 %" to "1.2", "130 %" to "1.3"),
+        look("🎨", "Strength of colours", 4, "60 %" to "0.6", "80 %" to "0.8", "100 %" to "1", "120 %" to "1.2", "140 %" to "1.4"),
+        look("🔥", "Warmth", 5, "Cold" to "-1", "Cool" to "-0.5", "Normal" to "0", "Warm" to "0.5", "Hot" to "1"),
+        look("🚗", "Car paint", 1, "Original" to "0", "Shiny" to "1", "Showroom" to "2"),
+        head("Shadows"),
+        part(parts[0].second[1]),
+        part(parts[0].second[2]),
+        look("🌗", "Darkness of shadows", 6, "Light" to "0.6", "Normal" to "1", "Dark" to "1.35"),
+        head("How far"),
         setting("👁", "View distance", "92", true, "120 m" to "12000", "150 m" to "15000", "220 m" to "22000", "350 m" to "35000", "600 m" to "60000"),
         setting("👁", "Detail distance", "4096", true, "Very short" to "2.0", "Short" to "1.5", "Normal" to "1.0", "Far" to "0.75", "Very far" to "0.6"),
-        setting("👁", "Trees", "4127", true, "Near" to "-1", "Normal" to "0", "Far" to "1.5"),
-        setting("👁", "Small things", "76", true, "Near" to "18000000", "Normal" to "81000000"),
-        setting("⛅", "Shadows", "4120", true, "City" to "0.5", "City, cars, people" to "0"),
-        Item("🚗", "Streets", value = { when (text("rio_budget")) { null -> "Auto"; "25" -> "Quiet"; "50" -> "Normal"; "100" -> "Full"; "150" -> "Crowded"; else -> "Custom" } }) {
-            val steps = listOf(null, "25", "50", "100", "150"); runCatching { put("rio_budget", steps[(steps.indexOf(text("rio_budget")) + 1) % steps.size]) }; reopen()
+        setting("🏠", "Room for detail", "88", false, "Normal" to "7680", "Double" to "15360", "Four times" to "30720"),
+        Item("🏠", "Loaded around you", value = { "${(tuned("212").toFloatOrNull() ?: 34000f).toInt() / 100} m" }) {
+            val steps = listOf(20000, 34000, 50000, 60000); val next = steps[(steps.indexOf(tuned("212").toFloatOrNull()?.toInt() ?: 34000) + 1) % steps.size]
+            runCatching { tune(mapOf("212" to "$next", "228" to "${next + 8000}")) }; reopen()
         },
-        Item("🖥", "Resolution", value = { "${((picture()[0].toFloatOrNull() ?: 1f) * 100).toInt()} %" }) {
-            val steps = listOf("0.5", "0.6", "0.7", "0.8", "1.0"); val (scale, mip) = picture(); picture(steps[(steps.indexOf(scale) + 1) % steps.size], mip)
+        setting("🌳", "Trees", "4127", true, "Near" to "-1", "Normal" to "0", "Far" to "1.5"),
+        setting("👁", "Small things", "76", true, "Near" to "18000000", "Middle" to "45000000", "Normal" to "81000000"),
+        head("Streets"),
+        Item("🚗", "People and cars", value = { when (val v = text("rio_budget")) { "-1" -> "Original"; null -> "100 %"; else -> "$v %" } }) {
+            val steps = listOf("25", "50", "75", "100", "125", "150", "-1"); runCatching { put("rio_budget", steps[(steps.indexOf(text("rio_budget") ?: "100") + 1) % steps.size]) }; reopen()
         },
-        Item("🖥", "Textures", value = { if (picture()[1] == "0") "Full" else "Half" }) { val (scale, mip) = picture(); picture(scale, if (mip == "0") "1" else "0") },
-        setting("🖥", "Near buildings", "88", false, "Normal" to "7680", "Everything sharp" to "15360", "Everything, further" to "30720"),
-        cycle("📱", "Frame rate", listOf("Auto" to 0f, "60" to 60f, "30" to 30f)) { host.frameRate(if (it == 0f) null else it.toInt()) },
+        head("On the screen"),
         Item("🎯", "Show fps", value = { if (prefs.getBoolean("meter_fps", false)) "ON" else "OFF" }) { flip("meter_fps") },
         Item("🔥", "Show heat", value = { if (prefs.getBoolean("meter_heat", false)) "ON" else "OFF" }) { flip("meter_heat") },
+        Item("↻", "Colours and shadows as made") { runCatching { put("rio_look", null) }; host.toast("Back to normal"); reopen() },
         Item("↻", "Restart game", ask = true) { host.restart() },
     )
 
@@ -341,6 +425,10 @@ class ModMenu(private val activity: Activity, private val host: Host) {
 
     private val main = Page("🔧", "MOD MENU") {
         listOf(
+            vanillaItem(),
+            open("↔", "Original or new") { listOf(vanillaItem()) + parts.flatMap { (name, all) -> listOf(head(name)) + all.map(::part) } },
+            open("🖥", "Graphics") { graphics() },
+            head("Cheats"),
             open("👤", "Player") { listOf(
                 switch("🛡", "God mode", GOD),
                 Item("➕", "Heal") { send(1, done = "Full health and armour") },
@@ -443,6 +531,7 @@ class ModMenu(private val activity: Activity, private val host: Host) {
                 Item("🎲", "Surprise me") { ModMenuData.places.flatMap { it.second }.random().let { send(31, it.x, it.y, it.z + 30f, it.door, done = it.name) } },
             ) +
                 ModMenuData.places.map { (name, items) -> open("📍", name) { items.map { teleport(it.name, it.x, it.y, it.z + 30f, it.door) } } } },
+            head("World"),
             open("🌙", "World") { listOf(
                 Item("⛅", "Weather", value = { weathers.firstOrNull { it.second == text("rio_weather") }?.first ?: "Auto" }) {
                     val next = weathers[(weathers.indexOfFirst { it.second == text("rio_weather") } + 1) % weathers.size]
@@ -477,7 +566,6 @@ class ModMenu(private val activity: Activity, private val host: Host) {
                 Item("🔊", "Sound", value = { listOf("Original", "Clear", "More bass")[(text("rio_sound")?.toIntOrNull() ?: 1).coerceIn(0, 2)] }) {
                     runCatching { put("rio_sound", "${((text("rio_sound")?.toIntOrNull() ?: 1) + 1) % 3}") }; reopen()
                 },
-                open("🖥", "Graphics") { graphics() },
                 Item("👆", "MOD button", value = { if (buttonShown) "Shown" else "Hidden" }) {
                     prefs.edit().putBoolean("mod_button", !buttonShown).apply(); (activity as? GuestActivity)?.modButton(); badge(); reopen()
                 },
@@ -666,9 +754,10 @@ class ModMenu(private val activity: Activity, private val host: Host) {
         titleIcon.text = page.icon
         val items = (if (pages.size > 1) listOf(Item("←", "Back") { back() }) else emptyList()) + page.items()
         page.at = page.at.coerceIn(0, maxOf(items.size - 1, 0))
+        while (page.at < items.size - 1 && items[page.at].head) page.at++
         rows = items.mapIndexed { i, item ->
             val view = LinearLayout(activity).apply { gravity = Gravity.CENTER_VERTICAL; setPadding(dp(14), dp(9), dp(14), dp(9)) }
-            view.setOnClickListener { page.at = i; press(item) }
+            if (item.head) view.setPadding(dp(14), dp(if (i < 2) 6 else 13), dp(14), dp(3)) else view.setOnClickListener { page.at = i; press(item) }
             list.addView(view)
             item to view
         }
@@ -683,6 +772,7 @@ class ModMenu(private val activity: Activity, private val host: Host) {
         val color = if (chosen) Color.BLACK else if (item.red) RED else Color.WHITE
         view.background = if (chosen) GradientDrawable().apply { setColor(if (item.red) RED else GREEN) } else null
         view.removeAllViews()
+        if (item.head) { view.addView(label(item.name.uppercase(Locale.US), 11f, GREEN, true)); return@forEachIndexed }
         view.addView(label(item.icon, 15f).apply { sign(this, color) }, LinearLayout.LayoutParams(dp(34), ViewGroup.LayoutParams.WRAP_CONTENT))
         view.addView(label(if (sure) "Sure? Tap again" else item.name, 15f, color, true), LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         val right = item.value?.invoke() ?: if (item.page != null) "›" else ""
@@ -725,7 +815,7 @@ class ModMenu(private val activity: Activity, private val host: Host) {
     /** move: up and down; side: right opens or changes, left goes back; press: do it. */
     fun pad(move: Int, side: Int, press: Boolean, pinIt: Boolean) {
         if (!isOpen || rows.isEmpty()) return
-        if (move != 0) { here.at = (here.at + move + rows.size) % rows.size; confirming = null; paint(); reveal() }
+        if (move != 0) { do here.at = (here.at + move + rows.size) % rows.size while (rows[here.at].first.head); confirming = null; paint(); reveal() }
         val item = rows[here.at].first
         if (side < 0) { if (pages.size > 1) back() } else if (press || side > 0 && (item.page != null || item.value != null)) press(item)
     }

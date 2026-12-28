@@ -97,6 +97,17 @@ class GuestActivity : ComponentActivity() {
             val tune = java.io.File(filesDir, "rio_tune.txt")
             if (!tune.exists()) { tune.writeText("4096 1.0\n76 81000000\n276 291573378\n4099 0\n4100 1\n"); java.io.File(filesDir, "rio_tune_v5").createNewFile() }
             else if (tune.readLines().contains("4096 0.75")) tune.writeText(tune.readLines().joinToString("\n", postfix = "\n") { if (it == "4096 0.75") "4096 1.0" else it })
+            // The first start on a device chooses a preset by what the device is, once; after that only the menu changes it (28 Dec: "remove adaptive quality").
+            val chosen = java.io.File(filesDir, "rio_quality"); val streets = java.io.File(filesDir, "rio_budget"); val who = if (chosen.exists()) chosen.readText().trim() else ""
+            if (!who.endsWith("hand") && !who.endsWith("max")) {
+                val memory = android.app.ActivityManager.MemoryInfo().also { (getSystemService(ACTIVITY_SERVICE) as android.app.ActivityManager).getMemoryInfo(it) }.totalMem / 1e9
+                val fastest = (0 until Runtime.getRuntime().availableProcessors()).maxOfOrNull { runCatching { java.io.File("/sys/devices/system/cpu/cpu$it/cpufreq/cpuinfo_max_freq").readText().trim().toInt() }.getOrDefault(0) } ?: 0
+                if (memory < 4.5 || fastest in 1..2250000) {
+                    chosen.writeText("0.6 1 hand\n"); streets.writeText("50\n")
+                    val low = mapOf("4096" to "1.5", "76" to "18000000", "4127" to "-1", "4120" to "0.5", "92" to "15000")
+                    tune.writeText((tune.readLines().filter { it.trim().substringBefore(' ') !in low } + low.map { "${it.key} ${it.value}" }).joinToString("\n", postfix = "\n"))
+                } else { chosen.writeText("1.0 0 hand\n"); streets.writeText("100\n") }
+            } else if (!streets.exists()) streets.writeText(if (who.endsWith("max")) "150\n" else "100\n")
             // Preset Max up to b121 had too little room for near models: trees and walls were missing in dense streets, and hills came in pieces (28 Dec). Now twice the room, fetched from 500 m.
             val max = java.io.File(filesDir, "rio_quality").let { it.exists() && it.readText().trim().endsWith("max") }
             val now = tune.readLines()
@@ -810,4 +821,4 @@ class GuestActivity : ComponentActivity() {
     }
 }
 
-private const val RIO_BUILD = 122
+private const val RIO_BUILD = 123
