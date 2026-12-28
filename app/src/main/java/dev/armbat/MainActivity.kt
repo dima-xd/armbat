@@ -703,7 +703,7 @@ class MainActivity : ComponentActivity() {
                     runCatching {
                         GameBundle.install(context) { pct ->
                             scope.launch { notice = Notice(title, "Preparing game data… $pct%") }
-                        }
+                        }.also { GameBundle.menus(context, it) }
                     }
                 }
                 result.onSuccess { pkg ->

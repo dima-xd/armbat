@@ -33,6 +33,49 @@ object GameBundle {
     }.getOrDefault(false)
 
     /**
+     * Small changes to the game's menu files, written into the expansion files in place: `assets/bundle/menus.fix`, lines
+     * `main|patch name place old new` (hex). A line is only written where the old or the new bytes stand. The file
+     * `files/rio_menus_old` puts the old bytes back.
+     */
+    fun menus(context: Context, pkg: String) {
+        runCatching {
+            val lines = ZipFile(context.applicationInfo.sourceDir).use { zip ->
+                val e = zip.getEntry(PREFIX + "menus.fix") ?: return
+                zip.getInputStream(e).bufferedReader().readLines().map { it.trim().split(' ') }.filter { it.size == 5 }
+            }
+            val old = File(context.filesDir, "rio_menus_old").exists()
+            fun bytes(hex: String) = ByteArray(hex.length / 2) { hex.substring(2 * it, 2 * it + 2).toInt(16).toByte() }
+            for ((kind, group) in lines.groupBy { it[0] }) {
+                val obb = GuestStorage.obbDir(pkg).listFiles { f -> f.name.startsWith("$kind.") && f.name.endsWith(".obb") }?.firstOrNull() ?: continue
+                java.io.RandomAccessFile(obb, "rw").use { f ->
+                    // The archive: four big-endian words (second: where the data starts, third: where the names start, fourth: how many), then 16 bytes for each file.
+                    f.readInt(); val data = f.readInt(); val names = f.readInt(); val count = f.readInt()
+                    val table = ByteArray(16 * count).also { f.readFully(it) }
+                    val text = ByteArray(data - names).also { f.seek(names.toLong()); f.readFully(it) }
+                    val at = java.nio.ByteBuffer.wrap(table)
+                    val place = HashMap<String, Long>()
+                    for (i in 0 until count) {
+                        val n = at.getInt(16 * i + 8); var e = n; while (text[e] != 0.toByte()) e++
+                        val name = String(text, n, e - n, Charsets.ISO_8859_1)
+                        if (group.any { it[1] == name }) place[name] = at.getInt(16 * i).toLong() and 0xffffffffL
+                    }
+                    var wrote = 0; var strange = 0
+                    for (l in group) {
+                        val from = bytes(l[3]); val to = bytes(l[4])
+                        val here = (place[l[1]] ?: continue) + l[2].toLong()
+                        val now = ByteArray(from.size); f.seek(here); f.readFully(now)
+                        val want = if (old) from else to
+                        if (now.contentEquals(want)) continue
+                        if (!now.contentEquals(from) && !now.contentEquals(to)) { strange++; continue }
+                        f.seek(here); f.write(want); wrote++
+                    }
+                    ArmbatLog.i("RioMenus", "$kind: $wrote places written, $strange unknown, old=$old")
+                }
+            }
+        }.onFailure { ArmbatLog.w("RioMenus", "$it") }
+    }
+
+    /**
      * Copies whatever is missing or stale and returns the package to start.
      * [progress] gets 0..100. Throws with a readable message on failure.
      */

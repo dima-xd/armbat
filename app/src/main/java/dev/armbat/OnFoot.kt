@@ -45,6 +45,7 @@ object OnFoot {
                     hudIdle >= 4 -> false
                     else -> vehicle == 0
                 }
+                StickOverlay.rest(hud != 0 && hudIdle < 4 && vehicle == 0)
                 if (++reads % 100 == 0) {
                     ArmbatLog.i("RioStick", "onfoot=$active vehicle=0x${Integer.toHexString(vehicle)} hud=$hud")
                 }

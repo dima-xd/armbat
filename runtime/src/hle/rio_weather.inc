@@ -38,6 +38,8 @@ struct Sound {
     std::uint32_t crack = 0, turn = 0;
     bool cracking = false;
     int quiet = 0;
+    float soft[4] = {};
+    bool hard = false;                                                 // files/rio_roof exists: the roof as up to build 103
     bool Load() {
         if (count != 0) return true;
         const int fd = open(RioFile("rain.bank").c_str(), O_RDONLY | O_CLOEXEC);
@@ -55,6 +57,7 @@ struct Sound {
             if (frames == 0 || static_cast<std::uint64_t>(from + std::uint64_t{frames}) * 4 > size) { munmap(map, size); return false; }
             clips[i].data = static_cast<const std::int16_t*>(map) + 2 * static_cast<std::size_t>(from); clips[i].frames = frames;
         }
+        hard = access(RioFile("rio_roof").c_str(), F_OK) == 0;
         count = n;
         return true;
     }
@@ -65,12 +68,17 @@ struct Sound {
             rain += (want - rain) * 0.00002f; wind += (want_wind - wind) * 0.00001f; roof += (want_roof - roof) * 0.00006f;
             // the clips are at -23 dB: a shower is heard at about -42, a downpour at -29
             const float light = 0.13f * std::min(1.0f, rain * 2.2f) * (1.0f - 0.6f * rain), heavy = rain > 0.3f ? 0.50f * (rain - 0.3f) * (rain - 0.3f) * 2.04f : 0.0f;
-            const float gain[4] = {light, heavy, 0.42f * std::min(1.0f, rain * 1.3f) * roof, 0.55f * wind * wind};
+            const float gain[4] = {light, heavy, (hard ? 0.42f : 0.80f) * std::min(1.0f, rain * 1.3f) * roof, 0.55f * wind * wind};
             float v[2] = {}, street[2] = {};
             for (int c = 0; c < 4; ++c) {
                 Clip& clip = clips[c];
                 const std::int16_t* at = clip.data + 2 * static_cast<std::size_t>(clip.at);
-                if (gain[c] > 0.0001f) for (int s = 0; s < 2; ++s) (c < 2 ? street : v)[s] += static_cast<float>(at[s]) * k * gain[c];
+                if (gain[c] > 0.0001f) for (int s = 0; s < 2; ++s) {
+                    float x = static_cast<float>(at[s]) * k;
+                    // The roof recording is all hard knocks (peaks 21 dB over its mean): darker and rounded off, 5 dB quieter in all ("too harsh", 24 Dec).
+                    if (c == 2 && !hard) { soft[s] += (x - soft[s]) * 0.111f; soft[2 + s] += (soft[s] - soft[2 + s]) * 0.111f; x = soft[2 + s] / (1.0f + std::fabs(soft[2 + s]) * 20.5f); }
+                    (c < 2 ? street : v)[s] += x * gain[c];
+                }
                 if (++clip.at >= clip.frames) clip.at = 0;
             }
             for (int s = 0; s < 2; ++s) { dull[s] += (street[s] - dull[s]) * 0.09f; v[s] += street[s] + (dull[s] * 0.8f - street[s]) * roof; }

@@ -2,9 +2,12 @@ package dev.armbat
 
 import android.app.Activity
 import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
+import android.graphics.RectF
 import android.view.Gravity
 import android.view.View
 import android.view.WindowManager
@@ -15,10 +18,24 @@ import android.widget.PopupWindow
  * the left side starts dragging, then a ring where the finger landed and a knob
  * that follows it. Drawn in its own non-touchable window so it sits above the
  * game's surface and never takes a touch away from the game.
+ *
+ * With the game's own pictures in the package (`assets/bundle/stick_ring.png`, `stick_knob.png`) it looks like the
+ * original stick and rests at its old place while nobody touches it; `files/rio_stick` = 1 is the plain white one.
  */
 object StickOverlay {
     private class StickView(context: Context) : View(context) {
         var visible = false
+        var resting = false
+        private val ringArt = picture(context, "stick_ring.png")
+        private val knobArt = picture(context, "stick_knob.png")
+        private var plain = false
+        private val art = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+        private val box = RectF()
+        fun original() = ringArt != null && knobArt != null && !plain
+        fun choose() { plain = runCatching { java.io.File(context.filesDir, "rio_stick").readText().trim() == "1" }.getOrDefault(false); invalidate() }
+        private fun picture(context: Context, name: String): Bitmap? = runCatching { context.assets.open("bundle/$name").use { BitmapFactory.decodeStream(it) } }.getOrNull()
+        private fun put(canvas: Canvas, bitmap: Bitmap, x: Float, y: Float, r: Float) { box.set(x - r, y - r, x + r, y + r); canvas.drawBitmap(bitmap, null, box, art) }
+        init { choose() }
         var baseX = 0f
         var baseY = 0f
         var knobX = 0f
@@ -45,10 +62,16 @@ object StickOverlay {
         }
 
         override fun onDraw(canvas: Canvas) {
-            if (!visible) return
             val radius = ringRadius
-            canvas.drawCircle(baseX, baseY, radius, fill)
-            canvas.drawCircle(baseX, baseY, radius, ring)
+            if (!visible) {
+                if (!resting || !original()) return
+                art.alpha = 165                                                  // at rest where the game always had it
+                val x = homeX * width; val y = homeY * height
+                put(canvas, ringArt!!, x, y, radius * 1.02f); put(canvas, knobArt!!, x, y, radius * 0.58f)
+                return
+            }
+            if (original()) { art.alpha = 215; put(canvas, ringArt!!, baseX, baseY, radius * 1.02f) }
+            else { canvas.drawCircle(baseX, baseY, radius, fill); canvas.drawCircle(baseX, baseY, radius, ring) }
             // Keep the knob inside the ring however far the finger travels.
             var dx = knobX - baseX
             var dy = knobY - baseY
@@ -57,10 +80,13 @@ object StickOverlay {
                 dx = dx / distance * radius
                 dy = dy / distance * radius
             }
-            canvas.drawCircle(baseX + dx, baseY + dy, radius * 0.43f, knob)
+            if (original()) put(canvas, knobArt!!, baseX + dx, baseY + dy, radius * 0.58f)
+            else canvas.drawCircle(baseX + dx, baseY + dy, radius * 0.43f, knob)
         }
     }
 
+    private const val homeX = 0.13f
+    private const val homeY = 0.80f
     private var popup: PopupWindow? = null
     private var view: StickView? = null
 
@@ -87,6 +113,16 @@ object StickOverlay {
         popup = null
         view = null
     }
+
+    /** On foot with the game's buttons on the screen: the original stick rests at its place. */
+    fun rest(on: Boolean) {
+        val stick = view ?: return
+        if (stick.resting == on) return
+        stick.post { stick.resting = on; stick.invalidate() }
+    }
+
+    /** The choice in the mod menu has changed. */
+    fun choose() { view?.choose() }
 
     /** Shows the stick with its base and knob in screen pixels. */
     fun update(baseX: Float, baseY: Float, x: Float, y: Float) {

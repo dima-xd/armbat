@@ -463,6 +463,9 @@ class ModMenu(private val activity: Activity, private val host: Host) {
                 setting("🚗", "Car feel", "4099", true, "Weight" to "0", "A little" to "0.5", "Original" to "-1"),
                 switch("🎥", "Free camera", FREECAM),
                 switch("👁", "Hide game buttons", NOHUD),
+                Item("🕹", "Joystick", value = { if (text("rio_stick") == "1") "Plain" else "Original" }) {
+                    runCatching { put("rio_stick", if (text("rio_stick") == "1") null else "1") }; StickOverlay.choose(); reopen()
+                },
                 Item("🔊", "Sound", value = { listOf("Original", "Clear", "More bass")[(text("rio_sound")?.toIntOrNull() ?: 1).coerceIn(0, 2)] }) {
                     runCatching { put("rio_sound", "${((text("rio_sound")?.toIntOrNull() ?: 1) + 1) % 3}") }; reopen()
                 },
