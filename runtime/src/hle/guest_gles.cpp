@@ -3,6 +3,7 @@
 #include <chrono>
 #include <android/log.h>
 
+#include "rio_round.h"
 #include "rio_budget.h"
 #include "armbat/log.h"
 #include <dlfcn.h>
@@ -1224,6 +1225,188 @@ void SettleArrays(HleCall& call, const std::shared_ptr<GlesState>& state) {
         bind(0x8892, state->array_buffer);
     }
 }
+
+}  // namespace
+std::string RioClockPath();
+namespace {
+
+// Rounder vehicles (rio_round.h). The first time a vehicle's part is drawn its corners and triangles are read, smoothed and kept in buffers of our own; from then on the part is drawn from
+// those. A dent changes the corners the game hands over: then it is made again. files/rio_models: 0 = the models of 2011.
+namespace rio_vehicles {
+std::unordered_map<unsigned int, unsigned int> versions;   // how often the game wrote into a buffer
+void Touched(const std::shared_ptr<GlesState>& state, unsigned int target) {
+    const std::lock_guard lock(state->mutex);
+    const unsigned int name = target == 0x8893 ? state->element_buffer : target == 0x8892 ? state->array_buffer : 0;
+    if (name != 0) ++versions[name];
+}
+struct Shape {
+    unsigned int array = 0, corners = 0, index = 0;
+    int count = 0;
+    std::uint32_t used = 0;
+    bool plain = false;    // could not be smoothed
+};
+struct Paint { int car = -1, place = -1, normal = -1, picture = -1; };
+std::unordered_map<std::uint64_t, Shape> shapes;
+std::unordered_map<unsigned int, Paint> paints;
+void* context = nullptr;
+thread_local unsigned int program = 0;
+int level = 1;
+
+std::uint64_t Mix(std::uint64_t h, const void* data, std::size_t size) {
+    const auto* p = static_cast<const std::byte*>(data);
+    for (; size >= 8; size -= 8, p += 8) { std::uint64_t v; std::memcpy(&v, p, 8); h = (h ^ v) * 0x9E3779B97F4A7C15ull; h ^= h >> 29; }
+    if (size >= 4) { std::uint32_t v; std::memcpy(&v, p, 4); h = (h ^ v) * 0x9E3779B97F4A7C15ull; h ^= h >> 29; }
+    return h;
+}
+
+bool Draw(HleCall& call, const std::shared_ptr<GlesState>& state, unsigned int mode, int count, unsigned int type, std::uint32_t where) {
+    if (mode != 4 || type != 0x1403 || count < 24 || count > 12000 || count % 3 != 0 || program == 0) return false;
+    using Clock = std::chrono::steady_clock;
+    static auto checked = Clock::now() - std::chrono::seconds(9);
+    static std::uint32_t tick = 0;
+    static int fresh = 0;            // shapes made since the last look at the clock: a few at a time, or a full street would stutter
+    static auto spent = Clock::now();
+    const auto now = Clock::now();
+    if (now - checked > std::chrono::seconds(2)) {
+        checked = now;
+        std::string path = RioClockPath();
+        path.replace(path.rfind('/') + 1, std::string::npos, "rio_models");
+        level = 1;
+        if (std::FILE* f = std::fopen(path.c_str(), "r")) { if (std::fscanf(f, "%d", &level) != 1) level = 1; std::fclose(f); }
+    }
+    if (level == 0) return false;
+    if (void* const here = CurrentEglContext(); here != context) { context = here; shapes.clear(); paints.clear(); }
+    static const auto uniform = Gl<int (*)(unsigned int, const char*)>("glGetUniformLocation");
+    static const auto attrib = Gl<int (*)(unsigned int, const char*)>("glGetAttribLocation");
+    static const auto draw = Gl<void (*)(unsigned int, int, unsigned int, const void*)>("glDrawElements");
+    static const auto bind = Gl<void (*)(unsigned int, unsigned int)>("glBindBuffer");
+    static const auto map = Gl<void* (*)(unsigned int, std::ptrdiff_t, std::ptrdiff_t, unsigned int)>("glMapBufferRange");
+    static const auto unmap = Gl<unsigned char (*)(unsigned int)>("glUnmapBuffer");
+    static const auto names = Gl<void (*)(int, unsigned int*)>("glGenBuffers");
+    static const auto forget = Gl<void (*)(int, const unsigned int*)>("glDeleteBuffers");
+    static const auto fill = Gl<void (*)(unsigned int, std::ptrdiff_t, const void*, unsigned int)>("glBufferData");
+    static const auto arrays = Gl<void (*)(int, unsigned int*)>("glGenVertexArrays");
+    static const auto unarray = Gl<void (*)(int, const unsigned int*)>("glDeleteVertexArrays");
+    static const auto array = Gl<void (*)(unsigned int)>("glBindVertexArray");
+    static const auto pointer = Gl<void (*)(unsigned int, int, unsigned int, unsigned char, int, const void*)>("glVertexAttribPointer");
+    static const auto enable = Gl<void (*)(unsigned int)>("glEnableVertexAttribArray");
+    if (!uniform || !attrib || !draw || !bind || !map || !unmap || !names || !forget || !fill || !arrays || !unarray || !array || !pointer || !enable) return false;
+    auto known = paints.find(program);
+    if (known == paints.end()) {
+        Paint p;
+        p.car = uniform(program, "CarSpecLUTSampler");
+        if (p.car >= 0) { p.place = attrib(program, "Vertex"); p.normal = attrib(program, "Normal"); p.picture = attrib(program, "TexCoord0"); }
+        known = paints.emplace(program, p).first;
+    }
+    const Paint paint = known->second;
+    if (paint.car < 0 || paint.place < 0 || paint.normal < 0 || paint.picture < 0 || paint.place > 15 || paint.normal > 15 || paint.picture > 15) return false;
+
+    GlesState::ClientArray parts[3];
+    unsigned int element = 0, bound = 0, written[4] = {0, 0, 0, 0};
+    {
+        const std::lock_guard lock(state->mutex);
+        parts[0] = state->attribs[paint.place]; parts[1] = state->attribs[paint.normal]; parts[2] = state->attribs[paint.picture];
+        element = state->element_buffer; bound = state->array_buffer;
+        for (int i = 0; i < 3; ++i) if (parts[i].buffer != 0) written[i] = versions[parts[i].buffer];
+        if (element != 0) written[3] = versions[element];
+    }
+    constexpr int kSize[3] = {3, 3, 2};
+    for (int i = 0; i < 3; ++i) {
+        if (!parts[i].enabled || parts[i].type != 0x1406 || parts[i].size < kSize[i]) return false;
+        if (parts[i].stride == 0) parts[i].stride = parts[i].size * 4;
+    }
+    // What is drawn: for buffers their names and how often they were written, for the game's own memory a sample of what stands there
+    std::uint64_t key = 0x52494f;
+    const std::uint32_t head[] = {static_cast<std::uint32_t>(count), where, element, written[3], static_cast<std::uint32_t>(paint.place | paint.normal << 8 | paint.picture << 16)};
+    key = Mix(key, head, sizeof head);
+    const std::uint16_t* index = nullptr;
+    std::vector<std::uint16_t> read;
+    if (element == 0) {
+        if ((where & 1) != 0) return false;
+        index = reinterpret_cast<const std::uint16_t*>(call.Mapped(where, static_cast<std::size_t>(count) * 2));
+        if (index == nullptr) return false;
+        for (int i = 0; i < count; i += 37) key = Mix(key ^ index[i], &i, 4);
+    }
+    int last = 0;
+    bool scanned = false;
+    const auto scan = [&] { if (!scanned && index != nullptr) { for (int i = 0; i < count; ++i) last = std::max<int>(last, index[i]); scanned = true; } };
+    for (int i = 0; i < 3; ++i) {
+        const std::uint32_t one[] = {parts[i].pointer, parts[i].buffer, written[i], static_cast<std::uint32_t>(parts[i].stride)};
+        if (parts[i].buffer != 0) { key = Mix(key, one, sizeof one); continue; }
+        if (index == nullptr) return false;                 // triangles in a buffer, corners not: does not happen here
+        scan();
+        const auto* const data = reinterpret_cast<const std::byte*>(call.Mapped(parts[i].pointer, static_cast<std::size_t>(last) * parts[i].stride + kSize[i] * 4));
+        if (data == nullptr) return false;
+        for (int k = 0; k <= last; k += 5) key = Mix(key, data + static_cast<std::size_t>(k) * parts[i].stride, static_cast<std::size_t>(kSize[i]) * 4);
+    }
+    ++tick;
+    auto found = shapes.find(key);
+    if (found == shapes.end()) {
+        if (now - spent > std::chrono::milliseconds(8)) { spent = now; fresh = 0; }
+        if (fresh >= 2) return false;                        // this picture still the plain one
+        ++fresh;
+        if (shapes.size() >= 160) {
+            auto old = std::min_element(shapes.begin(), shapes.end(), [](const auto& a, const auto& b) { return a.second.used < b.second.used; });
+            if (old->second.array != 0) { unarray(1, &old->second.array); forget(1, &old->second.corners); forget(1, &old->second.index); }
+            shapes.erase(old);
+        }
+        Shape shape;
+        shape.plain = true;
+        rio_round::Mesh mesh;
+        bool good = true;
+        if (element != 0) {
+            read.resize(static_cast<std::size_t>(count));
+            const void* const p = map(0x8893, static_cast<std::ptrdiff_t>(where), static_cast<std::ptrdiff_t>(count) * 2, 1);
+            if (p != nullptr) { std::memcpy(read.data(), p, read.size() * 2); unmap(0x8893); index = read.data(); } else good = false;
+        }
+        if (good) {
+            scan();
+            mesh.stride = 32; mesh.place = 0; mesh.normal = 12;
+            mesh.corners.resize(static_cast<std::size_t>(last + 1) * 32);
+            mesh.index.assign(index, index + count);
+            for (int i = 0; i < 3 && good; ++i) {
+                const std::size_t length = static_cast<std::size_t>(last) * parts[i].stride + kSize[i] * 4;
+                const std::byte* data = nullptr;
+                if (parts[i].buffer != 0) { bind(0x8892, parts[i].buffer); data = static_cast<const std::byte*>(map(0x8892, parts[i].pointer, static_cast<std::ptrdiff_t>(length), 1)); }
+                else data = reinterpret_cast<const std::byte*>(call.Mapped(parts[i].pointer, length));
+                if (data == nullptr) { good = false; break; }
+                constexpr int kAt[3] = {0, 12, 24};
+                for (int k = 0; k <= last; ++k) std::memcpy(mesh.corners.data() + static_cast<std::size_t>(k) * 32 + kAt[i], data + static_cast<std::size_t>(k) * parts[i].stride, static_cast<std::size_t>(kSize[i]) * 4);
+                if (parts[i].buffer != 0) unmap(0x8892);
+            }
+            const int before = count / 3;
+            for (int round = before <= 200 ? 2 : before <= 4000 ? 1 : 0; good && round > 0; --round) good = rio_round::Round(mesh);
+            if (good && before <= 4000) {
+                shape.plain = false;
+                shape.count = static_cast<int>(mesh.index.size());
+                arrays(1, &shape.array); names(1, &shape.corners); names(1, &shape.index);
+                array(shape.array);
+                bind(0x8892, shape.corners);
+                fill(0x8892, static_cast<std::ptrdiff_t>(mesh.corners.size()), mesh.corners.data(), 0x88E4);
+                bind(0x8893, shape.index);
+                fill(0x8893, static_cast<std::ptrdiff_t>(mesh.index.size() * 2), mesh.index.data(), 0x88E4);
+                const int at[3] = {paint.place, paint.normal, paint.picture};
+                for (int i = 0; i < 3; ++i) { enable(static_cast<unsigned>(at[i])); pointer(static_cast<unsigned>(at[i]), kSize[i], 0x1406, 0, 32, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(i * 12))); }
+                array(0);
+            }
+            static int said = 0;
+            if (said < 60) {
+                ++said;
+                ARMBAT_LOG_INFO("RioModel", "%d triangles -> %zu, %d corners, from %s, %.2f ms%s", before, mesh.index.size() / 3, mesh.count(), parts[0].buffer != 0 ? "a buffer" : "memory",
+                                std::chrono::duration<double, std::milli>(Clock::now() - now).count(), shape.plain ? ", left as it is" : "");
+            }
+        }
+        bind(0x8892, bound);
+        found = shapes.emplace(key, shape).first;
+    }
+    found->second.used = tick;
+    if (found->second.plain) return false;
+    array(found->second.array);
+    draw(4, found->second.count, 0x1403, nullptr);
+    array(0);
+    return true;
+}
+}  // namespace rio_vehicles
 
 bool DrawCompact(HleCall& call, const std::shared_ptr<GlesState>& state, unsigned int mode, int count,
                  unsigned int type, const void* indices, std::uint64_t max_index) {
@@ -4748,10 +4931,12 @@ void RegisterGlesFunctions(HleRegistry& registry) {
             function(call.Arg(0), size, data, call.Arg(3));
             UpdateIndexMax(state, call.Arg(0), static_cast<std::size_t>(size), true,
                            static_cast<const std::byte*>(data));
+        rio_vehicles::Touched(state, call.Arg(0));
             return;
         }
         function(call.Arg(0), size, nullptr, call.Arg(3));
         UpdateIndexMax(state, call.Arg(0), static_cast<std::size_t>(size), true, nullptr);
+        rio_vehicles::Touched(state, call.Arg(0));
     });
     registry.Add("glBufferSubData", [&registry, state](HleCall& call) {
         static const auto function =
@@ -4773,6 +4958,7 @@ void RegisterGlesFunctions(HleRegistry& registry) {
         function(call.Arg(0), offset, size, staged.bytes());
         UpdateIndexMax(state, call.Arg(0), static_cast<std::size_t>(size), false,
                        static_cast<const std::byte*>(staged.bytes()));
+        rio_vehicles::Touched(state, call.Arg(0));
     });
     registry.Add("glGetBufferParameteriv", [](HleCall& call) {
         static const auto function =
@@ -4840,6 +5026,7 @@ void RegisterGlesFunctions(HleRegistry& registry) {
         call.Return(cell);
     });
     registry.Add("glUnmapBuffer", [&registry, state](HleCall& call) {
+        rio_vehicles::Touched(state, call.Arg(0));
         const unsigned int target = call.Arg(0);
         GlesState::Mapping mapping;
         unsigned int owner = 0;
@@ -5293,6 +5480,7 @@ void RegisterGlesFunctions(HleRegistry& registry) {
         static const auto function = Gl<void (*)(unsigned int)>("glUseProgram");
         rio_render_machine.store(&call.Machine(), std::memory_order_relaxed);
         if (function != nullptr) function(call.Arg(0));
+        rio_vehicles::program = call.Arg(0);
         rio_sea::Used(call.Arg(0));
     });
     registry.Add("glDeleteShader", [](HleCall& call) {
@@ -5305,6 +5493,7 @@ void RegisterGlesFunctions(HleRegistry& registry) {
     registry.Add("glDeleteProgram", [](HleCall& call) {
         static const auto function = Gl<void (*)(unsigned int)>("glDeleteProgram");
         if (function != nullptr) function(call.Arg(0));
+        rio_vehicles::paints.erase(call.Arg(0));
         rio_sea::Forget(call.Arg(0));
         std::lock_guard lock(rio_shader_cache::mutex);
         rio_shader_cache::attached.erase(call.Arg(0));
@@ -6027,6 +6216,9 @@ void RegisterGlesFunctions(HleRegistry& registry) {
         {
             const std::lock_guard lock(state->mutex);
             buffer = state->element_buffer;
+        }
+        if (rio_vehicles::Draw(call, state, call.Arg(0), count, call.Arg(2), call.Arg(3))) {
+            return;
         }
         const std::size_t index_size = IndexSize(call.Arg(2));
         const std::size_t length =

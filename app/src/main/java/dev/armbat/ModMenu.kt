@@ -209,6 +209,7 @@ class ModMenu(private val activity: Activity, private val host: Host) {
             key("👤", "Shadows of people and cars", "4120", off = "0.5"),
             Part("🌈", "Richer colours", { !same(looks()[0], "0") }) { looks(0, if (it) "1" else "0") },
             Part("🚗", "Shiny paint", { !same(looks()[1], "0") }) { looks(1, if (it) "1" else "0") },
+            file("🛞", "Rounder tyres and bodies", "rio_models", "0", null),
             bit("🔦", "Headlights on the road", 14),
             file("🌧", "Weather", "rio_weather", "off", null),
             key("🌳", "Trees further away", "4127"),
