@@ -169,7 +169,7 @@ class ModMenu(private val activity: Activity, private val host: Host) {
     /** The preset all settings belong to, or null when something was changed by hand. */
     private fun quality(): Quality? = qualities.firstOrNull { q -> text("rio_quality") == q.file && q.tune.all { same(tuned(it.key), it.value) } && text("rio_budget") == q.streets }
     private fun quality(to: Quality) {
-        val done = runCatching { tune(to.tune); put("rio_quality", to.file); put("rio_budget", to.streets); put("rio_models", if (to.name == "Low") "0" else null); put("rio_carpics", if (to.name == "Low" || to.name == "Medium") "0" else null); put("rio_posts", if (to.name == "Low") "0" else null); put("rio_grain", if (to.name == "Low" || to.name == "Medium") "0" else null) }.isSuccess
+        val done = runCatching { tune(to.tune); put("rio_quality", to.file); put("rio_budget", to.streets); put("rio_models", if (to.name == "Low") "0" else null); put("rio_carpics", if (to.name == "Low" || to.name == "Medium") "0" else null); put("rio_parts", if (to.name == "Low" || to.name == "Medium") "0" else null); put("rio_posts", if (to.name == "Low") "0" else null); put("rio_grain", if (to.name == "Low" || to.name == "Medium") "0" else null) }.isSuccess
         host.toast(if (done) "${to.name}: restart the game to see all of it" else "Could not save the quality")
     }
 
@@ -213,6 +213,7 @@ class ModMenu(private val activity: Activity, private val host: Host) {
             Part("🚗", "Shiny paint", { !same(looks()[1], "0") }) { looks(1, if (it) "1" else "0") },
             file("🚗", "Rounder tyres and cars", "rio_models", "0", null),
             file("🚗", "Sharper car pictures", "rio_carpics", "0", null),
+            file("🔆", "Lights and grilles in 3D", "rio_parts", "0", null),
             bit("🔦", "Headlights on the road", 14),
             file("🌧", "Weather", "rio_weather", "off", null),
             key("🌳", "Trees further away", "4127"),

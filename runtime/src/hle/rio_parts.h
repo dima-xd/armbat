@@ -45,9 +45,11 @@ struct Set {
     }
 };
 struct Plan {
-    struct New { std::uint16_t a, b, c; float wb, wc, in; std::uint8_t kind; };   // place = a + wb (b - a) + wc (c - a), then in along the normal. kind 0 = on the surface, 1 = glass, 2 = the shape's own light, 3 = wall
+    struct New { std::uint16_t a, b, c, ga, gb, gc; float wb, wc, in; std::uint8_t kind; };   // place = a + wb (b - a) + wc (c - a), then in along the normal. kind 0 = on the surface, 1 = glass, 2 = the shape's own light, 3 = wall
     int corners = 0, first = 0;                  // first = where in the numbers the shapes with their own light begin
     std::vector<New> add;
+    // Corners at the same place count as one for the way in (ga, gb, gc): where the body has a hard edge each side has its own normal, and the net tore open there.
+    std::vector<std::uint32_t> group; std::vector<std::uint16_t> same;       // group k = same[group[k]] .. same[group[k + 1]]
     std::vector<std::uint16_t> index;
     int out() const { return corners + static_cast<int>(add.size()); }
 };
@@ -103,13 +105,36 @@ inline float Depth(const Region& r, P2 p) {
 inline bool Make(const Corner* c, int n, const std::uint16_t* index, int triangles, const Set& set, int sheet, Plan& plan) {
     plan = {}; plan.corners = n;
     std::vector<std::uint16_t> shaped;                       // triangles with a light of their own go last
-    std::map<std::array<std::int64_t, 5>, int> seen;         // spots by place on the picture, place in the world, kind
+    std::map<std::array<std::int64_t, 3>, std::vector<int>> seen;         // spots by place on the picture, place in the world, kind
     V3 low = c[0].p, high = low;
     for (int i = 0; i < n; ++i) { const V3 p = c[i].p; low = {std::min(low.x, p.x), std::min(low.y, p.y), std::min(low.z, p.z)}; high = {std::max(high.x, p.x), std::max(high.y, p.y), std::max(high.z, p.z)}; }
     const float grain = 4096.0f / std::max({high.x - low.x, high.y - low.y, high.z - low.z, 1e-3f});
     bool good = true, any = false;
     std::vector<std::pair<const Region*, std::vector<std::array<int, 3>>>> mine;
     for (const Region& r : set.all) if (r.sheet == sheet) mine.push_back({&r, Ears(r.edge)});
+    std::vector<int> number(static_cast<std::size_t>(n), 0);
+    {
+        std::map<std::array<std::int64_t, 3>, std::vector<std::uint16_t>> places;
+        const auto place = [&](V3 q) { return std::array<std::int64_t, 3>{std::llround((q.x - low.x) * grain), std::llround((q.y - low.y) * grain), std::llround((q.z - low.z) * grain)}; };
+        for (int i = 0; i < n; ++i) places[place(c[i].p)].push_back(static_cast<std::uint16_t>(i));
+        plan.group.push_back(0);
+        for (const auto& [k, list] : places) {
+            // the two sides of a thin sheet share their places too and look away from each other: only what looks the same way half and half
+            for (std::size_t left = 0; left < list.size(); ++left) {
+                if (number[list[left]] != 0) continue;
+                for (const std::uint16_t q : list) if (number[q] == 0 && Dot(c[q].n, c[list[left]].n) > 0.1f) { plan.same.push_back(q); number[q] = static_cast<int>(plan.group.size()); }
+                if (number[list[left]] == 0) { plan.same.push_back(list[left]); number[list[left]] = static_cast<int>(plan.group.size()); }
+                plan.group.push_back(static_cast<std::uint32_t>(plan.same.size()));
+            }
+        }
+    }
+    std::vector<std::pair<double, double>> scale(mine.size());       // how long a pixel is in the world, one length for the whole part
+    for (int t = 0; t < triangles; ++t) {
+        const Corner &A = c[index[3 * t]], &B = c[index[3 * t + 1]], &C = c[index[3 * t + 2]];
+        const V3 x = Cross(B.p - A.p, C.p - A.p); const float wide = 0.5f * std::sqrt(Dot(x, x)), flat = 0.5f * std::fabs((B.u - A.u) * (C.v - A.v) - (C.u - A.u) * (B.v - A.v)), u = (A.u + B.u + C.u) / 3, v = (A.v + B.v + C.v) / 3;
+        if (flat < 1e-10f) continue;
+        for (std::size_t k = 0; k < mine.size(); ++k) { const Region& r = *mine[k].first; const float du = (r.u1 - r.u0) * 0.5f, dv = (r.v1 - r.v0) * 0.5f; if (u > r.u0 - du && u < r.u1 + du && v > r.v0 - dv && v < r.v1 + dv) { scale[k].first += wide; scale[k].second += flat; } }
+    }
     for (int t = 0; t < triangles; ++t) {
         const int v[3] = {index[3 * t], index[3 * t + 1], index[3 * t + 2]};
         const Corner &A = c[v[0]], &B = c[v[1]], &C = c[v[2]];
@@ -121,21 +146,32 @@ inline bool Make(const Corner* c, int n, const std::uint16_t* index, int triangl
         // How long a pixel is here in the world, and how one step across the picture runs in it
         const V3 ab = B.p - A.p, ac = C.p - A.p;
         const float flat = std::fabs(turn), wide = 0.5f * std::sqrt(Dot(Cross(ab, ac), Cross(ab, ac)));
-        const auto spot = [&](const Point& p, float in, int kind) {
+        const auto spot = [&](const Point& p, float in, int kind) -> int {
             if (kind == 0) { if (p.wb < 1e-6f && p.wc < 1e-6f) return v[0]; if (p.wb > 1 - 1e-6f) return v[1]; if (p.wc > 1 - 1e-6f) return v[2]; }
-            const V3 at = A.p + ab * p.wb + ac * p.wc - low;
-            const auto [i, fresh] = seen.emplace(std::array<std::int64_t, 5>{std::llround(p.p.u * 131072.0f) << 24 ^ std::llround(p.p.v * 131072.0f), std::llround(at.x * grain), std::llround(at.y * grain), std::llround(at.z * grain),
-                                                                    static_cast<std::int64_t>(kind) << 32 ^ std::llround(in * 64)}, n + static_cast<int>(plan.add.size()));
-            if (fresh) plan.add.push_back({static_cast<std::uint16_t>(v[0]), static_cast<std::uint16_t>(v[1]), static_cast<std::uint16_t>(v[2]), p.wb, p.wc, in, static_cast<std::uint8_t>(kind)});
-            return i->second;
+            const V3 at = A.p + ab * p.wb + ac * p.wc;
+            const std::array<std::int64_t, 3> cell{std::llround(p.p.u * 65536.0f), std::llround(p.p.v * 65536.0f), kind};
+            // the same spot reached from two sides differs in the last digit: look next door as well, or the net has hair cracks
+            for (int x = -1; x <= 1; ++x) for (int y = -1; y <= 1; ++y) {
+                const auto f = seen.find({cell[0] + x, cell[1] + y, kind});
+                if (f == seen.end()) continue;
+                for (const int q : f->second) {
+                    const Plan::New& w = plan.add[static_cast<std::size_t>(q - n)];
+                    const V3 d = c[w.a].p + (c[w.b].p - c[w.a].p) * w.wb + (c[w.c].p - c[w.a].p) * w.wc - at;
+                    if (Dot(d, d) * grain * grain < 1.0f && std::fabs(w.in - in) * grain < 1.0f) return q;
+                }
+            }
+            const int made = n + static_cast<int>(plan.add.size());
+            seen[cell].push_back(made);
+            plan.add.push_back({static_cast<std::uint16_t>(v[0]), static_cast<std::uint16_t>(v[1]), static_cast<std::uint16_t>(v[2]), static_cast<std::uint16_t>(number[static_cast<std::size_t>(v[0])] - 1), static_cast<std::uint16_t>(number[static_cast<std::size_t>(v[1])] - 1), static_cast<std::uint16_t>(number[static_cast<std::size_t>(v[2])] - 1), p.wb, p.wc, in, static_cast<std::uint8_t>(kind)});
+            return made;
         };
         const auto fan = [&](const std::vector<int>& k, std::vector<std::uint16_t>& to) {
             for (std::size_t i = 1; i + 1 < k.size(); ++i) if (k[0] != k[i] && k[i] != k[i + 1] && k[0] != k[i + 1]) for (const int q : {k[0], k[i], k[i + 1]}) { if (q > 65000) good = false; to.push_back(static_cast<std::uint16_t>(q)); }
         };
-        if (flat > 1e-10f && wide > 1e-6f) for (const auto& [rp, ears] : mine) {
-            const Region& r = *rp;
+        if (flat > 1e-10f && wide > 1e-6f) for (std::size_t part = 0; part < mine.size(); ++part) {
+            const Region& r = *mine[part].first; const auto& ears = mine[part].second;
             if (u1 <= r.u0 || u0 >= r.u1 || v1 <= r.v0 || v0 >= r.v1) continue;
-            const float unit = std::sqrt(wide / flat) * set.pixel;                // a pixel in the world
+            const float unit = static_cast<float>(std::sqrt(scale[part].second > 0 ? scale[part].first / scale[part].second : wide / flat)) * set.pixel;                // a pixel in the world
             const float du = (r.u1 - r.u0) / static_cast<float>(r.nu - 1), dv = (r.v1 - r.v0) / static_cast<float>(r.nv - 1);
             const int kind = r.glass ? 1 : 2;
             std::vector<std::uint16_t>& to = kind == 2 ? shaped : plan.index;
@@ -191,12 +227,15 @@ inline bool Make(const Corner* c, int n, const std::uint16_t* index, int triangl
 }
 // c: the corners of the mesh (plan.corners of them), room for plan.out().
 inline void Apply(const Plan& plan, Corner* c) {
+    static thread_local std::vector<V3> way;
+    way.resize(plan.group.empty() ? 0 : plan.group.size() - 1);
+    for (std::size_t g = 0; g < way.size(); ++g) { V3 sum; for (std::uint32_t q = plan.group[g]; q < plan.group[g + 1]; ++q) sum = sum + c[plan.same[q]].n; way[g] = Unit(sum); }
     Corner* o = c + plan.corners;
     for (const Plan::New& w : plan.add) {
         const Corner &a = c[w.a], &b = c[w.b], &d = c[w.c];
         const float wa = 1 - w.wb - w.wc;
         const V3 n = Unit(a.n * wa + b.n * w.wb + d.n * w.wc);
-        o->p = a.p * wa + b.p * w.wb + d.p * w.wc - n * w.in;
+        o->p = a.p * wa + b.p * w.wb + d.p * w.wc - Unit(way[w.ga] * wa + way[w.gb] * w.wb + way[w.gc] * w.wc) * w.in;
         o->n = w.kind >= 2 ? V3{} : n;
         o->u = a.u * wa + b.u * w.wb + d.u * w.wc; o->v = a.v * wa + b.v * w.wb + d.v * w.wc;
         ++o;

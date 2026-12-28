@@ -179,6 +179,7 @@ object GameBundle {
             }
             zip.getEntry(PREFIX + "rio_wheels.bin")?.let { copy(it, File(context.filesDir, "rio_wheels.bin")) }   // wheels with real spokes (guest_gles.cpp, rio_vehicles)
             zip.getEntry(PREFIX + "rio_cars.bin")?.let { copy(it, File(context.filesDir, "rio_cars.bin")) }   // the cars' pictures at four times the size (rio_sheets.h)
+            zip.getEntry(PREFIX + "rio_parts.bin")?.let { copy(it, File(context.filesDir, "rio_parts.bin")) }   // lamps and grilles (rio_parts.h)
             zip.getEntry(PREFIX + "rain.bank")?.let { copy(it, File(context.filesDir, "rain.bank")) }   // rain, wind and thunder (rio_weather.inc)
             // A small build lists the expansion files the game needs instead of
             // carrying them; they are found on the phone's storage by name and size.

@@ -7,6 +7,7 @@
 #include "rio_sheets.h"
 #include "rio_umbrella.h"
 #include "rio_posts.h"
+#include "rio_parts.h"
 #include "rio_roofs.h"
 #include "rio_budget.h"
 #include "armbat/log.h"
@@ -1237,6 +1238,8 @@ namespace {
 
 // Rounder vehicles (rio_round.h). The first time a vehicle's part is drawn its corners and triangles are read, smoothed and kept in buffers of our own; from then on the part is drawn from
 // those. A dent changes the corners the game hands over: then it is made again. files/rio_models: 0 = the models of 2011.
+thread_local std::array<int, 32> rio_unit_sheet = [] { std::array<int, 32> a; a.fill(-1); return a; }();      // which of the cars' pictures (rio_cars.bin) is bound to each unit, -1 = none
+float rio_eye[3] = {0, 0, 0};                                     // the camera, from the game
 namespace rio_vehicles {
 std::unordered_map<unsigned int, unsigned int> versions;   // how often the game wrote into a buffer
 void Touched(const std::shared_ptr<GlesState>& state, unsigned int target) {
@@ -1283,6 +1286,12 @@ struct Wheels {
         return true;
     }
 };
+// Lamps, grilles and intakes as real parts (rio_parts.h, tools/car_parts.py). files/rio_parts: 0 = off.
+const rio_parts::Set& Parts() {
+    static const rio_parts::Set set = [] { rio_parts::Set s; s.Read(RioFile("rio_parts.bin").c_str()); ARMBAT_LOG_INFO("RioModel", "%zu lamps and grilles", s.all.size()); return s; }();
+    return set;
+}
+int parts_on = 1;
 struct Model {                 // what a mesh looks like with four times the triangles: worked out once
     bool good = false;
     rio_round::Plan plan;                    // for meshes that the game moves in its own memory: done again whenever they changed
@@ -1290,9 +1299,11 @@ struct Model {                 // what a mesh looks like with four times the tri
     unsigned int index = 0;
     int count = 0;
     std::uint32_t used = 0;
+    rio_parts::Plan parts;                   // the same with its lamps and grilles, for cars close by that the game moves in its own memory
+    unsigned int parts_index = 0;
 };
 struct Shape { unsigned int array = 0, corners = 0; int count = 0; std::uint64_t state = 0, model = 0; std::uint32_t used = 0; };
-struct Paint { int car = -1, place = -1, normal = -1, picture = -1; };
+struct Paint { int car = -1, place = -1, normal = -1, picture = -1, unit = 0; };
 std::unordered_map<std::uint64_t, Shape> shapes;
 std::unordered_map<std::uint64_t, Model> models;
 std::unordered_map<unsigned int, Paint> paints;
@@ -1321,6 +1332,8 @@ bool Draw(HleCall& call, const std::shared_ptr<GlesState>& state, unsigned int m
         path.replace(path.rfind('/') + 1, std::string::npos, "rio_models");
         level = 1;
         if (std::FILE* f = std::fopen(path.c_str(), "r")) { if (std::fscanf(f, "%d", &level) != 1) level = 1; std::fclose(f); }
+        parts_on = 1;
+        if (std::FILE* f = std::fopen(RioFile("rio_parts").c_str(), "r")) { if (std::fscanf(f, "%d", &parts_on) != 1) parts_on = 1; std::fclose(f); }
     }
     if (level == 0) return false;
     if (void* const here = CurrentEglContext(); here != context) { context = here; shapes.clear(); models.clear(); paints.clear(); }
@@ -1343,7 +1356,8 @@ bool Draw(HleCall& call, const std::shared_ptr<GlesState>& state, unsigned int m
     if (known == paints.end()) {
         Paint p;
         p.car = uniform(program, "CarSpecLUTSampler");
-        if (p.car >= 0) { p.place = attrib(program, "Vertex"); p.normal = attrib(program, "Normal"); p.picture = attrib(program, "TexCoord0"); }
+        if (p.car >= 0) { p.place = attrib(program, "Vertex"); p.normal = attrib(program, "Normal"); p.picture = attrib(program, "TexCoord0");
+            static const auto value = Gl<void (*)(unsigned int, int, int*)>("glGetUniformiv"); if (const int at = uniform(program, "DiffuseSampler"); at >= 0 && value != nullptr) value(program, at, &p.unit); if (p.unit < 0 || p.unit > 31) p.unit = 0; }
         known = paints.emplace(program, p).first;
     }
     const Paint paint = known->second;
@@ -1367,6 +1381,8 @@ bool Draw(HleCall& call, const std::shared_ptr<GlesState>& state, unsigned int m
     const bool moving = parts[0].buffer == 0;
     if (moving && count < 900) return false;                 // the plain model for further away
     std::uint64_t model_key = 0x52494f;
+    const int sheet = parts_on != 0 ? rio_unit_sheet[static_cast<std::size_t>(paint.unit)] : -1;
+    if (sheet >= 0) model_key = Mix(model_key, &sheet, 4);
     const std::uint32_t head[] = {static_cast<std::uint32_t>(count), where, element, written[3], static_cast<std::uint32_t>(paint.place | paint.normal << 8 | paint.picture << 16), moving ? 1u : 0u};
     model_key = Mix(model_key, head, sizeof head);
     const std::uint16_t* index = nullptr;
@@ -1414,6 +1430,7 @@ bool Draw(HleCall& call, const std::shared_ptr<GlesState>& state, unsigned int m
                 unarray(1, &i->second.array); forget(1, &i->second.corners); i = shapes.erase(i);
             }
             if (old->second.index != 0) forget(1, &old->second.index);
+            if (old->second.parts_index != 0) forget(1, &old->second.parts_index);
             models.erase(old);
         }
         Model model;
@@ -1440,6 +1457,25 @@ bool Draw(HleCall& call, const std::shared_ptr<GlesState>& state, unsigned int m
                 model.corners = std::move(out);
                 list = std::move(model.plan.index);
             }
+            bool lamps = false;
+            if (model.good && sheet >= 0 && !taken && before >= 250) {
+                if (moving) {
+                    std::vector<rio_round::Corner> out(static_cast<std::size_t>(model.plan.out()));
+                    rio_round::Apply(model.plan, model.corners.data(), out.data());
+                    lamps = rio_parts::Make(out.data(), model.plan.out(), model.plan.index.data(), static_cast<int>(model.plan.index.size()) / 3, Parts(), sheet, model.parts);
+                    if (!lamps) model.parts = {};
+                } else {
+                    rio_parts::Plan parts;
+                    lamps = rio_parts::Make(model.corners.data(), static_cast<int>(model.corners.size()), list.data(), static_cast<int>(list.size()) / 3, Parts(), sheet, parts);
+                    if (lamps) { model.corners.resize(static_cast<std::size_t>(parts.out())); rio_parts::Apply(parts, model.corners.data()); list = std::move(parts.index); }
+                }
+            }
+            if (lamps && moving) {
+                names(1, &model.parts_index);
+                bind(0x8893, model.parts_index);
+                fill(0x8893, static_cast<std::ptrdiff_t>(model.parts.index.size() * 2), model.parts.index.data(), 0x88E4);
+                bind(0x8893, element);
+            }
             if (model.good) {
                 const std::vector<std::uint16_t>& all = moving ? model.plan.index : list;
                 model.count = static_cast<int>(all.size());
@@ -1452,7 +1488,7 @@ bool Draw(HleCall& call, const std::shared_ptr<GlesState>& state, unsigned int m
             if (said < 80) {
                 ++said;
                 ARMBAT_LOG_INFO("RioModel", "%d triangles -> %d, from %s, %.2f ms%s%s", before, model.count / 3, moving ? "memory" : "a buffer",
-                                std::chrono::duration<double, std::milli>(Clock::now() - now).count(), model.good ? "" : ", left as it is", taken ? ", real wheel" : "");
+                                std::chrono::duration<double, std::milli>(Clock::now() - now).count(), model.good ? "" : ", left as it is", taken ? ", real wheel" : lamps ? ", lamps and grilles" : "");
             }
         }
         bind(0x8892, bound);
@@ -1471,6 +1507,15 @@ bool Draw(HleCall& call, const std::shared_ptr<GlesState>& state, unsigned int m
             for (std::size_t k = 0; k < n; k += 9) state_now = Mix(state_now, data + k * static_cast<std::size_t>(parts[i].stride), static_cast<std::size_t>(kSize[i]) * 4);
         }
     }
+    bool fine = false;                                       // close enough for its lamps and grilles: 25 m
+    if (model.parts_index != 0) {
+        const auto* const at = reinterpret_cast<const std::byte*>(call.Mapped(parts[0].pointer, 12));
+        float p[3] = {0, 0, 0};
+        if (at != nullptr) std::memcpy(p, at, 12);
+        const float x = p[0] - rio_eye[0], y = p[1] - rio_eye[1], z = p[2] - rio_eye[2];
+        fine = (std::fabs(p[0]) < 1500 && std::fabs(p[1]) < 1500) || x * x + y * y + z * z < 6.25e6f;          // counted from the car's own middle: no way to know
+        if (fine) key = Mix(key, "lamps...", 8);
+    }
     auto found = shapes.find(key);
     if (found == shapes.end()) {
         Shape shape;
@@ -1479,10 +1524,10 @@ bool Draw(HleCall& call, const std::shared_ptr<GlesState>& state, unsigned int m
             shape = old->second;
             shapes.erase(old);
         } else { arrays(1, &shape.array); names(1, &shape.corners); }
-        shape.state = 0; shape.model = model_key; shape.count = model.count;
+        shape.state = 0; shape.model = model_key; shape.count = fine ? static_cast<int>(model.parts.index.size()) : model.count;
         array(shape.array);
         bind(0x8892, shape.corners);
-        bind(0x8893, model.index);
+        bind(0x8893, fine ? model.parts_index : model.index);
         const int at[3] = {paint.place, paint.normal, paint.picture};
         for (int i = 0; i < 3; ++i) { enable(static_cast<unsigned>(at[i])); pointer(static_cast<unsigned>(at[i]), kSize[i], 0x1406, 0, 32, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(kAt[i]))); }
         array(0);
@@ -1496,8 +1541,9 @@ bool Draw(HleCall& call, const std::shared_ptr<GlesState>& state, unsigned int m
         const std::vector<rio_round::Corner>* from = &model.corners;
         if (moving) {
             if (!read(model.corners, false)) return false;
-            ready.resize(static_cast<std::size_t>(model.plan.out()));
+            ready.resize(static_cast<std::size_t>(fine ? model.parts.out() : model.plan.out()));
             rio_round::Apply(model.plan, model.corners.data(), ready.data());
+            if (fine) rio_parts::Apply(model.parts, ready.data());
             from = &ready;
         }
         bind(0x8892, shape.corners);
@@ -3103,11 +3149,13 @@ thread_local unsigned int rio_unit = 0, rio_unit_own[32] = {};    // the unit in
 unsigned int RioSheetBind(unsigned int target, unsigned int name) {
     if (target != 0x0de1) return name;
     rio_unit_own[rio_unit] = 0;
+    rio_unit_sheet[rio_unit] = -1;
     RioSheetsState& s = RioCars();
-    if (name == 0 || !s.any.load(std::memory_order_relaxed) || !s.on.load(std::memory_order_relaxed)) return name;
+    if (name == 0 || !s.any.load(std::memory_order_relaxed)) return name;
     const std::lock_guard lock(s.mutex);
     const auto it = s.marks.find(name);
-    if (it == s.marks.end() || !s.ready[it->second]) return name;
+    if (it != s.marks.end()) rio_unit_sheet[rio_unit] = it->second;
+    if (it == s.marks.end() || !s.on.load(std::memory_order_relaxed) || !s.ready[it->second]) return name;
     rio_unit_own[rio_unit] = name;
     return s.ours[it->second];
 }
@@ -4855,6 +4903,7 @@ void RegisterGlesFunctions(HleRegistry& registry) {
             struct { std::uint32_t on; float at[3], r, cam[3], view[16], proj[16]; } look;
             static_assert(sizeof(look) == 160);
             std::memcpy(&look, raw, sizeof(look));
+            std::memcpy(rio_eye, look.cam, 12);
             rio_past_world = false;
             static const auto write_depth = Gl<void (*)(unsigned char)>("glDepthMask");
             static const auto get = Gl<void (*)(unsigned, int*)>("glGetIntegerv");
