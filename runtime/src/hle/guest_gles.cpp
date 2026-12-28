@@ -2817,6 +2817,19 @@ void RioMenuInfo(std::uint32_t* out) {
 // or "on bits" for the switches (added to the menu's own; "on 0" takes them back). Read twice a second and removed.
 std::atomic<std::uint32_t> rio_do_on{0};
 float rio_do_cam[5] = {};
+std::chrono::steady_clock::time_point rio_pad_until{};
+void RioPadTest(const float* at) {                               // once a picture: ends the scripted stick, and says how fast he moves
+    static std::chrono::steady_clock::time_point last{};
+    static float from[2];
+    if (rio_pad_until == std::chrono::steady_clock::time_point{}) return;
+    const auto now = std::chrono::steady_clock::now();
+    if (now > rio_pad_until + std::chrono::seconds(1)) { rio_pad_until = {}; return; }
+    if (now > rio_pad_until && rio_pad.on != 0) RioPad(false, 0, 0, 0, 0, 0, 0, 0);
+    const float dt = std::chrono::duration<float>(now - last).count();
+    if (dt < 0.1f) return;
+    if (dt < 0.5f) ARMBAT_LOG_INFO("RioPace", "%.2f m/s left %.1f s", static_cast<double>(std::hypot(at[0] - from[0], at[1] - from[1]) * 0.01f / dt), static_cast<double>(std::chrono::duration<float>(rio_pad_until - now).count()));
+    last = now; from[0] = at[0]; from[1] = at[1];
+}
 void RioDoFile() {
     static auto checked = std::chrono::steady_clock::now();
     const auto now = std::chrono::steady_clock::now();
@@ -2837,6 +2850,10 @@ void RioDoFile() {
         float v[5] = {};
         if (std::sscanf(line, "on %u", &bits) == 1) rio_do_on = bits;
         else if (std::sscanf(line, "cam %f %f %f %f %f", v, v + 1, v + 2, v + 3, v + 4) == 5) { const std::lock_guard lock(rio_menu_mutex); std::memcpy(rio_do_cam, v, sizeof(v)); }   // ahead, aside, up (cm/s), turn, tilt (degrees/s), while "on 256"
+        else if (std::sscanf(line, "pad %f %f %u %f", v, v + 1, &bits, v + 2) == 4) {               // left stick, buttons (tools/pad: 1 = sprint), for so many seconds; his speed goes to the log
+            RioPad(true, v[0], v[1], 0, 0, 0, 0, bits);
+            rio_pad_until = now + std::chrono::milliseconds(static_cast<int>(v[2] * 1000.0f));
+        }
         else if (std::sscanf(line, "%d %f %f %f %43[^\n]", &id, &a, &b, &c, name) >= 1 && id > 0) RioMenuCommandAdd(id, a, b, c, name);
     }
     std::fclose(f);
@@ -4147,6 +4164,7 @@ void RegisterGlesFunctions(HleRegistry& registry) {
             if ((look.on & 4u) != 0) rio_weather::Draw(look.cam, look.view, look.proj, false);
             if ((look.on & 4u) != 0) rio_weather::Step(rio_sea::light, rio_sea::light[3], (look.on & 8u) != 0, (look.on & 16u) != 0, look.cam, look.view, look.proj);
             if ((look.on & 3u) != 0) RioField(raw);
+            if ((look.on & 4u) != 0) RioPadTest(look.at);
             rio_past_world = rio_clean;                        // files/rio_clean: a picture without buttons, map and texts, for films; touches still work
             return;
         }
