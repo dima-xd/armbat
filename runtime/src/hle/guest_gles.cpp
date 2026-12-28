@@ -3581,10 +3581,13 @@ mediump vec3 rioWet(mediump vec3 c) {
   c += sky * (wet * (0.10 + 0.16 * up * edge) + near * wet * bead * 0.22 * (0.4 + 0.6 * up) + near * pop * 0.8 * up);
 )" : R"(  if (up > 0.80) {
     mediump float flat_ = smoothstep(0.80, 0.97, up);
+    // sand, earth and grass drink the rain: darker, but no puddles and no mirror (with them the beach looked snowed over, 28 Dec). They are coloured, streets are grey
+    mediump vec3 own = c / max(rioAir[1].rgb, vec3(0.05)); mediump float most = max(own.r, max(own.g, own.b));
+    mediump float soak = smoothstep(0.24, 0.42, (most - min(own.r, min(own.g, own.b))) / max(most, 0.01));
     // puddles in the low places, a film of water everywhere else
     highp vec2 p = g / 400.0; highp vec2 i = floor(p), t = p - i; t = t * t * (3.0 - 2.0 * t);
     mediump float pool = mix(mix(rioHash(mod(i, 10.0)), rioHash(mod(i + vec2(1.0, 0.0), 10.0)), t.x), mix(rioHash(mod(i + vec2(0.0, 1.0), 10.0)), rioHash(mod(i + 1.0, 10.0)), t.x), t.y);
-    pool = smoothstep(0.60 - 0.14 * wet, 0.74, pool) * wet;
+    pool = smoothstep(0.60 - 0.14 * wet, 0.74, pool) * wet * (1.0 - soak);
     mediump float rings = 0.0, near = clamp(1.0 - rioD.w / 2600.0, 0.0, 1.0);
     if (rain > 0.02 && near > 0.0) {
       for (int s = 0; s < 2; s++) {
@@ -3597,8 +3600,8 @@ mediump vec3 rioWet(mediump vec3 c) {
     }
     c *= 1.0 - (0.44 * wet + 0.18 * pool) * flat_;
     mediump float look = edge * edge * edge;
-    c = mix(c, sky * 1.04, clamp(look * (0.42 * wet + 0.45 * pool) + 0.10 * pool, 0.0, 0.85) * flat_);
-    c += sky * rings * near * (0.20 + 0.22 * pool) * flat_;
+    c = mix(c, sky * 1.04, clamp(look * (0.42 * wet * (1.0 - 0.85 * soak) + 0.45 * pool) + 0.10 * pool, 0.0, 0.85) * flat_);
+    c += sky * rings * near * (0.20 + 0.22 * pool) * (1.0 - 0.7 * soak) * flat_;
   } else {
     c *= 1.0 - 0.16 * wet;
   }
