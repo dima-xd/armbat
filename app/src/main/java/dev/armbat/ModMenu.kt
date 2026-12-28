@@ -206,10 +206,10 @@ class ModMenu(private val activity: Activity, private val host: Host) {
         "Light and picture" to listOf(
             key("☀", "Light of the day and night", "4108", "4110"),
             file("⛅", "City shadows that move", "rio_light_off", "1", null),
-            key("👤", "Shadows of people and cars", "4120", off = "0.5"),
+            key("👤", "People and car shadows", "4120", off = "0.5"),
             Part("🌈", "Richer colours", { !same(looks()[0], "0") }) { looks(0, if (it) "1" else "0") },
             Part("🚗", "Shiny paint", { !same(looks()[1], "0") }) { looks(1, if (it) "1" else "0") },
-            file("🛞", "Rounder tyres and bodies", "rio_models", "0", null),
+            file("🚗", "Rounder tyres and cars", "rio_models", "0", null),
             bit("🔦", "Headlights on the road", 14),
             file("🌧", "Weather", "rio_weather", "off", null),
             key("🌳", "Trees further away", "4127"),
@@ -427,7 +427,7 @@ class ModMenu(private val activity: Activity, private val host: Host) {
     private val main = Page("🔧", "MOD MENU") {
         listOf(
             vanillaItem(),
-            open("↔", "Original or new") { listOf(vanillaItem()) + parts.flatMap { (name, all) -> listOf(head(name)) + all.map(::part) } },
+            open("🔁", "Original or new") { listOf(vanillaItem()) + parts.flatMap { (name, all) -> listOf(head(name)) + all.map(::part) } },
             open("🖥", "Graphics") { graphics() },
             head("Cheats"),
             open("👤", "Player") { listOf(
