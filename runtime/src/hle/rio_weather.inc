@@ -10,6 +10,7 @@ namespace rio_weather {
 
 struct Sky { float cover, rain, fog, wind; };
 // 0-35 the air; from 36 on four pairs of headlights, two vectors each: place seen from the camera and strength (0 = no more), way and half the distance between the two
+float clean_air = 1;                        // files/rio_look, the eighth number: 0 = haze as before
 float air[108] = {1, 1, 1, 0, 1, 1, 1, 0, 1, 1, 1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
 //     0 colour + 1/cm, 1 light + most, 2 sky's light + seconds, 3 lamps, wet, rain now, seconds, 4-7 screen to world seen from the camera, 8 camera on a 40 m grid
 unsigned stamp = 1;                                                    // moves on with every picture: a program gets the numbers once in each
@@ -235,7 +236,9 @@ void Step(const float* sky, float lamps, bool roof, bool room, const float* cam,
     const float clear[3] = {0.66f, 0.80f, 0.93f}, dull[3] = {0.73f, 0.755f, 0.78f};
     for (int i = 0; i < 3; ++i) air[i] = sky[i] * (clear[i] + (dull[i] - clear[i]) * grey) * low + flash * 0.35f;
     const float thick = std::min(1.0f, now.fog + 0.22f * now.rain);
-    air[3] = std::exp(std::log(1.0f / 52000.0f) + (std::log(1.0f / 6500.0f) - std::log(1.0f / 52000.0f)) * thick);
+    // On a clear day three quarters of a mountain 600 m away was sky (his remark, 28 Dec 19:37: "I should see the mountains"): dry air now lets through what is within 2 km
+    const float clear_day = std::log(1.0f / (52000.0f * std::pow(4.0f, clean_air)));
+    air[3] = std::exp(clear_day + (std::log(1.0f / 6500.0f) - clear_day) * thick);
     air[7] = off || room ? 0.0f : 0.16f + 0.80f * std::min(1.0f, thick * 1.5f + 0.15f * grey_sky);
     const float under[3] = {0.62f, 0.67f, 0.75f};
     for (int i = 0; i < 3; ++i) air[4 + i] = room ? 1.0f : 1.0f + (under[i] - 1.0f) * dark + flash * 0.5f;

@@ -1229,6 +1229,7 @@ void SettleArrays(HleCall& call, const std::shared_ptr<GlesState>& state) {
 
 }  // namespace
 std::string RioClockPath();
+std::string RioFile(const char* name);
 namespace {
 
 // Rounder vehicles (rio_round.h). The first time a vehicle's part is drawn its corners and triangles are read, smoothed and kept in buffers of our own; from then on the part is drawn from
@@ -1240,6 +1241,45 @@ void Touched(const std::shared_ptr<GlesState>& state, unsigned int target) {
     const unsigned int name = target == 0x8893 ? state->element_buffer : target == 0x8892 ? state->array_buffer : 0;
     if (name != 0) ++versions[name];
 }
+// Real wheels, made out of the game's own pictures (tools/wheels_gen.py): files/rio_wheels.bin = "RIOW", how many, then for each the key of the wheel it replaces, corners, numbers.
+struct Wheels {
+    std::vector<char> data;
+    struct One { std::uint32_t corners, index, at; };
+    std::unordered_map<std::uint64_t, One> all;
+    Wheels() {
+        std::FILE* const f = std::fopen(RioFile("rio_wheels.bin").c_str(), "rb");
+        if (f == nullptr) return;
+        std::fseek(f, 0, SEEK_END);
+        const long size = std::ftell(f);
+        std::fseek(f, 0, SEEK_SET);
+        if (size > 8 && size < 64l << 20) { data.resize(static_cast<std::size_t>(size)); if (std::fread(data.data(), 1, data.size(), f) != data.size()) data.clear(); }
+        std::fclose(f);
+        if (data.empty() || std::memcmp(data.data(), "RIOW", 4) != 0) { data.clear(); return; }
+        std::uint32_t n = 0;
+        std::memcpy(&n, data.data() + 4, 4);
+        for (std::size_t i = 0, at = 8; i < n && at + 24 <= data.size(); ++i, at += 24) {
+            std::uint64_t key; One one; std::uint32_t head[4];
+            std::memcpy(&key, data.data() + at, 8); std::memcpy(head, data.data() + at + 8, 16);
+            one = {head[0], head[1], head[2]};
+            if (one.corners < 65000 && one.at + static_cast<std::uint64_t>(one.corners) * 32 + static_cast<std::uint64_t>(one.index) * 2 <= data.size()) all[key] = one;
+        }
+        ARMBAT_LOG_INFO("RioModel", "%zu wheels", all.size());
+    }
+    static std::uint64_t Key(const std::vector<rio_round::Corner>& c) {
+        std::uint64_t h = 0xcbf29ce484222325ull;
+        const auto add = [&h](float v, float times) { h = (h ^ static_cast<std::uint32_t>(static_cast<std::int32_t>(std::floor(v * times + 0.5f)))) * 0x100000001b3ull; };
+        for (const auto& q : c) { add(q.p.x, 4); add(q.p.y, 4); add(q.p.z, 4); add(q.u, 1024); add(q.v, 1024); }
+        return h;
+    }
+    bool Take(std::vector<rio_round::Corner>& c, std::vector<std::uint16_t>& index) const {
+        const auto i = all.find(Key(c));
+        if (i == all.end()) return false;
+        c.resize(i->second.corners); index.resize(i->second.index);
+        std::memcpy(c.data(), data.data() + i->second.at, c.size() * 32);
+        std::memcpy(index.data(), data.data() + i->second.at + c.size() * 32, index.size() * 2);
+        return true;
+    }
+};
 struct Model {                 // what a mesh looks like with four times the triangles: worked out once
     bool good = false;
     rio_round::Plan plan;                    // for meshes that the game moves in its own memory: done again whenever they changed
@@ -1382,10 +1422,12 @@ bool Draw(HleCall& call, const std::shared_ptr<GlesState>& state, unsigned int m
             unmap(0x8893);
         }
         const int before = count / 3;
+        bool taken = false;
         if (!list.empty()) {
             model.corners.resize(static_cast<std::size_t>(*std::max_element(list.begin(), list.end())) + 1);
             model.good = model.corners.size() >= 3 && read(model.corners, true);
             if (moving) model.good = model.good && rio_round::Make(model.corners.data(), static_cast<int>(model.corners.size()), list.data(), before, model.plan);
+            else if (static const Wheels wheels; model.good && before <= 400 && wheels.Take(model.corners, list)) taken = true;
             else for (int round = before <= 200 ? 2 : 1; model.good && round > 0; --round) {
                 for (auto& c : model.corners) c.n = rio_round::Unit(c.n);
                 model.good = rio_round::Make(model.corners.data(), static_cast<int>(model.corners.size()), list.data(), static_cast<int>(list.size()) / 3, model.plan);
@@ -1406,8 +1448,8 @@ bool Draw(HleCall& call, const std::shared_ptr<GlesState>& state, unsigned int m
             static int said = 0;
             if (said < 80) {
                 ++said;
-                ARMBAT_LOG_INFO("RioModel", "%d triangles -> %d, from %s, %.2f ms%s", before, model.count / 3, moving ? "memory" : "a buffer",
-                                std::chrono::duration<double, std::milli>(Clock::now() - now).count(), model.good ? "" : ", left as it is");
+                ARMBAT_LOG_INFO("RioModel", "%d triangles -> %d, from %s, %.2f ms%s%s", before, model.count / 3, moving ? "memory" : "a buffer",
+                                std::chrono::duration<double, std::milli>(Clock::now() - now).count(), model.good ? "" : ", left as it is", taken ? ", real wheel" : "");
             }
         }
         bind(0x8892, bound);
@@ -3797,6 +3839,16 @@ bool Patch(std::string& source) {
     if (car) {   // rioAir[8].z = polish: the sky in the paint and the sun's glint, by daylight (the reflection picture does not know the hour)
         const auto swap = [&](const char* from, const char* to) { const std::size_t at = source.find(from); if (at != std::string::npos) source.replace(at, std::strlen(from), to); };
         swap("+ reflectionColor.rgb * 0.4", "+ (reflectionColor.rgb * 0.4 + max(reflectionColor.rgb - 0.45, 0.0) * (0.5 * rioAir[8].z * clamp(dot(rioAir[0].rgb, vec3(0.5)), 0.0, 1.0)))");
+        // What is painted on the bodywork (gaps between panels, vents, handles, lamps) stands out: sharper, lit from above like a real edge, and the sky in the paint breaks over it
+        const std::string paint = "color = texture2D(DiffuseSampler, vCoord0);";
+        if (const std::size_t at = source.find(paint); at != std::string::npos) {
+            source.insert(at + paint.size(), "\n\tmediump vec2 rioBend = vec2(0.0);\n\tif (rioAir[8].z > 0.0) {\n\t\thighp vec2 e = vec2(0.0008, 0.0);\n"
+                "\t\tmediump vec3 x0 = texture2D(DiffuseSampler, vCoord0 - e.xy).rgb, x1 = texture2D(DiffuseSampler, vCoord0 + e.xy).rgb, y0 = texture2D(DiffuseSampler, vCoord0 - e.yx).rgb, y1 = texture2D(DiffuseSampler, vCoord0 + e.yx).rgb;\n"
+                "\t\tmediump vec3 w = vec3(0.30, 0.59, 0.11);\n\t\trioBend = vec2(dot(x1 - x0, w), dot(y1 - y0, w)) * rioAir[8].z;\n"
+                "\t\tcolor.rgb = clamp(color.rgb + (color.rgb - (x0 + x1 + y0 + y1) * 0.25) * (0.6 * rioAir[8].z), 0.0, 1.0) * (1.0 + clamp(dot(rioBend, vec2(0.3, 0.7)), -0.22, 0.30));\n\t}\n");
+            const std::string sky = "texture2D(ReflectionSampler, vCoord1)";
+            for (std::size_t i = source.find(sky); i != std::string::npos; i = source.find(sky, i + 10)) source.replace(i, sky.size(), "texture2D(ReflectionSampler, vCoord1 + rioBend * 0.30)");
+        }
         swap("texture2D(CarSpecLUTSampler, specUV).a;", "texture2D(CarSpecLUTSampler, specUV).a * (1.0 + 0.8 * rioAir[8].z);");
     }
     std::string end = "\nvoid main() {\n  rioWorld();\n  if (rioD.w > 30.0) {\n    highp float q = rioD.w * rioAir[0].w;\n"
@@ -3988,14 +4040,16 @@ void Used(unsigned int id) {
         // files/rio_look = "colours polish brightness contrast saturation warmth shadows"; the first two: 0 = as in 2011, 1 = normal, up to 2; the rest may be missing
         path.replace(path.rfind('/') + 1, std::string::npos, "rio_look");
         look = shine = own[0] = own[1] = own[2] = rio_shade_much = 1;
+        rio_weather::clean_air = 1;
         own[3] = 0;
         if (std::FILE* f = std::fopen(path.c_str(), "r")) {
-            float v[7] = {1, 1, 1, 1, 1, 0, 1};
-            if (std::fscanf(f, "%f %f %f %f %f %f %f", v, v + 1, v + 2, v + 3, v + 4, v + 5, v + 6) >= 2) {
+            float v[8] = {1, 1, 1, 1, 1, 0, 1, 1};
+            if (std::fscanf(f, "%f %f %f %f %f %f %f %f", v, v + 1, v + 2, v + 3, v + 4, v + 5, v + 6, v + 7) >= 2) {
                 look = std::clamp(v[0], 0.0f, 2.0f), shine = std::clamp(v[1], 0.0f, 2.0f);
                 for (int i = 0; i < 3; ++i) own[i] = std::clamp(v[2 + i], 0.5f, 1.6f);
                 own[3] = std::clamp(v[5], -1.0f, 1.0f);
                 rio_shade_much = std::clamp(v[6], 0.3f, 1.6f);
+                rio_weather::clean_air = std::clamp(v[7], 0.0f, 1.0f);
             }
             std::fclose(f);
         }

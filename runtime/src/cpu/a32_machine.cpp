@@ -6,6 +6,11 @@
 #include "armbat/hle.h"
 #include "armbat/trace.h"
 
+#include <cerrno>
+#include <sys/syscall.h>
+#include <sys/types.h>
+#include <sys/uio.h>
+#include <unistd.h>
 #include <algorithm>
 #include <atomic>
 #include <cstdio>
@@ -1620,8 +1625,15 @@ bool A32Machine::ReadGuestWord(std::uint32_t address, std::uint32_t* value) cons
     if (!impl_->arena.IsMapped(address, sizeof(*value))) {
         return false;
     }
-    std::memcpy(value, impl_->arena.Ptr(address), sizeof(*value));
-    return true;
+    // The stack of another thread can go away between the check and the read (crash of 28 Dec 19:42, a thread that ended while the hitch log walked over it):
+    // the kernel reads for us and says no instead of stopping the game.
+    const void* const from = impl_->arena.Ptr(address);
+    iovec to{value, sizeof(*value)}, source{const_cast<void*>(from), sizeof(*value)};
+    static const pid_t self = ::getpid();
+    const long got = ::syscall(__NR_process_vm_readv, self, &to, 1ul, &source, 1ul, 0ul);
+    if (got == static_cast<long>(sizeof(*value))) return true;
+    if (got < 0 && errno != EFAULT) { std::memcpy(value, from, sizeof(*value)); return true; }
+    return false;
 }
 
 std::vector<std::uint32_t> A32Machine::GuestReturnAddresses(std::uint32_t sp,

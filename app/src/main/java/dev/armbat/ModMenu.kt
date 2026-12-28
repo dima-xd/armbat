@@ -183,7 +183,7 @@ class ModMenu(private val activity: Activity, private val host: Host) {
     private fun picture(): List<String> = (text("rio_quality") ?: "1.0 0").split(' ').let { listOf(it.getOrElse(0) { "1.0" }, it.getOrElse(1) { "0" }, it.getOrElse(2) { "" }) }
     private fun picture(scale: String, mip: String) { runCatching { put("rio_quality", "$scale $mip " + if (picture()[2] == "max") "max" else "hand") }; host.toast("After a restart"); reopen() }
     /** Colours, polish, brightness, contrast, strength of colours, warmth, darkness of shadows: seven numbers in files/rio_look, seen within two seconds. */
-    private val plainLook = listOf("1", "1", "1", "1", "1", "0", "1")
+    private val plainLook = listOf("1", "1", "1", "1", "1", "0", "1", "1")
     private fun looks(): List<String> { val now = (text("rio_look") ?: "").split(' ').filter { it.isNotBlank() }; return plainLook.mapIndexed { i, v -> now.getOrElse(i) { v } } }
     private fun looks(which: Int, value: String) { runCatching { put("rio_look", looks().mapIndexed { i, v -> if (i == which) value else v }.takeIf { it != plainLook }?.joinToString(" ")) } }
     private fun look(icon: String, name: String, which: Int, vararg options: Pair<String, String>) = Item(icon, name, value = { options.firstOrNull { same(it.second, looks()[which]) }?.first ?: looks()[which] }) {
@@ -285,8 +285,9 @@ class ModMenu(private val activity: Activity, private val host: Host) {
         part(parts[0].second[2]),
         look("🌗", "Darkness of shadows", 6, "Light" to "0.6", "Normal" to "1", "Dark" to "1.35"),
         head("How far"),
-        setting("👁", "View distance", "92", true, "120 m" to "12000", "150 m" to "15000", "220 m" to "22000", "350 m" to "35000", "600 m" to "60000"),
-        setting("👁", "Detail distance", "4096", true, "Very short" to "2.0", "Short" to "1.5", "Normal" to "1.0", "Far" to "0.75", "Very far" to "0.6"),
+        look("⛅", "Haze far away", 7, "Thick" to "0", "Light" to "0.5", "None" to "1"),
+        setting("👁", "View distance", "92", true, "120 m" to "12000", "150 m" to "15000", "220 m" to "22000", "350 m" to "35000", "600 m" to "60000", "Whole city" to "160000"),
+        setting("👁", "Detail distance", "4096", true, "Very short" to "2.0", "Short" to "1.5", "Normal" to "1.0", "Far" to "0.75", "Very far" to "0.6", "Extreme" to "0.4", "Everything" to "0.25"),
         setting("🏠", "Room for detail", "88", false, "Normal" to "7680", "Double" to "15360", "Four times" to "30720"),
         Item("🏠", "Loaded around you", value = { "${(tuned("212").toFloatOrNull() ?: 34000f).toInt() / 100} m" }) {
             val steps = listOf(20000, 34000, 50000, 60000); val next = steps[(steps.indexOf(tuned("212").toFloatOrNull()?.toInt() ?: 34000) + 1) % steps.size]
