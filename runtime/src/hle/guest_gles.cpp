@@ -5,6 +5,7 @@
 
 #include "rio_round.h"
 #include "rio_umbrella.h"
+#include "rio_roofs.h"
 #include "rio_budget.h"
 #include "armbat/log.h"
 #include <dlfcn.h>
@@ -4702,7 +4703,7 @@ void RegisterGlesFunctions(HleRegistry& registry) {
             if ((look.on & (64u | 128u)) != 0) return;
             if ((look.on & 32u) != 0) { rio_weather::Draw(look.cam, look.view, look.proj, true); return; }
             if ((look.on & 4u) != 0) rio_weather::Draw(look.cam, look.view, look.proj, false);
-            if ((look.on & 4u) != 0) rio_weather::Step(rio_sea::light, rio_sea::light[3], (look.on & 8u) != 0, (look.on & 16u) != 0, look.cam, look.view, look.proj);
+            if ((look.on & 4u) != 0) rio_weather::Step(rio_sea::light, rio_sea::light[3], (look.on & 8u) != 0 || rio_roofs::Over(look.cam[0], look.cam[1], look.cam[2]), (look.on & 16u) != 0, look.cam, look.view, look.proj);
             if ((look.on & 4u) != 0) rio_umbrella::Fill(rio_weather::air + 72, look.cam, rio_sun_hour, RioGrey(), rio_sun_hour > 0 && (look.on & 16u) == 0);
             if ((look.on & 3u) != 0) RioField(raw);
             if ((look.on & 4u) != 0) RioPadTest(look.at);

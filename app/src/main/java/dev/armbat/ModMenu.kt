@@ -148,12 +148,12 @@ class ModMenu(private val activity: Activity, private val host: Host) {
      * the room for them, 76 how far small things are drawn, 92 how far the city is looked at at all (60000 = 600 m), 4127 the trees (-1 = as in 2011), 212 and 228 how far away the near models are fetched (1/100 m). With 88 too small for that, trees and walls are missing (28 Dec). They live in files/rio_tune.txt. All of it stays until something else is picked.
      */
     private class Quality(val name: String, val file: String?, val tune: Map<String, String>, val streets: String? = null)
-    private val normal = mapOf("4096" to "1.0", "88" to "7680", "76" to "81000000", "4127" to "0", "4120" to "0", "92" to "60000", "212" to "34000", "228" to "42000")
+    private val normal = mapOf("4096" to "1.0", "88" to "7680", "76" to "81000000", "4127" to "0", "4120" to "0", "92" to "60000", "96" to "120000", "212" to "34000", "228" to "42000")
     /** Nothing changes by itself any more (28 Dec): each preset says how large, how far and how many. */
     private val qualities = listOf(
-        Quality("Low", "0.6 1 hand", normal + mapOf("4096" to "1.5", "76" to "18000000", "4127" to "-1", "4120" to "0.5", "92" to "15000"), "50"),
+        Quality("Low", "0.6 1 hand", normal + mapOf("4096" to "1.5", "76" to "18000000", "4127" to "-1", "4120" to "0.5", "92" to "30000"), "100"),
         Quality("Medium", "0.8 0 hand", normal + mapOf("4120" to "0.5"), "75"), Quality("High", "1.0 0 hand", normal, "100"),
-        Quality("Max", "1.0 0 max", normal + mapOf("4096" to "0.6", "88" to "30720", "212" to "50000", "228" to "58000"), "150"),   // GuestActivity brings older files up to this
+        Quality("Max", "1.0 0 max", normal + mapOf("4096" to "0.25", "92" to "160000", "96" to "320000", "88" to "30720", "212" to "50000", "228" to "58000"), "150"),   // GuestActivity brings older files up to this
     )
     private fun text(name: String) = runCatching { File(activity.filesDir, name).readText().trim() }.getOrNull()
     private fun put(name: String, text: String?) { val f = File(activity.filesDir, name); if (text == null) f.delete() else f.writeText(text + "\n") }

@@ -103,8 +103,8 @@ class GuestActivity : ComponentActivity() {
                 val memory = android.app.ActivityManager.MemoryInfo().also { (getSystemService(ACTIVITY_SERVICE) as android.app.ActivityManager).getMemoryInfo(it) }.totalMem / 1e9
                 val fastest = (0 until Runtime.getRuntime().availableProcessors()).maxOfOrNull { runCatching { java.io.File("/sys/devices/system/cpu/cpu$it/cpufreq/cpuinfo_max_freq").readText().trim().toInt() }.getOrDefault(0) } ?: 0
                 if (memory < 4.5 || fastest in 1..2250000) {
-                    chosen.writeText("0.6 1 hand\n"); streets.writeText("50\n")
-                    val low = mapOf("4096" to "1.5", "76" to "18000000", "4127" to "-1", "4120" to "0.5", "92" to "15000")
+                    chosen.writeText("0.6 1 hand\n"); streets.writeText("100\n")
+                    val low = mapOf("4096" to "1.5", "76" to "18000000", "4127" to "-1", "4120" to "0.5", "92" to "30000") ; java.io.File(filesDir, "rio_models").writeText("0\n")
                     tune.writeText((tune.readLines().filter { it.trim().substringBefore(' ') !in low } + low.map { "${it.key} ${it.value}" }).joinToString("\n", postfix = "\n"))
                 } else { chosen.writeText("1.0 0 hand\n"); streets.writeText("100\n") }
             } else if (!streets.exists()) streets.writeText(if (who.endsWith("max")) "150\n" else "100\n")
@@ -112,6 +112,9 @@ class GuestActivity : ComponentActivity() {
             val max = java.io.File(filesDir, "rio_quality").let { it.exists() && it.readText().trim().endsWith("max") }
             val now = tune.readLines()
             if (max && now.contains("88 15360") && now.none { it.startsWith("212 ") }) tune.writeText((now.map { if (it == "88 15360") "88 30720" else it } + listOf("212 50000", "228 58000")).joinToString("\n", postfix = "\n"))
+            // Up to b125 Max stopped at 600 m, with half of it in haze, and things turned from coarse to fine 50 to 200 m in front of him ("still building everything in my eyes", 28 Dec 19:37)
+            val then = tune.readLines()
+            if (max && then.contains("4096 0.6") && then.contains("92 60000")) tune.writeText((then.filter { !it.startsWith("96 ") }.map { when (it) { "4096 0.6" -> "4096 0.25"; "92 60000" -> "92 160000"; else -> it } } + "96 320000").joinToString("\n", postfix = "\n"))
         }
         guest = GuestLauncher(this)
         // The archive has no activity left, so the task is over. A world that
@@ -821,4 +824,4 @@ class GuestActivity : ComponentActivity() {
     }
 }
 
-private const val RIO_BUILD = 126
+private const val RIO_BUILD = 127
