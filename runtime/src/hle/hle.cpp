@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <atomic>
 #include <climits>
+#include <condition_variable>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -218,8 +219,52 @@ std::byte* HleCall::Mapped(std::uint32_t address, std::size_t length) {
     return reinterpret_cast<std::byte*>(arena_.Ptr(address));
 }
 
+struct HleRegistry::DispatchGate {
+    std::mutex mutex;
+    std::condition_variable idle;
+    unsigned active = 0;
+    bool closed = false;
+
+    bool Enter() {
+        const std::lock_guard lock(mutex);
+        if (closed) {
+            return false;
+        }
+        ++active;
+        return true;
+    }
+
+    void Leave() {
+        {
+            const std::lock_guard lock(mutex);
+            --active;
+        }
+        idle.notify_all();
+    }
+
+    void CloseAndWait() {
+        std::unique_lock lock(mutex);
+        closed = true;
+        idle.wait(lock, [this] { return active == 0; });
+    }
+};
+
 HleRegistry::HleRegistry(A32Machine& machine, GuestArena& arena, std::uint32_t stub_base)
-    : machine_(machine), arena_(arena), stub_base_(stub_base) {}
+    : machine_(machine),
+      arena_(arena),
+      stub_base_(stub_base),
+      dispatch_gate_(std::make_shared<DispatchGate>()) {}
+
+HleRegistry::~HleRegistry() {
+    CloseDispatch();
+    ShutdownOpensles(*this);
+}
+
+void HleRegistry::CloseDispatch() {
+    if (dispatch_gate_ != nullptr) {
+        dispatch_gate_->CloseAndWait();
+    }
+}
 
 void HleRegistry::Add(std::string name, HleFunction function) {
     const auto existing = by_name_.find(name);
@@ -404,7 +449,15 @@ bool HleRegistry::Prepare(std::string* error) {
     }
 
     if (!handler_installed_) {
-        machine_.AddSvcHandler([this](std::uint32_t svc, A32Machine& machine) {
+        const std::shared_ptr<DispatchGate> gate = dispatch_gate_;
+        machine_.AddSvcHandler([this, gate](std::uint32_t svc, A32Machine& machine) {
+            if (!gate->Enter()) {
+                return false;
+            }
+            struct Depart {
+                DispatchGate* gate;
+                ~Depart() { gate->Leave(); }
+            } depart{gate.get()};
             return Dispatch(svc, machine);
         });
         handler_installed_ = true;

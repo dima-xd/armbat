@@ -1717,6 +1717,10 @@ GuestContainer::~GuestContainer() {
     // arena is.
     StopGuestCallThread();
     SetGuestCallRunner(nullptr);
+    if (impl_->hle) {
+        impl_->hle->CloseDispatch();
+        ShutdownOpensles(*impl_->hle);
+    }
     // The sensor handles point into that same arena; stop the pump that feeds
     // them first.
     StopGuestSensors();

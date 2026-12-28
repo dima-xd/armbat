@@ -5,13 +5,12 @@
 
 #include "armbat/log.h"
 
-#include <atomic>
+#include <algorithm>
 #include <condition_variable>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
 #include <deque>
-#include <functional>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -28,14 +27,14 @@
 // guest gets a block per object and per interface, and every method of every
 // interface is forwarded to the platform object it stands for.
 //
-// The container keeps no OpenSL state except the tracked object state and queued
-// play-state changes: no queue depth, volume or pacing. Those were the defects of
-// the previous implementation -- a Clear that did not clear, a volume that never
-// reached the device, an Enqueue that blocked instead of reporting a full queue,
-// an interface that silently answered "success" to every unknown method. The
-// platform implements all of it, and the guest was written against the platform's
-// behaviour, so the less this file does itself the closer the guest gets to a
-// real device.
+// The container therefore keeps no OpenSL ES state of its own: no realized
+// flag, no play state, no queue depth, no volume, no pacing. Those were exactly
+// the defects of the previous implementation -- a Clear that did not clear, a
+// volume that never reached the device, an Enqueue that blocked instead of
+// reporting a full queue, an interface that silently answered "success" to
+// every unknown method. The platform implements all of it, and the guest was
+// written against the platform's behaviour, so the less this file does itself
+// the closer the guest gets to a real device.
 //
 // What is left here is the ABI adapter:
 //
@@ -277,6 +276,19 @@ const SlotTable kSlotTables[] = {
 
 enum class Kind : std::uint32_t { Engine, OutputMix, Player, Recorder };
 
+HleRegistry* g_registry = nullptr;
+std::uint64_t g_registry_generation = 0;
+std::uint64_t g_registry_serial = 0;
+std::uint64_t g_object_serial = 0;
+// Process-lifetime storage keeps OpenSL state usable during registry shutdown
+// regardless of static destruction order.
+std::mutex& g_mutex = *new std::mutex();
+std::mutex& g_lifecycle_mutex = *new std::mutex();
+std::mutex& g_call_mutex = *new std::mutex();
+std::condition_variable& g_call_idle = *new std::condition_variable();
+unsigned g_active_calls = 0;
+bool g_calls_closing = false;
+
 // One guest block: [vtable][object]. `host` is the platform interface pointer
 // this block stands for, so a forwarding method needs nothing but the pointer
 // the guest called it with. `generation` is what lets a callback notice that its
@@ -295,159 +307,76 @@ struct GuestObject {
     std::uint32_t address = 0;
     SLObjectItf host = nullptr;
     Kind kind = Kind::Engine;
+    std::uint64_t serial = 0;
+    std::uint64_t registry_generation = 0;
+    std::mutex host_mutex;
     // An interface is handed out once: the platform returns the same pointer for
     // a repeated GetInterface, and an engine that compares them expects that.
     std::unordered_map<std::string, std::shared_ptr<Block>> interfaces;
-    // Play-state changes run on the worker pool; other interface calls still
-    // forward directly and keep the platform as the source of truth.
-    std::mutex state_mutex;
-    std::condition_variable state_cv;
-    std::deque<SLuint32> pending_play_states;
-    SLPlayItf play_host = nullptr;
-    SLuint32 requested_play_state = SL_PLAYSTATE_STOPPED;
-    std::uint32_t pending_play_ops = 0;
-    bool states_busy = false;
-    bool state_running = false;
-    bool state_closed = false;
-    SLuint32 object_state = SL_OBJECT_STATE_UNREALIZED;
-    std::atomic<std::uint32_t> active_calls{0};
-};
 
-HleRegistry* g_registry = nullptr;
+    void DestroyHost() {
+        const std::lock_guard lock(host_mutex);
+        if (host == nullptr) {
+            return;
+        }
+        const SLObjectItf object = host;
+        host = nullptr;
+        (*object)->Destroy(object);
+    }
+
+    // The host object stays alive while any guest call still holds a shared_ptr.
+    ~GuestObject() {
+        DestroyHost();
+        const std::lock_guard lock(g_mutex);
+        if (g_registry != nullptr && registry_generation == g_registry_generation) {
+            g_registry->ReleaseData(address);
+            for (const auto& entry : interfaces) {
+                if (entry.second != nullptr) {
+                    g_registry->ReleaseData(entry.second->address);
+                }
+            }
+        }
+    }
+};
 
 // Guest threads reach these objects concurrently: the mixer thread drives the
 // player while the application thread realizes and queries it. The lock only
 // guards the maps -- no platform call is made while it is held, so a Destroy
 // that blocks cannot stall another thread's audio.
-std::mutex g_mutex;
-std::condition_variable g_lifecycle_cv;
-std::unordered_map<std::uint32_t, std::shared_ptr<GuestObject>> g_objects;
-std::unordered_map<std::uint32_t, std::shared_ptr<Block>> g_blocks;
-std::unordered_map<std::string, std::uint32_t> g_vtables;
+std::unordered_map<std::uint32_t, std::shared_ptr<GuestObject>>& g_objects =
+    *new std::unordered_map<std::uint32_t, std::shared_ptr<GuestObject>>();
+std::unordered_map<std::uint32_t, std::shared_ptr<Block>>& g_blocks =
+    *new std::unordered_map<std::uint32_t, std::shared_ptr<Block>>();
+std::unordered_map<std::string, std::uint32_t>& g_vtables =
+    *new std::unordered_map<std::string, std::uint32_t>();
 std::uint64_t g_generation = 0;
 
-// Keeps a host object alive for the full duration of every HLE call that uses
-// it; Destroy erases the maps first and then waits for active_calls to drain.
-class ObjectCallGuard {
+class HleCallScope {
 public:
-    explicit ObjectCallGuard(std::uint32_t self) {
-        if (self == 0) {
-            return;
-        }
-        const std::lock_guard lock(g_mutex);
-        const auto direct = g_objects.find(self);
-        if (direct != g_objects.end()) {
-            object_ = direct->second;
-        } else {
-            const auto block = g_blocks.find(self);
-            if (block != g_blocks.end()) {
-                const auto object = g_objects.find(block->second->object);
-                if (object != g_objects.end()) {
-                    object_ = object->second;
-                }
-            }
-        }
-        if (object_ != nullptr) {
-            object_->active_calls.fetch_add(1u, std::memory_order_acq_rel);
+    HleCallScope() {
+        const std::lock_guard lock(g_call_mutex);
+        if (!g_calls_closing) {
+            ++g_active_calls;
+            entered_ = true;
         }
     }
-
-    ~ObjectCallGuard() {
-        if (object_ == nullptr) {
+    HleCallScope(const HleCallScope&) = delete;
+    HleCallScope& operator=(const HleCallScope&) = delete;
+    ~HleCallScope() {
+        if (!entered_) {
             return;
         }
-        const std::lock_guard lock(g_mutex);
-        object_->active_calls.fetch_sub(1u, std::memory_order_acq_rel);
-        if (object_->active_calls.load(std::memory_order_acquire) == 0) {
-            g_lifecycle_cv.notify_all();
+        {
+            const std::lock_guard lock(g_call_mutex);
+            --g_active_calls;
         }
+        g_call_idle.notify_all();
     }
-
-    ObjectCallGuard(const ObjectCallGuard&) = delete;
-    ObjectCallGuard& operator=(const ObjectCallGuard&) = delete;
+    explicit operator bool() const { return entered_; }
 
 private:
-    std::shared_ptr<GuestObject> object_;
+    bool entered_ = false;
 };
-
-struct StateQueue {
-    std::mutex mutex;
-    std::condition_variable ready;
-    std::deque<std::shared_ptr<GuestObject>> objects;
-};
-
-StateQueue& StateQueueRef() {
-    static StateQueue* queue = new StateQueue;
-    return *queue;
-}
-
-void StateWorkerLoop() {
-    StateQueue& queue = StateQueueRef();
-    for (;;) {
-        std::shared_ptr<GuestObject> object;
-        {
-            std::unique_lock lock(queue.mutex);
-            queue.ready.wait(lock, [&queue] { return !queue.objects.empty(); });
-            object = queue.objects.front();
-            queue.objects.pop_front();
-        }
-        SLuint32 state = 0;
-        SLPlayItf play = nullptr;
-        bool run = false;
-        {
-            const std::lock_guard lock(object->state_mutex);
-            if (!object->state_closed && !object->pending_play_states.empty()) {
-                state = object->pending_play_states.front();
-                object->pending_play_states.pop_front();
-                play = object->play_host;
-                object->state_running = true;
-                run = true;
-            } else {
-                object->states_busy = false;
-                object->state_cv.notify_all();
-            }
-        }
-        if (!run) {
-            continue;
-        }
-        if (play != nullptr) {
-            (*play)->SetPlayState(play, state);
-        }
-        bool requeue = false;
-        {
-            const std::lock_guard lock(object->state_mutex);
-            object->state_running = false;
-            if (object->pending_play_ops > 0) {
-                --object->pending_play_ops;
-            }
-            requeue = !object->state_closed && !object->pending_play_states.empty();
-            if (!requeue) {
-                object->states_busy = false;
-                object->state_cv.notify_all();
-            }
-        }
-        if (requeue) {
-            const std::lock_guard lock(queue.mutex);
-            queue.objects.push_back(object);
-            queue.ready.notify_one();
-        }
-    }
-}
-
-void EnsureStateWorkers() {
-    static std::once_flag once;
-    std::call_once(once, [] {
-        constexpr int kWorkers = 4;
-        for (int i = 0; i < kWorkers; ++i) {
-            std::thread(StateWorkerLoop).detach();
-        }
-    });
-}
-
-bool ValidPlayState(SLuint32 state) {
-    return state == SL_PLAYSTATE_STOPPED || state == SL_PLAYSTATE_PAUSED ||
-           state == SL_PLAYSTATE_PLAYING;
-}
 
 // ---- callbacks -----------------------------------------------------------
 //
@@ -465,19 +394,23 @@ struct CallbackRequest {
 };
 
 GuestCallRunner g_guest_call;
-std::mutex g_callback_mutex;
-std::condition_variable g_callback_ready;
-std::condition_variable g_callback_idle;
-std::deque<CallbackRequest> g_callback_queue;
-std::thread g_callback_thread;
+std::mutex& g_callback_mutex = *new std::mutex();
+std::condition_variable& g_callback_ready = *new std::condition_variable();
+std::condition_variable& g_callback_idle = *new std::condition_variable();
+std::deque<CallbackRequest>& g_callback_queue = *new std::deque<CallbackRequest>();
+std::thread& g_callback_thread = *new std::thread();
 bool g_callback_stopping = false;
 unsigned g_callbacks_running = 0;
 
-// Whether the guest may still be entered with the block a request names.
-bool CallbackStillCurrent(const CallbackRequest& request) {
+// Pins the object and guest block a request names for the whole guest callback.
+std::shared_ptr<GuestObject> PinCallback(const CallbackRequest& request) {
     const std::lock_guard lock(g_mutex);
     const auto block = g_blocks.find(request.itf);
-    return block != g_blocks.end() && block->second->generation == request.generation;
+    if (block == g_blocks.end() || block->second->generation != request.generation) {
+        return nullptr;
+    }
+    const auto object = g_objects.find(block->second->object);
+    return object != g_objects.end() ? object->second : nullptr;
 }
 
 // Runs one callback on the thread the platform called it from.
@@ -503,9 +436,13 @@ bool RunCallbackHere(const CallbackRequest& request) {
         runner = g_guest_call;
         ++g_callbacks_running;
     }
-    if (!CallbackStillCurrent(request)) {
-        const std::lock_guard lock(g_callback_mutex);
-        --g_callbacks_running;
+    const std::shared_ptr<GuestObject> pin = PinCallback(request);
+    if (pin == nullptr) {
+        {
+            const std::lock_guard lock(g_callback_mutex);
+            --g_callbacks_running;
+        }
+        g_callback_idle.notify_all();
         return false;
     }
     if (request.has_event) {
@@ -524,7 +461,6 @@ bool RunCallbackHere(const CallbackRequest& request) {
 void CallbackLoop() {
     for (;;) {
         CallbackRequest request;
-        GuestCallRunner runner;
         {
             std::unique_lock lock(g_callback_mutex);
             g_callback_ready.wait(
@@ -534,19 +470,8 @@ void CallbackLoop() {
             }
             request = g_callback_queue.front();
             g_callback_queue.pop_front();
-            runner = g_guest_call;
         }
-        // The object may have been destroyed between the platform raising the
-        // event and this thread delivering it. The generation tells a block from
-        // a later one that happens to reuse the address.
-        if (!CallbackStillCurrent(request) || !runner) {
-            continue;
-        }
-        if (request.has_event) {
-            runner(request.callback, {request.itf, request.context, request.event}, nullptr);
-        } else {
-            runner(request.callback, {request.itf, request.context}, nullptr);
-        }
+        RunCallbackHere(request);
     }
 }
 
@@ -756,6 +681,8 @@ std::uint32_t CreateObject(Kind kind, SLObjectItf host) {
     object->address = address;
     object->host = host;
     object->kind = kind;
+    object->serial = ++g_object_serial;
+    object->registry_generation = g_registry_generation;
     g_blocks.emplace(address, std::move(block));
     g_objects.emplace(address, std::move(object));
     return address;
@@ -885,14 +812,9 @@ void ObjectRealize(HleCall& call) {
         // that callback carries six arguments this container does not deliver.
         LogOnce("opensles-async", "opensles: async realize not reported to the guest");
     }
-    const SLresult result =
-        (*object->host)->Realize(object->host,
-                                 async != 0 ? SL_BOOLEAN_TRUE : SL_BOOLEAN_FALSE);
-    if (result == SL_RESULT_SUCCESS && async == 0) {
-        const std::lock_guard lock(object->state_mutex);
-        object->object_state = SL_OBJECT_STATE_REALIZED;
-    }
-    call.Return(result);
+    call.Return((*object->host)
+                    ->Realize(object->host,
+                              async != 0 ? SL_BOOLEAN_TRUE : SL_BOOLEAN_FALSE));
 }
 
 void ObjectResume(HleCall& call) {
@@ -902,13 +824,8 @@ void ObjectResume(HleCall& call) {
         return;
     }
     const std::uint32_t async = call.Arg(1);
-    const SLresult result = (*object->host)->Resume(
-        object->host, async != 0 ? SL_BOOLEAN_TRUE : SL_BOOLEAN_FALSE);
-    if (result == SL_RESULT_SUCCESS && async == 0) {
-        const std::lock_guard lock(object->state_mutex);
-        object->object_state = SL_OBJECT_STATE_REALIZED;
-    }
-    call.Return(result);
+    call.Return((*object->host)->Resume(object->host,
+                                        async != 0 ? SL_BOOLEAN_TRUE : SL_BOOLEAN_FALSE));
 }
 
 void ObjectGetState(HleCall& call) {
@@ -918,14 +835,7 @@ void ObjectGetState(HleCall& call) {
         call.Return(SL_RESULT_PARAMETER_INVALID);
         return;
     }
-    const SLresult result = (*object->host)->GetState(object->host, state);
-    if (result == SL_RESULT_SUCCESS) {
-        const std::lock_guard lock(object->state_mutex);
-        if (!object->state_closed) {
-            object->object_state = *state;
-        }
-    }
-    call.Return(result);
+    call.Return((*object->host)->GetState(object->host, state));
 }
 
 void ObjectGetInterface(HleCall& call) {
@@ -1006,7 +916,6 @@ void ObjectAbortAsyncOperation(HleCall& call) {
 
 void ObjectDestroy(HleCall& call) {
     std::shared_ptr<GuestObject> object;
-    std::vector<std::uint32_t> blocks;
     {
         const std::lock_guard lock(g_mutex);
         const auto found = g_objects.find(call.Arg(0));
@@ -1020,32 +929,9 @@ void ObjectDestroy(HleCall& call) {
         // arrives during Destroy finds no block and is dropped, and a guest that
         // keeps calling through a stale pointer gets PARAMETER_INVALID instead of
         // a jump into reused memory.
-        blocks.push_back(object->address);
         g_blocks.erase(object->address);
         for (const auto& entry : object->interfaces) {
-            blocks.push_back(entry.second->address);
             g_blocks.erase(entry.second->address);
-        }
-    }
-    {
-        std::unique_lock lock(g_mutex);
-        g_lifecycle_cv.wait(lock, [&object] {
-            return object->active_calls.load(std::memory_order_acquire) == 0;
-        });
-    }
-    {
-        std::unique_lock lock(object->state_mutex);
-        object->state_closed = true;
-        object->pending_play_states.clear();
-        object->pending_play_ops = 0;
-        object->state_cv.wait(lock, [&object] { return !object->state_running; });
-    }
-    if (object->host != nullptr) {
-        (*object->host)->Destroy(object->host);
-    }
-    if (g_registry != nullptr) {
-        for (const std::uint32_t block : blocks) {
-            g_registry->ReleaseData(block);
         }
     }
     call.Return(SL_RESULT_SUCCESS);
@@ -1162,6 +1048,7 @@ bool TranslateInterfaces(HleCall& call, std::uint32_t count, std::uint32_t ids_a
 // is rebuilt here, and an object reference (the output mix) is translated from a
 // guest block into the platform object it stands for.
 struct TranslatedData {
+    std::shared_ptr<GuestObject> mix_owner;
     SLDataLocator_AndroidSimpleBufferQueue simple{};
     SLDataLocator_AndroidBufferQueue android{};
     SLDataLocator_BufferQueue plain{};
@@ -1315,6 +1202,7 @@ bool TranslateData(HleCall& call, std::uint32_t guest, bool is_sink, TranslatedD
             if (mix == nullptr || mix->kind != Kind::OutputMix || mix->host == nullptr) {
                 return false;
             }
+            data->mix_owner = mix;
             data->mix.locatorType = type;
             data->mix.outputMix = mix->host;
             *locator = &data->mix;
@@ -1430,29 +1318,35 @@ void EngineCreateAudioPlayer(HleCall& call) {
         return;
     }
     if (source.pLocator == &source_data.file || source.pLocator == &source_data.uri) {
-        LogOnce("opensles-media-player", "opensles: platform player for a media file");
-    } else if (LogAllowed("opensles-player", 1)) {
-        // The leading fields of SLDataFormat_PCM and SLAndroidDataFormat_PCM_EX
-        // agree, so either one reads as the same format here.
-        const auto* pcm = static_cast<const SLDataFormat_PCM*>(source.pFormat);
-        std::uint32_t buffers = 0;
-        if (source.pLocator == &source_data.simple) {
-            buffers = source_data.simple.numBuffers;
-        } else if (source.pLocator == &source_data.android) {
-            buffers = source_data.android.numBuffers;
-        } else if (source.pLocator == &source_data.plain) {
-            buffers = source_data.plain.numBuffers;
-        }
-        if (pcm != nullptr) {
-            ARMBAT_LOG_INFO("Armbat",
-                            "opensles: platform player %u Hz %u ch %u-bit, %u buffers, "
-                            "%u interfaces",
-                            static_cast<unsigned>(pcm->samplesPerSec / 1000),
-                            static_cast<unsigned>(pcm->numChannels),
-                            static_cast<unsigned>(pcm->bitsPerSample),
-                            static_cast<unsigned>(buffers),
-                            static_cast<unsigned>(ids.size()));
-        }
+        static std::once_flag first_media;
+        std::call_once(first_media, [] {
+            ARMBAT_LOG_INFO("Armbat", "opensles: platform player for a media file");
+        });
+    } else {
+        static std::once_flag first_player;
+        std::call_once(first_player, [&] {
+            // The leading fields of SLDataFormat_PCM and SLAndroidDataFormat_PCM_EX
+            // agree, so either one reads as the same format here.
+            const auto* pcm = static_cast<const SLDataFormat_PCM*>(source.pFormat);
+            std::uint32_t buffers = 0;
+            if (source.pLocator == &source_data.simple) {
+                buffers = source_data.simple.numBuffers;
+            } else if (source.pLocator == &source_data.android) {
+                buffers = source_data.android.numBuffers;
+            } else if (source.pLocator == &source_data.plain) {
+                buffers = source_data.plain.numBuffers;
+            }
+            if (pcm != nullptr) {
+                ARMBAT_LOG_INFO("Armbat",
+                                "opensles: platform player %u Hz %u ch %u-bit, %u buffers, "
+                                "%u interfaces",
+                                static_cast<unsigned>(pcm->samplesPerSec / 1000),
+                                static_cast<unsigned>(pcm->numChannels),
+                                static_cast<unsigned>(pcm->bitsPerSample),
+                                static_cast<unsigned>(buffers),
+                                static_cast<unsigned>(ids.size()));
+            }
+        });
     }
     call.Return(AdoptObject(Kind::Player, host, call, out));
 }
@@ -1601,65 +1495,19 @@ bool SetCallback(std::uint32_t self, std::uint32_t callback, std::uint32_t conte
 
 void PlaySetPlayState(HleCall& call) {
     const SLPlayItf play = InterfaceOf<SLPlayItf>(call.Arg(0), kKeyPlay);
-    const std::shared_ptr<GuestObject> object = ResolveObject(call.Arg(0));
-    if (play == nullptr || object == nullptr) {
+    if (play == nullptr) {
         call.Return(SL_RESULT_PARAMETER_INVALID);
         return;
     }
-    const SLuint32 state = call.Arg(1);
-    if (!ValidPlayState(state)) {
-        call.Return(SL_RESULT_PARAMETER_INVALID);
-        return;
-    }
-    bool queued = false;
-    {
-        const std::lock_guard lock(object->state_mutex);
-        if (object->state_closed) {
-            call.Return(SL_RESULT_PARAMETER_INVALID);
-            return;
-        }
-        if (object->object_state != SL_OBJECT_STATE_REALIZED) {
-            call.Return(SL_RESULT_PRECONDITIONS_VIOLATED);
-            return;
-        }
-        object->play_host = play;
-        object->pending_play_states.push_back(state);
-        object->requested_play_state = state;
-        ++object->pending_play_ops;
-        if (!object->states_busy) {
-            object->states_busy = true;
-            queued = true;
-        }
-    }
-    if (queued) {
-        EnsureStateWorkers();
-        StateQueue& queue = StateQueueRef();
-        const std::lock_guard lock(queue.mutex);
-        queue.objects.push_back(object);
-        queue.ready.notify_one();
-    }
-    call.Return(SL_RESULT_SUCCESS);
+    call.Return((*play)->SetPlayState(play, call.Arg(1)));
 }
 
 void PlayGetPlayState(HleCall& call) {
     const SLPlayItf play = InterfaceOf<SLPlayItf>(call.Arg(0), kKeyPlay);
-    const std::shared_ptr<GuestObject> object = ResolveObject(call.Arg(0));
     std::uint32_t* state = OutU32(call, call.Arg(1));
-    if (play == nullptr || object == nullptr || state == nullptr) {
+    if (play == nullptr || state == nullptr) {
         call.Return(SL_RESULT_PARAMETER_INVALID);
         return;
-    }
-    {
-        const std::lock_guard lock(object->state_mutex);
-        if (object->state_closed) {
-            call.Return(SL_RESULT_PARAMETER_INVALID);
-            return;
-        }
-        if (object->pending_play_ops > 0) {
-            *state = object->requested_play_state;
-            call.Return(SL_RESULT_SUCCESS);
-            return;
-        }
     }
     call.Return((*play)->GetPlayState(play, state));
 }
@@ -1913,10 +1761,11 @@ void QueueEnqueue(HleCall& call) {
     if (KeyIs(block->key, kKeyAndroidBufferQueue)) {
         const auto queue = static_cast<SLAndroidSimpleBufferQueueItf>(block->host);
         const SLresult result = (*queue)->Enqueue(queue, data, size);
-        if (LogAllowed("opensles-enqueue", 1)) {
+        static std::once_flag first_buffer;
+        std::call_once(first_buffer, [size, result] {
             ARMBAT_LOG_INFO("Armbat", "opensles: first buffer of %u bytes, result %u",
                             static_cast<unsigned>(size), static_cast<unsigned>(result));
-        }
+        });
         call.Return(result);
         return;
     }
@@ -2537,14 +2386,105 @@ void SlCreateEngine(HleCall& call) {
 
 }  // namespace
 
+// Destroys host objects in dependency order while the registry and arena live;
+// stragglers releasing later see a null or newer registry and only destroy host.
+void ShutdownOpensles(HleRegistry& registry) {
+    const std::lock_guard lifecycle(g_lifecycle_mutex);
+    {
+        const std::lock_guard lock(g_mutex);
+        if (g_registry != &registry) {
+            return;
+        }
+    }
+    StopGuestCallThread();
+    {
+        std::unique_lock lock(g_callback_mutex);
+        g_callback_stopping = true;
+        g_callback_queue.clear();
+        g_callback_ready.notify_all();
+        g_callback_idle.wait(lock, [] { return g_callbacks_running == 0; });
+    }
+    {
+        std::unique_lock lock(g_call_mutex);
+        g_calls_closing = true;
+        g_call_idle.wait(lock, [] { return g_active_calls == 0; });
+    }
+    std::vector<std::shared_ptr<GuestObject>> objects;
+    std::vector<std::uint32_t> vtables;
+    std::vector<std::uint32_t> blocks;
+    {
+        const std::lock_guard lock(g_mutex);
+        objects.reserve(g_objects.size());
+        for (const auto& entry : g_objects) {
+            objects.push_back(entry.second);
+            blocks.push_back(entry.second->address);
+            for (const auto& interface : entry.second->interfaces) {
+                if (interface.second != nullptr) {
+                    blocks.push_back(interface.second->address);
+                }
+            }
+        }
+        g_objects.clear();
+        g_blocks.clear();
+        vtables.reserve(g_vtables.size());
+        for (const auto& entry : g_vtables) {
+            vtables.push_back(entry.second);
+        }
+        g_vtables.clear();
+    }
+    const auto rank = [](Kind kind) {
+        switch (kind) {
+            case Kind::Player:
+            case Kind::Recorder:
+                return 0;
+            case Kind::OutputMix:
+                return 1;
+            case Kind::Engine:
+                return 2;
+        }
+        return 3;
+    };
+    std::sort(objects.begin(), objects.end(),
+              [&rank](const std::shared_ptr<GuestObject>& left,
+                      const std::shared_ptr<GuestObject>& right) {
+                  const int left_rank = rank(left->kind);
+                  const int right_rank = rank(right->kind);
+                  if (left_rank != right_rank) {
+                      return left_rank < right_rank;
+                  }
+                  return left->serial > right->serial;
+              });
+    for (const auto& object : objects) {
+        object->DestroyHost();
+    }
+    {
+        const std::lock_guard lock(g_mutex);
+        for (const std::uint32_t address : blocks) {
+            registry.ReleaseData(address);
+        }
+        for (const std::uint32_t address : vtables) {
+            registry.ReleaseData(address);
+        }
+        if (g_registry == &registry) {
+            g_registry = nullptr;
+        }
+    }
+    objects.clear();
+}
+
 void SetGuestCallRunner(GuestCallRunner runner) {
     std::unique_lock lock(g_callback_mutex);
     const bool closing = !runner;
     g_guest_call = std::move(runner);
     if (closing) {
-        // A queue callback may be inside guest code on a platform thread right
-        // now; the arena it runs on is about to go away.
+        g_callback_stopping = true;
+        g_callback_queue.clear();
+        g_callback_ready.notify_all();
+        // A callback may be inside guest code on a platform thread right now;
+        // the arena it runs on is about to go away.
         g_callback_idle.wait(lock, [] { return g_callbacks_running == 0; });
+    } else {
+        g_callback_stopping = false;
     }
 }
 
@@ -2578,6 +2518,7 @@ void StopGuestCallThread() {
         // thread or queue another callback, including a detached one that is
         // still finishing its last event.
         g_callback_stopping = true;
+        g_callback_ready.notify_all();
         if (!g_callback_thread.joinable()) {
             return;
         }
@@ -2589,26 +2530,42 @@ void StopGuestCallThread() {
             thread = std::move(g_callback_thread);
             joined = true;
         }
-        g_callback_ready.notify_all();
     }
     if (joined) {
         thread.join();
-        const std::lock_guard lock(g_callback_mutex);
-        g_callback_stopping = false;
     }
 }
 
 void RegisterOpenslesFunctions(HleRegistry& registry) {
-    g_registry = &registry;
+    const std::lock_guard lifecycle(g_lifecycle_mutex);
+    {
+        const std::lock_guard lock(g_mutex);
+        g_registry = &registry;
+        g_registry_generation = ++g_registry_serial;
+    }
+    {
+        const std::lock_guard lock(g_call_mutex);
+        g_calls_closing = false;
+    }
     auto add = [&registry](const char* name, HleFunction function) {
-        if (std::strcmp(name, "sl.object.Destroy") == 0 ||
-            std::strcmp(name, "slCreateEngine") == 0 ||
-            std::strcmp(name, "sl.unsupported") == 0) {
+        const bool engine_create = std::strcmp(name, "slCreateEngine") == 0;
+        const bool unsupported = std::strcmp(name, "sl.unsupported") == 0;
+        if (unsupported) {
             registry.Add(name, std::move(function));
             return;
         }
-        registry.Add(name, [function = std::move(function)](HleCall& call) {
-            ObjectCallGuard guard(call.Arg(0));
+        registry.Add(name, [function = std::move(function), engine_create](HleCall& call) {
+            HleCallScope scope;
+            if (!scope) {
+                call.Return(static_cast<std::uint32_t>(SL_RESULT_PRECONDITIONS_VIOLATED));
+                return;
+            }
+            // Keep the host object alive for the whole platform call; Destroy
+            // erases the maps and lets the last reference release it.
+            std::shared_ptr<GuestObject> keep;
+            if (!engine_create) {
+                keep = ResolveObject(call.Arg(0));
+            }
             function(call);
         });
     };
@@ -2619,7 +2576,7 @@ void RegisterOpenslesFunctions(HleRegistry& registry) {
     // platform itself answers for a method it does not implement, and it keeps a
     // caller from trusting out-parameters nobody wrote.
     add("sl.unsupported",
-                 [](HleCall& call) { call.Return(SL_RESULT_FEATURE_UNSUPPORTED); });
+        [](HleCall& call) { call.Return(SL_RESULT_FEATURE_UNSUPPORTED); });
 
     add("sl.object.Realize", ObjectRealize);
     add("sl.object.Resume", ObjectResume);
