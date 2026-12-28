@@ -132,8 +132,7 @@ class Library(private val context: Context) {
         // downloaded cache can be put in place by hand.
         GuestStorage.ensure(parsed.packageName)
         // The first launch would otherwise spend seconds rewriting the dex.
-        // Build the same cache now, while the user is still looking at the
-        // library, and let a launch that happens sooner wait on its lock.
+        // A launch that happens sooner builds it in its own foreground process.
         prewarm(target, parsed.packageName, parsed.targetSdk)
         return inspect(target.absolutePath)?.let { Import.Added(it) } ?: Import.Unreadable
     }
@@ -151,6 +150,7 @@ class Library(private val context: Context) {
                     obb,
                     legacyWebView = targetSdk < 18,
                     legacySparseArrays = GuestDex.wantsLegacySparseArrays(targetSdk),
+                    background = true,
                 )
             }.onFailure {
                 ArmbatLog.w("Armbat", "dex prewarm: $it")
@@ -163,10 +163,11 @@ class Library(private val context: Context) {
      *
      * A launch builds that cache itself, and a container update changes its key,
      * so the first launch after an update spends the whole rewrite in front of
-     * the user. The same work done here, on a thread of its own, is invisible:
-     * the launch path waits on the per-archive lock and finds the result ready.
-     * A cached archive costs a few stats, so the pass is cheap when nothing
-     * changed.
+     * the user. The same work done here, on a thread of its own, is invisible
+     * when the user waits: a launch that starts sooner builds the cache in its
+     * own foreground process and publishes it first, and the background pass
+     * drops its copy. A cached archive costs a few stats, so the pass is cheap
+     * when nothing changed.
      */
     fun warm(apps: List<ApkInfo>) {
         if (!warming.compareAndSet(false, true)) {
@@ -184,6 +185,7 @@ class Library(private val context: Context) {
                             GuestStorage.obbDir(app.packageName),
                             legacyWebView = app.targetSdk < 18,
                             legacySparseArrays = GuestDex.wantsLegacySparseArrays(app.targetSdk),
+                            background = true,
                         )
                     }.onFailure {
                         ArmbatLog.w("Armbat", "dex warm ${app.packageName}: $it")
