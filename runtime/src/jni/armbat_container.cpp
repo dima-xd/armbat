@@ -1,4 +1,5 @@
-﻿#include <jni.h>
+﻿#include "../hle/rio_options.h"
+#include <jni.h>
 
 #include <android/asset_manager_jni.h>
 #include <android/log.h>
@@ -1431,6 +1432,17 @@ Java_dev_armbat_GuestNatives_rioPad(JNIEnv* /*env*/, jobject /*self*/, jboolean 
                                     jint keys) {
     return static_cast<jint>(armbat::RioPad(on == JNI_TRUE, lx, ly, rx, ry, lt, rt,
                                             static_cast<std::uint32_t>(keys)));
+}
+
+// The settings inside the game's own Options menu (rio_options.h).
+extern "C" JNIEXPORT void JNICALL
+Java_dev_armbat_GuestNatives_rioOptions(JNIEnv* env, jobject /*self*/, jstring table) {
+    const char* text = table != nullptr ? env->GetStringUTFChars(table, nullptr) : nullptr;
+    if (text != nullptr) { rio_options::Set(text); env->ReleaseStringUTFChars(table, text); }
+}
+extern "C" JNIEXPORT jint JNICALL
+Java_dev_armbat_GuestNatives_rioOptionsTake(JNIEnv* /*env*/, jobject /*self*/) {
+    return static_cast<jint>(rio_options::Take());
 }
 
 // The mod menu: a command for the game, the state of the switches, and what the

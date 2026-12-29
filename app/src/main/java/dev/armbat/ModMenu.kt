@@ -241,7 +241,6 @@ class ModMenu(private val activity: Activity, private val host: Host) {
             bit("💡", "Lampposts tip over", 20),
             key("👥", "Street scenes", "4117"),
             key("🚓", "Police rules", "4125"),
-            bit("🏠", "Streets load between the pictures", 23),
         ),
         "Sound and screen" to listOf(
             file("🔊", "Clearer sound", "rio_sound", "0", null),
@@ -319,6 +318,102 @@ class ModMenu(private val activity: Activity, private val host: Host) {
         Item("↻", "Colours and shadows as made") { runCatching { put("rio_look", null) }; host.toast("Back to normal"); reopen() },
         Item("↻", "Restart game", ask = true) { host.restart() },
     )
+
+    // ---- the same settings inside the game's own Options menu (29 Dec: "move it from mod menu to there", "more easy to understand"); its page asks through rio_options.h ----
+
+    /** One row of that page. set gets the place in the list. */
+    private class Choice(val name: String, val list: List<String>, val now: () -> Int, val set: (Int) -> Unit)
+    private fun of(name: String, now: () -> String, vararg all: Pair<String, String>, set: (String) -> Unit) = Choice(name, all.map { it.first }, { maxOf(0, all.indexOfFirst { same(it.second, now()) }) }) { set(all[it].second) }
+    private fun keyed(name: String, key: String, vararg all: Pair<String, String>) = of(name, { tuned(key) }, *all) { tune(mapOf(key to it)) }
+    private fun looked(name: String, which: Int, vararg all: Pair<String, String>) = of(name, { looks()[which] }, *all) { looks(which, it) }
+    private fun news(name: String, which: List<Part>, off: String = "Original", on: String = "New") = Choice(name, listOf(on, off), { if (which.all { it.isNew() }) 0 else 1 }) { n -> which.forEach { it.set(n == 0) }; if (which.any { it.later }) host.toast("$name: after a restart") }
+    private fun named(vararg names: String) = parts.flatMap { it.second }.filter { it.name in names }.also { check(it.size == names.size) { "part missing: ${names.toList()}" } }
+    private fun onOff(name: String, now: () -> Boolean, set: (Boolean) -> Unit) = Choice(name, listOf("On", "Off"), { if (now()) 0 else 1 }) { set(it == 0) }
+    /** Does something, and only when pressed a second time within five seconds. */
+    private var sure = ""; private var sureAt = 0L
+    private fun act(name: String, does: String, run: () -> Unit) = Choice(name, listOf(does, "Press again"), { if (sure == name && System.nanoTime() - sureAt < 5_000_000_000L) 1 else 0 }) { n ->
+        if (n == 1) { sure = name; sureAt = System.nanoTime() } else { val yes = sure == name && System.nanoTime() - sureAt < 5_000_000_000L; sure = ""; if (yes) run() }
+    }
+
+    /** Which preset suits this device: memory and the fastest core, looked at once when Auto is chosen. Nothing changes by itself afterwards. */
+    private fun fitting(): Quality {
+        val memory = android.app.ActivityManager.MemoryInfo().also { (activity.getSystemService(Context.ACTIVITY_SERVICE) as android.app.ActivityManager).getMemoryInfo(it) }.totalMem / 1e9
+        val fastest = (0 until Runtime.getRuntime().availableProcessors()).maxOfOrNull { runCatching { File("/sys/devices/system/cpu/cpu$it/cpufreq/cpuinfo_max_freq").readText().trim().toInt() }.getOrDefault(0) } ?: 0
+        val ghz = fastest / 1e6
+        return qualities[when { memory < 4.5 || (fastest > 0 && ghz < 2.25) -> 0; memory < 6.5 || (fastest > 0 && ghz < 2.7) -> 1; memory < 11 || (fastest > 0 && ghz < 3.2) -> 2; else -> 3 }]
+    }
+    private fun preset(n: Int) { val auto = n == qualities.size; prefs.edit().putBoolean("auto", auto).apply(); quality(if (auto) fitting() else qualities[n % qualities.size]) }
+    private fun presetNow(): Int { val q = qualities.indexOf(quality()); return if (q < 0) qualities.size + 1 else if (prefs.getBoolean("auto", false) && qualities[q] == fitting()) qualities.size else q }
+
+    private val chapters: List<Pair<String, List<Choice>>> by lazy { listOf(
+        "Graphics" to listOf(
+            Choice("Quality", qualities.map { it.name } + "Auto" + "My own", ::presetNow) { n -> if (n <= qualities.size) preset(n) else preset(0) },
+            of("Sharpness", { picture()[0] }, "40 %" to "0.4", "50 %" to "0.5", "60 %" to "0.6", "70 %" to "0.7", "80 %" to "0.8", "90 %" to "0.9", "100 %" to "1.0") { picture(it, picture()[1]) },
+            Choice("Frame rate", rates.map { it.first }, { maxOf(0, rates.indexOfFirst { it.second == (text("rio_fps")?.toFloatOrNull() ?: 0f) }) }) { n -> rates[n].second.let { host.frameRate(if (it == 0f) null else it.toInt()) } },
+            of("View distance", { tuned("92") }, "120 m" to "12000", "220 m" to "22000", "300 m" to "30000", "450 m" to "45000", "600 m" to "60000", "900 m" to "90000", "1600 m" to "160000") { tune(mapOf("92" to it, "96" to "${maxOf(120000, it.toInt() * 2)}")) },
+            news("Shadows", named("City shadows that move", "People and car shadows", "Lamppost shadows"), "Simple", "Full"),
+            onOff("Show fps", { prefs.getBoolean("meter_fps", false) }) { prefs.edit().putBoolean("meter_fps", it).apply(); meter() },
+        ),
+        "Colours" to listOf(
+            looked("Colours", 0, "Original" to "0", "Rich" to "1", "Vivid" to "1.8"),
+            looked("Brightness", 2, "70 %" to "0.7", "80 %" to "0.8", "90 %" to "0.9", "100 %" to "1", "110 %" to "1.1", "120 %" to "1.2", "130 %" to "1.3"),
+            looked("Contrast", 3, "80 %" to "0.8", "90 %" to "0.9", "100 %" to "1", "110 %" to "1.1", "120 %" to "1.2", "130 %" to "1.3"),
+            looked("Warmth", 5, "Cold" to "-1", "Cool" to "-0.5", "Normal" to "0", "Warm" to "0.5", "Hot" to "1"),
+            looked("Dark shadows", 6, "Light" to "0.6", "Normal" to "1", "Dark" to "1.35"),
+            looked("Haze far away", 7, "Thick" to "0", "Light" to "0.5", "None" to "1"),
+        ),
+        "People and cars" to listOf(
+            of("How many", { text("rio_budget") ?: "100" }, "25 %" to "25", "50 %" to "50", "75 %" to "75", "100 %" to "100", "125 %" to "125", "150 %" to "150", "Original" to "-1") { put("rio_budget", it) },
+            news("Car models", named("Rounder tyres and cars", "Sharper car pictures", "Lights and grilles in 3D")),
+            looked("Car paint", 1, "Original" to "0", "Shiny" to "1", "Showroom" to "2"),
+            news("People", named("More variety", "People who stand and lie", "People turn smoothly", "Street scenes")),
+            news("Traffic", named("Cars, people appear", "Drivers choose their roads", "Cars go round what stands", "Lanes")),
+            news("Police", named("Police rules")),
+        ),
+        "World" to listOf(
+            Choice("Weather", weathers.map { if (it.second == "off") "Off" else it.first }, { maxOf(0, weathers.indexOfFirst { it.second == text("rio_weather") }) }) { put("rio_weather", weathers[it].second) },
+            news("Day and night light", named("Light of the day and night")),
+            news("Trees", named("Trees further away"), "Near", "Far"),
+            news("Lampposts", named("Lampposts tip over"), "Fixed", "Can fall over"),
+            news("Buses and planes", named("Buses, planes, helicopters")),
+            of("Sound", { text("rio_sound") ?: "1" }, "Original" to "0", "Clear" to "1", "More bass" to "2") { put("rio_sound", it) },
+        ),
+        "Controls" to listOf(
+            keyed("Camera speed", "4102", "50 %" to "0.5", "70 %" to "0.7", "80 %" to "0.8", "90 %" to "0.9", "100 %" to "0", "110 %" to "1.1", "120 %" to "1.2", "135 %" to "1.35", "150 %" to "1.5", "200 %" to "2"),
+            news("Aim", named("Aim and mark")),
+            news("Camera", named("Camera stays where you look"), "Original", "Stays where you look"),
+            news("Walking", named("Walking, running, turning", "Climb while running")),
+            keyed("Driving", "4099", "Weight" to "0", "A little weight" to "0.5", "Original" to "-1"),
+            of("Joystick", { text("rio_stick") ?: "0" }, "Original" to "0", "Plain" to "1") { put("rio_stick", if (it == "1") "1" else null); StickOverlay.choose() },
+        ),
+        "Everything" to listOf(
+            Choice("Style", listOf("Revival", "Vanilla 2011"), { if (vanilla) 1 else 0 }) { vanilla(it == 1) },
+            act("Default settings", "Press") { defaults() },
+            act("Restart the game", "Press") { host.restart() },
+        ),
+    ) }
+    /** As it was made: every change of ours on, the preset that suits the device, plain colours, normal controls. */
+    private fun defaults() {
+        runCatching {
+            parts.flatMap { it.second }.filter { !it.isNew() }.forEach { it.set(true) }
+            put("rio_look", null); put("rio_weather", null); put("rio_sound", null); put("rio_stick", null); StickOverlay.choose(); tune(mapOf("4102" to "0", "4099" to "0")); host.frameRate(null); preset(qualities.size)
+        }
+        host.toast("Everything as it was made. Restart to see all of it")
+    }
+    private var optionsSent = ""
+    private val optionsBeat = object : Runnable { override fun run() { if (activity.isFinishing || activity.isDestroyed) return; options(); ui.postDelayed(this, 350) } }
+    fun watch(on: Boolean) { ui.removeCallbacks(optionsBeat); if (on) ui.postDelayed(optionsBeat, 350) }
+    /** Called about three times a second while the game is on the screen: does what was chosen in the game's menu and tells it how things are now. */
+    fun options() {
+        val table = runCatching {
+            var said: Int
+            while (true) { said = GuestNatives.rioOptionsTake(); if (said < 0) break
+                val one = chapters.getOrNull(said shr 16)?.second?.getOrNull(said shr 8 and 255) ?: continue
+                ArmbatLog.i("RioMenu", "options: ${one.name} -> ${one.list.getOrNull(said and 255)}"); runCatching { one.set(said and 255) }.onFailure { host.toast("Could not save it") } }
+            chapters.joinToString("") { (name, all) -> "P\t$name\n" + all.joinToString("") { "R\t${it.name}\t${it.now()}\t${it.list.joinToString("|")}\n" } }
+        }.getOrElse { ArmbatLog.w("RioMenu", "options: $it"); return }
+        if (table != optionsSent) { optionsSent = table; runCatching { GuestNatives.rioOptions(table) } }
+    }
 
     private fun saves(): List<File> = activity.filesDir.walkTopDown().onEnter { it.name != "mod_backup" }
         .filter { it.isFile && it.name.endsWith(".sav") }.toList()
@@ -682,7 +777,7 @@ class ModMenu(private val activity: Activity, private val host: Host) {
 
     fun toggleOpen() { if (isOpen) close() else { if (inCamera) toggle(FREECAM, false); open() } }
 
-    private fun reopen() { ui.post { close(); open() } }
+    private fun reopen() { if (isOpen) ui.post { close(); open() } }
 
     fun open() {
         if (isOpen || activity.isFinishing) return

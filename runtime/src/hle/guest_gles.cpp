@@ -8,6 +8,7 @@
 #include "rio_umbrella.h"
 #include "rio_posts.h"
 #include "rio_parts.h"
+#include "rio_options.h"
 #include "rio_walls.h"
 #include <dynarmic/interface/A32/config.h>
 #include "rio_roofs.h"
@@ -4954,6 +4955,14 @@ void RegisterGlesFunctions(HleRegistry& registry) {
                 std::memcpy(raw, &value, 8);
             }
             ARMBAT_LOG_INFO("RioClock", "restore %.2f h", saved / 3600000.0);
+            return;
+        }
+        if (call.Arg(0) == 0x52490040u) {                      // the game's Options menu asks (rio_options.h)
+            std::byte* raw = call.Mapped(call.Arg(1), 256);
+            if (raw != nullptr) {
+                char ask[257] = {}; std::memcpy(ask, raw, 256); const std::string say = rio_options::Ask(ask);
+                const std::size_t n = std::min<std::size_t>(say.size(), 255); std::memcpy(raw, say.data(), n); raw[n] = std::byte{0};
+            }
             return;
         }
         if (call.Arg(0) == 0x52490009u) {

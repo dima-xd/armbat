@@ -152,7 +152,7 @@ class GuestActivity : ComponentActivity() {
             mods = ModMenu(this, modHost)
             window.decorView.postDelayed({ modButton() }, 1500)
             window.decorView.postDelayed({ if (mods?.firstHint() == true) toast("MOD menu: press volume down 3 times") }, 6000)
-            window.decorView.postDelayed({ mods?.meter(); mods?.doors() }, 2500)
+            window.decorView.postDelayed({ mods?.meter(); mods?.doors(); mods?.watch(true) }, 2500)
             window.decorView.postDelayed({ StickOverlay.attach(this) }, 1500)
             gamepad.start()
         }
@@ -318,6 +318,7 @@ class GuestActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        mods?.watch(true)
         ArmbatLog.i(TAG, "host resume")
         guest.resume()
         hideSystemBars()
@@ -427,6 +428,7 @@ class GuestActivity : ComponentActivity() {
     }
 
     override fun onPause() {
+        mods?.watch(false)
         ArmbatLog.i(TAG, "host pause")
         gamepad.release()
         guest.pause()

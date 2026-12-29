@@ -350,6 +350,10 @@ internal object GuestNatives {
     /** How full the streets may be: once a frame, on the frame thread, with the time a frame should take in ms. */
     external fun rioBudget(target: Float)
 
+    /** The settings inside the game's own Options menu: what there is (rio_options.h), and what was chosen there: section, row, which in 8 bits each, -1 = nothing. */
+    external fun rioOptions(table: String)
+    external fun rioOptionsTake(): Int
+
     /** Mod menu: one command for the game, run on its next frame (numbers in tools/mod/mod.c). */
     external fun rioMenuCommand(id: Int, a: Float, b: Float, c: Float, name: String?)
 
