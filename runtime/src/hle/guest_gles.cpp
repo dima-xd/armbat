@@ -3297,6 +3297,11 @@ void RioWallsFrame() {                                            // files/rio_h
     Dynarmic::A32::revival_hidden = on != 0 ? +[](const unsigned char* frustum, const float* box) { return RioWalls().Hidden(frustum, box); } : nullptr;
     static int turn = 0;
     if (++turn % 5 == 0 && pictures > 0) ARMBAT_LOG_INFO("RioWalls", "a picture: %d pieces, %d behind walls, %d walls drawn, %.2f ms", w.asked / pictures, w.left_out / pictures, w.drawn, w.spent * 1000 / pictures);
+    if (static int told = 0; w.looks > 0 && told < 3 && turn % 5 == 0) {
+        ++told; const float* f = w.seen_from;
+        ARMBAT_LOG_INFO("RioWalls", "camera %.0f %.0f %.0f, view %.3f %.3f %.3f %.3f | %.3f %.3f %.3f %.3f | %.3f %.3f %.3f %.3f | %.1f %.1f %.1f %.3f", f[0], f[1], f[2], f[3], f[4], f[5], f[6], f[7], f[8], f[9], f[10], f[11], f[12], f[13], f[14], f[15], f[16], f[17], f[18]);
+        ARMBAT_LOG_INFO("RioWalls", "lens %.3f %.3f %.3f %.3f | %.3f %.3f %.3f %.3f | %.3f %.3f %.3f %.3f | %.3f %.3f %.3f %.3f, %d looks", f[19], f[20], f[21], f[22], f[23], f[24], f[25], f[26], f[27], f[28], f[29], f[30], f[31], f[32], f[33], f[34], w.looks);
+    }
     if (turn % 5 == 0) { w.asked = w.left_out = pictures = 0; w.spent = 0; }
 }
 void RioLightForget(unsigned int target, int level) {             // the game itself loads something into the texture that is bound

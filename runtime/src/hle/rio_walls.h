@@ -20,7 +20,7 @@ struct Walls {
     float m[16] = {};
     float raw[kH][kW], near[kH][kW], block[(kH + 3) / 4][kW / 4];            // 1 / distance: raw, shrunk by one, smallest of 4 x 4
     bool good = false;
-    int drawn = 0, asked = 0, left_out = 0;
+    int drawn = 0, asked = 0, left_out = 0, looks = 0;
     double spent = 0;
 
     bool Read(const char* path) {                                            // "RIOW", n, 1025 starts, n triangles
@@ -50,13 +50,15 @@ struct Walls {
             for (int x = l; x <= r; ++x, u += ux, v += vx, w += wx) if (u >= 0 && v >= 0 && u + v <= 1 && w > line[x]) line[x] = w;
         }
     }
-    void Look(const float* place, const float* view, const float* lens) {    // both 4 x 4, points as rows from the left, as glitch keeps them
+    static bool One(float v) { return std::fabs(std::fabs(v) - 1) < 1e-4f; }
+    void Look(const float* place, const float* view, const float* lens) {    // both 4 x 4
         std::memcpy(seen_from, place, 12); std::memcpy(seen_from + 3, view, 64); std::memcpy(seen_from + 19, lens, 64);
-        for (int i = 0; i < 4; ++i) for (int j = 0; j < 4; ++j) { float s = 0; for (int k = 0; k < 4; ++k) s += view[i * 4 + k] * lens[k * 4 + j]; m[i * 4 + j] = s; }
         std::memset(raw, 0, sizeof raw);
-        drawn = 0; good = false;
+        drawn = 0; good = false; ++looks;
+        const bool rows = One(lens[11]) && lens[15] == 0, columns = !rows && One(lens[14]) && lens[15] == 0;       // the lens tells which way round the numbers are kept
+        if (!rows && !columns) return;                                       // not a picture with depth: nothing is hidden
+        for (int i = 0; i < 4; ++i) for (int j = 0; j < 4; ++j) { float s = 0; for (int k = 0; k < 4; ++k) s += rows ? view[i * 4 + k] * lens[k * 4 + j] : view[k * 4 + i] * lens[j * 4 + k]; m[i * 4 + j] = s; }
         for (int i = 0; i < 16; ++i) if (!std::isfinite(m[i])) return;
-        if (!(std::fabs(lens[11]) > 0.5f) || lens[15] != 0) return;          // not a picture with depth: nothing is hidden
         const auto cell = [](float v) { return std::clamp(static_cast<int>(std::floor((v - kLow) / kCell)), 0, kSide - 1); };
         const int x0 = cell(place[0] - kReach), x1 = cell(place[0] + kReach), y0 = cell(place[1] - kReach), y1 = cell(place[1] + kReach);
         for (int cy = y0; cy <= y1; ++cy) for (int cx = x0; cx <= x1; ++cx) for (std::uint32_t i = start[cy * kSide + cx]; i < start[cy * kSide + cx + 1]; ++i) {
@@ -100,8 +102,8 @@ struct Walls {
         float now[35];
         std::memcpy(now, frustum, 12); std::memcpy(now + 3, frustum + 132, 64); std::memcpy(now + 19, frustum + 200, 64);
         if (std::memcmp(now, seen_from, sizeof now) != 0) { const auto t = std::chrono::steady_clock::now(); Look(now, now + 3, now + 19); spent += std::chrono::duration<double>(std::chrono::steady_clock::now() - t).count(); }
-        if (!good) return false;
         ++asked;
+        if (!good) return false;
         float x0 = 1e9f, x1 = -1e9f, y0 = 1e9f, y1 = -1e9f, w0 = 1e9f;
         for (int c = 0; c < 8; ++c) {
             const float x = box[c & 1 ? 3 : 0], y = box[c & 2 ? 4 : 1], z = box[c & 4 ? 5 : 2];
