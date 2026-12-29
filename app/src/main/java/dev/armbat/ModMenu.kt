@@ -403,7 +403,7 @@ class ModMenu(private val activity: Activity, private val host: Host) {
             news("Menus", named("New game menus")),
         ),
         "Reset" to listOf(
-            Choice("Style", listOf("Revival", "Vanilla 2011"), { if (vanilla) 1 else 0 }) { vanilla(it == 1) },
+            Choice("Style", listOf("Revival", "Vanilla HD", "Vanilla 2011"), ::styleNow, ::style),
             act("Default settings", "Press") { defaults() },
             act("Restart the game", "Press") { host.restart() },
         ),
@@ -411,10 +411,28 @@ class ModMenu(private val activity: Activity, private val host: Host) {
     /** As it was made: every change of ours on, the preset that suits the device, plain colours, normal controls. */
     private fun defaults() {
         runCatching {
+            prefs.edit().remove("old_quality").remove("old_tune").remove("old_camera").apply()
             parts.flatMap { it.second }.filter { !it.isNew() }.forEach { it.set(true) }
             put("rio_look", null); put("rio_weather", null); put("rio_sound", null); put("rio_stick", null); StickOverlay.choose(); tune(mapOf("4102" to "0", "4099" to "0")); host.frameRate(null); preset(qualities.size)
         }
         host.toast("Everything as it was made. Restart to see all of it")
+    }
+    /** Revival; the game of 2011 in our sharpness; the game of 2011 with its own picture as well (60 %, half textures, its distances; seen after a restart). What was set before comes back with Revival. */
+    private val pictureKeys = listOf("4096", "88", "76", "4127", "92", "96", "212", "228")
+    private fun styleNow() = if (!vanilla) 0 else if (prefs.contains("old_quality")) 2 else 1
+    private fun style(n: Int) {
+        val was = styleNow(); if (n == was) return
+        if (was == 0) { prefs.edit().putString("old_camera", tuned("4102")).apply(); vanilla(true); tune(mapOf("4102" to "0.72")) }      // 100 of 139: the drag of 2011
+        if (was == 2) {
+            put("rio_quality", prefs.getString("old_quality", null)); prefs.getString("old_tune", null)?.split('|')?.associate { it.substringBefore(' ') to it.substringAfter(' ') }?.let { tune(it) }
+            prefs.edit().remove("old_quality").remove("old_tune").apply()
+        }
+        if (n == 2) {
+            prefs.edit().putString("old_quality", text("rio_quality") ?: "1.0 0 hand").putString("old_tune", pictureKeys.joinToString("|") { "$it ${tuned(it)}" }).apply()
+            put("rio_quality", "0.6 1 hand"); tune(normal.filterKeys { it in pictureKeys } + ("4127" to "-1"))
+        }
+        if (n == 0) { vanilla(false); tune(mapOf("4102" to (prefs.getString("old_camera", null) ?: "0"))) }
+        if (n == 2 || was == 2) host.toast("Restart the game to see all of it")
     }
     private var optionsSent = ""
     private val optionsBeat = object : Runnable { override fun run() { if (activity.isFinishing || activity.isDestroyed) return; options(); ui.postDelayed(this, 350) } }
