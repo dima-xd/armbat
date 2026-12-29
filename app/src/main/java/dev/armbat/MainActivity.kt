@@ -869,9 +869,13 @@ class MainActivity : ComponentActivity() {
             // The shared tree is the archive's own Android/obb and Android/data
             // layout, one folder deep or not; the other placements are a folder
             // the user picked, and an archive that names a path of its own there
-            // is kept exactly as it is.
+            // is kept as it is. A game with one folder has no `external` one.
             val place: (String) -> String =
-                if (zipTarget == GuestData.Target.ROOT) GuestData::shared else { name -> name }
+                when (zipTarget) {
+                    GuestData.Target.ROOT -> { name -> GuestStorage.inRoot(GuestData.shared(name)) }
+                    GuestData.Target.DATA -> { name -> GuestStorage.inData(app!!.packageName, name) }
+                    else -> { name -> name }
+                }
             val result = withContext(Dispatchers.IO) {
                 runCatching {
                     val input = context.contentResolver.openInputStream(uri)

@@ -80,6 +80,10 @@
     <string name="error_permission">READ_PHONE_STATE 权限被拒绝</string>
     <string name="storage_access_title">文件访问权限</string>
     <string name="storage_access_detail">请允许访问所有文件，以便容器使用 /sdcard/armbat。</string>
+    <string name="old_saves_title">0.3.0 之前的存档</string>
+    <string name="old_saves_detail">此游戏既有 Armbat 0.3.0 之前的存档，也有较新的存档。要使用哪一个？另一个会保留。</string>
+    <string name="old_saves_use">旧存档</string>
+    <string name="old_saves_keep">新存档</string>
     <string name="error_no_activity">清单中没有 Activity</string>
     <string name="error_no_dex">APK 中没有 classes.dex</string>
     <string name="error_not_activity">%1$s 不是 Activity</string>

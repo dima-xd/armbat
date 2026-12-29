@@ -1,6 +1,7 @@
 package dev.armbat
 
 import android.app.Activity
+import android.app.AlertDialog
 import android.app.Application
 import android.app.Instrumentation
 import android.app.Service
@@ -54,6 +55,9 @@ import java.io.FileOutputStream
 import java.net.URL
 import java.security.MessageDigest
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
 import java.util.zip.ZipFile
 import kotlin.math.min
 
@@ -1026,11 +1030,22 @@ class GuestLauncher(
          *
          * [guestPreferenceName] carries the reason the name is prefixed.
          */
-        override fun getSharedPreferences(name: String, mode: Int): SharedPreferences =
-            super.getSharedPreferences(
+        override fun getSharedPreferences(name: String, mode: Int): SharedPreferences {
+            val old = oldSaves.takePreferences(name)
+            val preferences = super.getSharedPreferences(
                 guestPreferenceName(guestPackage, name),
                 legacyMode(mode),
             )
+            if (old) {
+                val foreign = preferences.all.filterValues { oldSaves.isForeign(it) }.keys
+                if (foreign.isNotEmpty()) {
+                    preferences.edit().apply { foreign.forEach { remove(it) } }.commit()
+                }
+            }
+            return preferences
+        }
+
+        private val oldSaves by lazy { oldSaves(baseContext, guestPackage) }
 
         /**
          * A service of another package that this phone does not have.
@@ -2086,6 +2101,73 @@ class GuestLauncher(
         val libraryDir: String?,
     )
 
+    /** Before anything of the game runs or is told where its folders are. */
+    private fun takeOldSaves(apkPath: String, packageName: String) {
+        if (packageName.isEmpty() || !GuestStorage.isAvailable()) {
+            return
+        }
+        val saves = oldSaves(host, packageName)
+        if (saves.isDecided) {
+            return
+        }
+        val found = saves.look()
+        val use = when (found) {
+            GuestOldSaves.Found.NOTHING -> false
+            GuestOldSaves.Found.OLD -> true
+            // Not answered: the game starts with what it has and the next start asks again.
+            GuestOldSaves.Found.BOTH -> askForOldSaves() ?: return
+        }
+        ArmbatLog.i(TAG, "old saves: $found, used: $use")
+        // Only the user's word puts old saves in the place of newer ones.
+        val replace = use && found == GuestOldSaves.Found.BOTH
+        if (use) {
+            saves.takeDatabases(File(apkPath), replace) {
+                GuestStorage.root().listFiles { file -> file.extension.equals("apk", true) }
+                    .orEmpty().asSequence().filter { packageOf(it) != packageName }
+            }
+        }
+        val external = GuestStorage.externalDir(packageName)
+        // The data pack is no save: it is needed with the newer ones as well.
+        if (found != GuestOldSaves.Found.NOTHING && saves.takePack(external, replace)) {
+            GuestStorage.keepOneFolder(packageName)
+            ArmbatLog.i(TAG, "old saves: internal and external files stay in one folder")
+        } else if (use) {
+            saves.takeExternalFiles(external, replace)
+        }
+        saves.decide(use)
+    }
+
+    @Suppress("DEPRECATION")
+    private fun packageOf(archive: File): String? =
+        host.packageManager.getPackageArchiveInfo(archive.path, 0)?.packageName
+
+    /** Whether to use the saves from before 0.3.0; null without an answer. */
+    private fun askForOldSaves(): Boolean? {
+        val answer = AtomicReference<Boolean?>()
+        val closed = CountDownLatch(1)
+        host.runOnUiThread {
+            if (host.isFinishing || host.isDestroyed) {
+                closed.countDown()
+                return@runOnUiThread
+            }
+            AlertDialog.Builder(host, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+                .setTitle(R.string.old_saves_title)
+                .setMessage(R.string.old_saves_detail)
+                .setPositiveButton(R.string.old_saves_use) { _, _ -> answer.set(true) }
+                .setNegativeButton(R.string.old_saves_keep) { _, _ -> answer.set(false) }
+                .setOnDismissListener { closed.countDown() }
+                .show()
+                .setCanceledOnTouchOutside(false)
+        }
+        // The host can go away with the dialog open, and then nothing closes it.
+        while (!closed.await(1, TimeUnit.SECONDS)) {
+            if (host.isDestroyed) {
+                return null
+            }
+        }
+        return answer.get()
+    }
+
     private fun prepare(apkPath: String): Prepared {
         val activity = launchableActivity(apkPath)
             ?: throw IllegalStateException(host.getString(R.string.error_no_activity))
@@ -2097,6 +2179,7 @@ class GuestLauncher(
         val archivePackage = host.packageManager.getPackageArchiveInfo(apkPath, 0)
             ?.packageName.orEmpty()
         GuestStorage.ensure(archivePackage)
+        takeOldSaves(apkPath, archivePackage)
         // A rebuilt archive may carry its initial external files inside its own
         // assets; the guest expects them on its first run, before anything it
         // ships starts. The container's tree is where they belong now.
@@ -5073,3 +5156,11 @@ private fun compatibleDisplay(resources: Resources): Display? = runCatching {
  */
 internal fun guestPreferenceName(guestPackage: String, name: String): String =
     "guest.$guestPackage.$name"
+
+private fun oldSaves(context: Context, packageName: String) = GuestOldSaves(
+    packageName,
+    preferences = File(context.applicationInfo.dataDir, "shared_prefs"),
+    databases = File(context.applicationInfo.dataDir, "databases"),
+    home = File(context.filesDir, "guest/$packageName"),
+    data = GuestStorage.dataDir(packageName),
+)

@@ -78,6 +78,10 @@
     <string name="error_permission">Нет разрешения READ_PHONE_STATE</string>
     <string name="storage_access_title">Доступ к файлам</string>
     <string name="storage_access_detail">Разрешите доступ ко всем файлам, чтобы контейнер использовал /sdcard/armbat.</string>
+    <string name="old_saves_title">Сохранения до 0.3.0</string>
+    <string name="old_saves_detail">У этой игры есть сохранения, сделанные до Armbat 0.3.0, и более новые. Какие использовать? Остальные не удаляются.</string>
+    <string name="old_saves_use">Старые</string>
+    <string name="old_saves_keep">Новые</string>
     <string name="error_no_activity">В манифесте нет Activity</string>
     <string name="error_no_dex">В APK нет classes.dex</string>
     <string name="error_not_activity">%1$s  не Activity</string>

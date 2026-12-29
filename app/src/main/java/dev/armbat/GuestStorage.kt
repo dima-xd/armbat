@@ -53,7 +53,33 @@ object GuestStorage {
      * The guest's Java, dex and native path mappings all land here for
      * Android/data/<package>, so every half agrees on the folder.
      */
-    fun externalDir(packageName: String): File = File(dataDir(packageName), "external")
+    fun externalDir(packageName: String): File =
+        if (hasOneFolder(packageName)) dataDir(packageName) else File(dataDir(packageName), "external")
+
+    /**
+     * Whether internal and external files are one folder for this game, as they
+     * were for all in 0.2.2: its data pack is there and too big to copy. See
+     * [GuestOldSaves.takePack].
+     */
+    fun hasOneFolder(packageName: String): Boolean =
+        File(dataDir(packageName), ONE_FOLDER).isFile
+
+    fun keepOneFolder(packageName: String) {
+        File(dataDir(packageName), ONE_FOLDER).writeText("")
+    }
+
+    /** [relative] below the game's data folder, for a file that comes from an import. */
+    fun inData(packageName: String, relative: String): String =
+        if (hasOneFolder(packageName)) relative.removePrefix("external/") else relative
+
+    /** [relative], a path of [GuestData.shared] below [root], in the same way. */
+    fun inRoot(relative: String): String {
+        val parts = relative.split('/', limit = 4)
+        if (parts.size < 4 || parts[0] != "android" || parts[1] != "data") {
+            return relative
+        }
+        return "android/data/${parts[2]}/${inData(parts[2], parts[3])}"
+    }
 
     /**
      * The external files directory of a guest: the `files` folder inside the
@@ -65,6 +91,8 @@ object GuestStorage {
 
     /** The guest's expansion files, the stand-in for Android/obb. */
     fun obbDir(packageName: String): File = File(root(), "android/obb/$packageName")
+
+    private const val ONE_FOLDER = ".one-folder"
 
     private val DATA_FOLDERS = listOf("files", "cache", "databases", "shared_prefs")
 

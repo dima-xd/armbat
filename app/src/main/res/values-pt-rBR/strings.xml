@@ -78,6 +78,10 @@
     <string name="error_permission">Permissão READ_PHONE_STATE negada</string>
     <string name="storage_access_title">Acesso ao armazenamento</string>
     <string name="storage_access_detail">Permita o acesso a todos os arquivos para que o contêiner possa usar /sdcard/armbat.</string>
+    <string name="old_saves_title">Saves anteriores à 0.3.0</string>
+    <string name="old_saves_detail">Este jogo tem saves de antes do Armbat 0.3.0 e outros mais recentes. Quais ele deve usar? Os outros são mantidos.</string>
+    <string name="old_saves_use">Saves antigos</string>
+    <string name="old_saves_keep">Saves recentes</string>
     <string name="error_no_activity">Nenhuma Activity no manifesto</string>
     <string name="error_no_dex">Nenhum classes.dex no APK</string>
     <string name="error_not_activity">%1$s não é uma Activity</string>

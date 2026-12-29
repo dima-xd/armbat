@@ -20,7 +20,8 @@ internal object GuestDexScan {
     fun containsAny(file: File, prefixes: List<String>): Boolean =
         runCatching { containsAny(file.readBytes(), prefixes) }.getOrDefault(true)
 
-    fun containsAny(bytes: ByteArray, prefixes: List<String>): Boolean {
+    /** With [whole], a string has to be one of [prefixes], not only begin with it. */
+    fun containsAny(bytes: ByteArray, prefixes: List<String>, whole: Boolean = false): Boolean {
         // Header: magic, then string_ids_size at 0x38 and string_ids_off at
         // 0x3c in little-endian order.
         if (bytes.size < 0x70 || !hasDexMagic(bytes)) {
@@ -68,7 +69,8 @@ internal object GuestDexScan {
             }
             val length = cursor - start
             for (needle in needles) {
-                if (length >= needle.size && matches(bytes, start, needle)) {
+                val fits = if (whole) length == needle.size else length >= needle.size
+                if (fits && matches(bytes, start, needle)) {
                     return true
                 }
             }

@@ -963,6 +963,9 @@ object GuestDex {
         append(data.absolutePath).append('|')
         append(obb.absolutePath).append('|')
         append(cpuInfo)
+        if (GuestStorage.hasOneFolder(packageName)) {
+            append("|one folder")
+        }
     }
 
     private fun digest(raw: String): String {
