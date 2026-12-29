@@ -28,6 +28,7 @@ import android.os.Build
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.os.StrictMode
 import android.view.Display
 import android.view.Gravity
 import android.view.InputDevice
@@ -1878,6 +1879,9 @@ class GuestLauncher(
     /** Whether windows focus their first view as for the archive's target. */
     private var initialFocusApplied = false
 
+    /** The main thread policy replaced for an archive predating Honeycomb. */
+    private var restoredThreadPolicy: StrictMode.ThreadPolicy? = null
+
     /**
      * The service this launcher started, and the binding that ties the service
      * to it.
@@ -2407,6 +2411,15 @@ class GuestLauncher(
         val recordsFrames = PerfOverlay.Part.Fps in prepared.overlayParts ||
             PerfOverlay.Part.FrameTime in prepared.overlayParts
         GuestNatives.perfOverlay(prepared.perfOverlay && recordsFrames)
+        // The process got the container's StrictMode policy, whose
+        // NetworkOnMainThreadException did not exist for archives predating HC.
+        if (prepared.targetSdk < Build.VERSION_CODES.HONEYCOMB) {
+            if (restoredThreadPolicy == null) {
+                restoredThreadPolicy = StrictMode.getThreadPolicy()
+            }
+            StrictMode.setThreadPolicy(StrictMode.ThreadPolicy.LAX)
+            ArmbatLog.i(TAG, "guest thread policy relaxed for targetSdk ${prepared.targetSdk}")
+        }
         // Since Android 10 an index past the end of a SparseArray throws, but
         // only for an application that targets 10 or later: ActivityThread
         // sets UtilConfig from the targetSdkVersion when it binds the
@@ -3699,6 +3712,7 @@ class GuestLauncher(
                     start(ready)
                     null
                 } catch (error: Throwable) {
+                    restoreThreadPolicy()
                     ArmbatLog.e(TAG, "guest launch failed", error)
                     host.window.clearFlags(WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE)
                     "${error.javaClass.simpleName}: ${error.message ?: host.getString(R.string.error_no_message)}"
@@ -3959,9 +3973,18 @@ class GuestLauncher(
             initialFocusApplied = false
             setInitialFocus(host.applicationInfo.targetSdkVersion < Build.VERSION_CODES.P)
         }
+        restoreThreadPolicy()
         // A session that never built a world leaves the process usable.
         releaseWorld()
         endWorld()
+    }
+
+    private fun restoreThreadPolicy() {
+        restoredThreadPolicy?.let { policy ->
+            restoredThreadPolicy = null
+            StrictMode.setThreadPolicy(policy)
+            ArmbatLog.i(TAG, "container thread policy restored")
+        }
     }
 
     /** Sets the switch View and ViewRootImpl take from the target; false if it could not. */
