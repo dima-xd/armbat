@@ -384,6 +384,11 @@ class ModMenu(private val activity: Activity, private val host: Host) {
     fun options() {
         val table = runCatching {
             if (startState == null) startState = atStart()
+            if (!prefs.contains("look")) {
+                // The 44 rows left mixtures behind: Max with the light, traffic and aim of 2011 (his tablet, 29 Dec). Once, what was asked for last is made whole.
+                val to = when { vanilla && prefs.getInt("style", 0) == 2 -> HD + 1; vanilla -> HD; text("rio_quality")?.endsWith("max") == true -> 3; else -> -1 }
+                if (to >= 0) look(to) else prefs.edit().putInt("look", -1).apply()
+            }
             while (true) { val said = GuestNatives.rioOptionsTake(); if (said < 0) break
                 val one = (page + again).getOrNull(said shr 8 and 255) ?: continue
                 ArmbatLog.i("RioMenu", "options: ${one.name} -> ${one.list().getOrNull(said and 255)}"); runCatching { one.set(said and 255) }.onFailure { host.toast("Could not save it") } }
