@@ -386,6 +386,22 @@ class ModMenu(private val activity: Activity, private val host: Host) {
             keyed("Driving", "4099", "Weight" to "0", "A little weight" to "0.5", "Original" to "-1"),
             of("Joystick", { text("rio_stick") ?: "0" }, "Original" to "0", "Plain" to "1") { put("rio_stick", if (it == "1") "1" else null); StickOverlay.choose() },
         ),
+        "Details" to listOf(
+            of("Textures", { picture()[1] }, "Full" to "0", "Half" to "1", "Quarter" to "2") { picture(picture()[0], it) },
+            keyed("Near detail", "4096", "Very short" to "2.0", "Short" to "1.5", "Normal" to "1.0", "Far" to "0.75", "Very far" to "0.6", "Extreme" to "0.4", "Everything" to "0.25"),
+            keyed("Small things", "76", "Near" to "18000000", "Middle" to "45000000", "Normal" to "81000000"),
+            of("Loaded around you", { tuned("212") }, "200 m" to "20000", "340 m" to "34000", "500 m" to "50000", "600 m" to "60000") { tune(mapOf("212" to it, "228" to "${it.toInt() + 8000}")) },
+            news("Streets up close", named("Sharper streets up close"), "Original", "Sharp"),
+            looked("Colour strength", 4, "60 %" to "0.6", "80 %" to "0.8", "100 %" to "1", "120 %" to "1.2", "140 %" to "1.4"),
+        ),
+        "Extras" to listOf(
+            news("Map", named("Larger map"), "Small", "Large"),
+            news("Street sounds", named("Sound of the streets")),
+            news("Suspension", named("Suspension")),
+            onOff("Show heat", { prefs.getBoolean("meter_heat", false) }) { prefs.edit().putBoolean("meter_heat", it).apply(); meter() },
+            Choice("Mod button", listOf("Shown", "Hidden"), { if (buttonShown) 0 else 1 }) { prefs.edit().putBoolean("mod_button", it == 0).apply(); (activity as? GuestActivity)?.modButton(); badge() },
+            news("Menus", named("New game menus")),
+        ),
         "Reset" to listOf(
             Choice("Style", listOf("Revival", "Vanilla 2011"), { if (vanilla) 1 else 0 }) { vanilla(it == 1) },
             act("Default settings", "Press") { defaults() },
