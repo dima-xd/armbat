@@ -1,7 +1,6 @@
 package dev.armbat
 
 import java.io.File
-import java.util.Locale
 
 /**
  * Where the folders of one archive are in the container.
@@ -22,12 +21,14 @@ internal class GuestPaths(
     private val container: List<String>,
 ) {
     /** Each folder of the container the archive is given, and its place on a device. */
-    private val places = listOf(external to "$SHARED_ROOT/$SHARED_DATA/$packageName") +
-        (listOf(data) + unshared).map { it to PRIVATE_ROOTS[0] + packageName }
+    private val places = listOf(
+        external to "$SHARED_ROOT/$SHARED_DATA/$packageName",
+        obb to "$SHARED_ROOT/$SHARED_OBB/$packageName",
+    ) + (listOf(data) + unshared).map { it to PRIVATE_ROOTS[0] + packageName }
 
     /**
-     * [path], moved into the container when it is the private folder of the
-     * archive or lies in it.
+     * [path], moved into the container when it is a folder the archive has on a
+     * device or lies in one.
      *
      * A `..` counts first, so a path that leaves the folder is not moved. One
      * that starts in a folder of the container and leaves it leads where it
@@ -40,9 +41,7 @@ internal class GuestPaths(
         }
         val plain = "/." !in path && "//" !in path
         val clean = if (plain) path else resolve(path)
-        for (root in PRIVATE_ROOTS) {
-            inside(clean, root + packageName)?.let { return data + it }
-        }
+        own(clean)?.let { return it }
         if (plain) {
             return path
         }
@@ -55,24 +54,29 @@ internal class GuestPaths(
         return path
     }
 
+    /** The place of a [path] of a device in the container, null outside the archive's folders. */
+    private fun own(path: String): String? {
+        for (root in PRIVATE_ROOTS) {
+            inside(path, root + packageName)?.let { return data + it }
+        }
+        val rest = inside(path, SHARED_ROOT) ?: return null
+        return inside(rest, "/$SHARED_DATA/$packageName", ignoreCase = true)?.let { external + it }
+            ?: inside(rest, "/$SHARED_OBB/$packageName", ignoreCase = true)?.let { obb + it }
+    }
+
     /**
      * What a [path] of a device means here, or null for the container's own
      * private folder, which no device has.
      */
     private fun host(path: String): String? {
-        for (root in PRIVATE_ROOTS) {
-            inside(path, root + packageName)?.let { return data + it }
-        }
+        own(path)?.let { return it }
         if (container.any { inside(path, it) != null }) {
             return null
         }
         val rest = inside(path, SHARED_ROOT) ?: return path
-        inside(rest, "/$SHARED_DATA/$packageName")?.let { return external + it }
-        inside(rest, "/$SHARED_OBB/$packageName")?.let { return obb + it }
         // The shared storage ignores case: below [shared], "Android" is the
         // folder with the data of every archive. So it stays the device's.
-        val android = inside(rest.lowercase(Locale.ROOT), "/android") != null
-        return if (android) path else shared + rest
+        return if (inside(rest, "/Android", ignoreCase = true) != null) path else shared + rest
     }
 
     companion object {
@@ -114,9 +118,9 @@ internal class GuestPaths(
             if (path == null) null else bound?.map(path) ?: path
 
         /** What follows [folder] in [path], "" for the folder itself, null for a path outside it. */
-        private fun inside(path: String, folder: String): String? =
-            path.removePrefix(folder).takeIf {
-                path.startsWith(folder) && (it.isEmpty() || it.startsWith('/'))
+        private fun inside(path: String, folder: String, ignoreCase: Boolean = false): String? =
+            path.drop(folder.length).takeIf {
+                path.startsWith(folder, ignoreCase) && (it.isEmpty() || it.startsWith('/'))
             }
 
         /** [path] without `.`, `..` and empty names. */

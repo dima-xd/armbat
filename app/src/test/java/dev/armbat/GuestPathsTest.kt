@@ -103,6 +103,8 @@ class GuestPathsTest {
         assertEquals("$shared/Download/a", map("$external/files/../../../../Download/a"))
         assertEquals(shared, map("$external/../../.."))
         assertEquals("$obb/a", map("$external/files/../../../obb/$game/a"))
+        // GuestDex writes the constant "/Android/obb" in lower case.
+        assertEquals("$obb/a", map("$external/files/../../../../android/obb/$game/a"))
         assertEquals("$external/files/a", map("$external/../../data/$game/files/a"))
         keeps("$external/files/../cache/a")
     }
@@ -116,6 +118,8 @@ class GuestPathsTest {
             "$external/files/../../com.other/shared_prefs/a" to "$device/data/com.other/shared_prefs/a",
             "$external/../../obb/com.other/a" to "$device/obb/com.other/a",
             "$external/../../../android/data/com.other/a" to "/storage/emulated/0/android/data/com.other/a",
+            "$obb/../com.other/a" to "$device/obb/com.other/a",
+            "$obb/../../data/com.other/shared_prefs/a" to "$device/data/com.other/shared_prefs/a",
             "$external/.." to "$device/data",
             "$external/../.." to device,
             "$guest/../com.other/shared_prefs/a" to "/data/data/com.other/shared_prefs/a",
@@ -124,6 +128,21 @@ class GuestPathsTest {
             assertEquals(path, wanted, map(path))
         }
         assertEquals("$shared/Androids/a", map("$external/../../../Androids/a"))
+    }
+
+    /** Up in one step and down again in the next, which starts from the path of a device. */
+    @Test
+    fun aSecondStepLeadsBackToTheFolder() {
+        for ((up, down, wanted) in listOf(
+            Triple("$obb/..", "$game/a", "$obb/a"),
+            Triple("$obb/../..", "data/$game/files/a", "$external/files/a"),
+            Triple("$external/..", "$game/files/a", "$external/files/a"),
+            Triple("$external/files/../../..", "obb/$game/a", "$obb/a"),
+            Triple("$guest/..", "$game/files/a", "$guest/files/a"),
+        )) {
+            assertEquals(up, wanted, map("${map(up)}/$down"))
+        }
+        keeps("/storage/emulated/0/Android/data/$game.other/a", "$obb/a", "$obb/../$game/a")
     }
 
     /** As the path stands it names nothing: moved, it would name the container's files. */
