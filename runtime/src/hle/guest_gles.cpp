@@ -2470,6 +2470,120 @@ bool IsCoreStorageFormat(unsigned format) {
     }
 }
 
+// Adreno rejects legacy sized alpha/luminance formats in EXT_texture_storage;
+// allocate them with the unsized base format through glTexImage instead.
+struct LegacyStorageFormat {
+    unsigned int base;
+    unsigned int type;
+};
+
+bool LegacyStorage(unsigned int format, LegacyStorageFormat* legacy) {
+    switch (format) {
+        case 0x803c:  // GL_ALPHA8
+            *legacy = {0x1906 /* GL_ALPHA */, 0x1401 /* GL_UNSIGNED_BYTE */};
+            return true;
+        case 0x8040:  // GL_LUMINANCE8
+            *legacy = {0x1909 /* GL_LUMINANCE */, 0x1401};
+            return true;
+        case 0x8045:  // GL_LUMINANCE8_ALPHA8
+            *legacy = {0x190a /* GL_LUMINANCE_ALPHA */, 0x1401};
+            return true;
+        default:
+            return false;
+    }
+}
+
+int TextureLevels(unsigned int width, unsigned int height, unsigned int depth) {
+    unsigned int size = std::max(std::max(width, height), depth);
+    int levels = 1;
+    while (size > 1) {
+        size >>= 1;
+        ++levels;
+    }
+    return levels;
+}
+
+bool AllocateLegacyStorage2D(unsigned int target, int levels, unsigned int width,
+                             unsigned int height, const LegacyStorageFormat& legacy,
+                             unsigned int* error) {
+    *error = 0;
+    if (target != 0x0de1 /* GL_TEXTURE_2D */ && target != 0x8513 /* GL_TEXTURE_CUBE_MAP */) {
+        return false;
+    }
+    if (width == 0 || height == 0) {
+        *error = 0x0501u /* GL_INVALID_VALUE */;
+        return false;
+    }
+    if (levels < 1 || levels > TextureLevels(width, height, 1)) {
+        *error = 0x0502u /* GL_INVALID_OPERATION */;
+        return false;
+    }
+    using Function = void (*)(unsigned int, int, int, int, int, int, unsigned int,
+                              unsigned int, const void*);
+    const Function image = Gl<Function>("glTexImage2D");
+    if (image == nullptr) {
+        return false;
+    }
+    const auto upload = [&](unsigned int face, int level) {
+        const unsigned int w = std::max(1u, width >> level);
+        const unsigned int h = std::max(1u, height >> level);
+        image(face, level, static_cast<int>(legacy.base), static_cast<int>(w),
+              static_cast<int>(h), 0, legacy.base, legacy.type, nullptr);
+    };
+    if (target == 0x0de1 /* GL_TEXTURE_2D */) {
+        for (int level = 0; level < levels; ++level) {
+            upload(target, level);
+        }
+        return true;
+    }
+    for (unsigned int face = 0x8515; face <= 0x851a; ++face) {
+        for (int level = 0; level < levels; ++level) {
+            upload(face, level);
+        }
+    }
+    return true;
+}
+
+bool AllocateLegacyStorage3D(unsigned int target, int levels, unsigned int width,
+                             unsigned int height, unsigned int depth,
+                             const LegacyStorageFormat& legacy, unsigned int* error) {
+    *error = 0;
+    const bool array = target == 0x8c1a /* GL_TEXTURE_2D_ARRAY */;
+    if (target != 0x806f /* GL_TEXTURE_3D */ && !array) {
+        return false;
+    }
+    if (width == 0 || height == 0 || depth == 0) {
+        *error = 0x0501u /* GL_INVALID_VALUE */;
+        return false;
+    }
+    if (levels < 1 || levels > TextureLevels(width, height, array ? 1 : depth)) {
+        *error = 0x0502u /* GL_INVALID_OPERATION */;
+        return false;
+    }
+    using Function = void (*)(unsigned int, int, int, int, int, int, int, unsigned int,
+                              unsigned int, const void*);
+    Function image = nullptr;
+    if (CurrentContextVersion() >= 3) {
+        image = Gl<Function>("glTexImage3D");
+    } else if (target == 0x806f && DriverHasExtension("GL_OES_texture_3D")) {
+        image = GlExtension<Function>("glTexImage3DOES");
+    } else if (array && DriverHasExtension("GL_EXT_texture_array")) {
+        image = GlExtension<Function>("glTexImage3DEXT");
+    }
+    if (image == nullptr) {
+        return false;
+    }
+    for (int level = 0; level < levels; ++level) {
+        const unsigned int w = std::max(1u, width >> level);
+        const unsigned int h = std::max(1u, height >> level);
+        const unsigned int d = target == 0x8c1a ? depth : std::max(1u, depth >> level);
+        image(target, level, static_cast<int>(legacy.base), static_cast<int>(w),
+              static_cast<int>(h), static_cast<int>(d), 0, legacy.base, legacy.type,
+              nullptr);
+    }
+    return true;
+}
+
 // Four modifiers per table: the two index bits are magnitude and sign, so each
 // table holds +small, +large, -small, -large. A two-value table was both short
 // by half and had no negative arm at all, which turned every block into a
@@ -5739,10 +5853,24 @@ void RegisterGlesFunctions(HleRegistry& registry) {
     // ---- ES 3.0 texture storage and framebuffer ---------------------------
     // Host driver is ES 3.x even in an ES 2.0 guest context; forward storage
     // calls so engines see the same surface as on a device.
-    registry.Add("glTexStorage2D", [](HleCall& call) {
+    registry.Add("glTexStorage2D", [state](HleCall& call) {
         using Function = void (*)(unsigned int, int, unsigned int, int, int);
         const unsigned target = call.Arg(0);
-        const unsigned format = StorageFormat(call.Arg(2));
+        const unsigned internal_format = call.Arg(2);
+        LegacyStorageFormat legacy{};
+        if (LegacyStorage(internal_format, &legacy)) {
+            unsigned error = 0;
+            if (AllocateLegacyStorage2D(target, static_cast<int>(call.Arg(1)), call.Arg(3),
+                                        call.Arg(4), legacy, &error)) {
+                return;
+            }
+            if (error != 0) {
+                StashHostError(state->pending_error);
+                PushGlError(state->pending_error, error);
+                return;
+            }
+        }
+        const unsigned format = StorageFormat(internal_format);
         Function function = nullptr;
         if (DriverContextVersion() >= 3) {
             static const auto core = Gl<Function>("glTexStorage2D");
@@ -5757,10 +5885,24 @@ void RegisterGlesFunctions(HleRegistry& registry) {
         function(target, static_cast<int>(call.Arg(1)), format,
                  static_cast<int>(call.Arg(3)), static_cast<int>(call.Arg(4)));
     });
-    registry.Add("glTexStorage2DEXT", [](HleCall& call) {
+    registry.Add("glTexStorage2DEXT", [state](HleCall& call) {
         using Function = void (*)(unsigned int, int, unsigned int, int, int);
         const unsigned target = call.Arg(0);
-        const unsigned format = StorageFormat(call.Arg(2));
+        const unsigned internal_format = call.Arg(2);
+        LegacyStorageFormat legacy{};
+        if (LegacyStorage(internal_format, &legacy)) {
+            unsigned error = 0;
+            if (AllocateLegacyStorage2D(target, static_cast<int>(call.Arg(1)), call.Arg(3),
+                                        call.Arg(4), legacy, &error)) {
+                return;
+            }
+            if (error != 0) {
+                StashHostError(state->pending_error);
+                PushGlError(state->pending_error, error);
+                return;
+            }
+        }
+        const unsigned format = StorageFormat(internal_format);
         Function function = nullptr;
         if (DriverHasExtension("GL_EXT_texture_storage")) {
             static const auto ext = GlExtension<Function>("glTexStorage2DEXT");
@@ -5775,10 +5917,23 @@ void RegisterGlesFunctions(HleRegistry& registry) {
         function(target, static_cast<int>(call.Arg(1)), format,
                  static_cast<int>(call.Arg(3)), static_cast<int>(call.Arg(4)));
     });
-    registry.Add("glTexStorage3D", [](HleCall& call) {
+    registry.Add("glTexStorage3D", [state](HleCall& call) {
         using Function = void (*)(unsigned int, int, unsigned int, int, int, int);
         const unsigned target = call.Arg(0);
         const unsigned format = call.Arg(2);
+        LegacyStorageFormat legacy{};
+        if (LegacyStorage(format, &legacy)) {
+            unsigned error = 0;
+            if (AllocateLegacyStorage3D(target, static_cast<int>(call.Arg(1)), call.Arg(3),
+                                        call.Arg(4), call.Arg(5), legacy, &error)) {
+                return;
+            }
+            if (error != 0) {
+                StashHostError(state->pending_error);
+                PushGlError(state->pending_error, error);
+                return;
+            }
+        }
         Function function = nullptr;
         if (DriverContextVersion() >= 3) {
             static const auto core = Gl<Function>("glTexStorage3D");
@@ -5794,10 +5949,23 @@ void RegisterGlesFunctions(HleRegistry& registry) {
                  static_cast<int>(call.Arg(3)), static_cast<int>(call.Arg(4)),
                  static_cast<int>(call.Arg(5)));
     });
-    registry.Add("glTexStorage3DEXT", [](HleCall& call) {
+    registry.Add("glTexStorage3DEXT", [state](HleCall& call) {
         using Function = void (*)(unsigned int, int, unsigned int, int, int, int);
         const unsigned target = call.Arg(0);
         const unsigned format = call.Arg(2);
+        LegacyStorageFormat legacy{};
+        if (LegacyStorage(format, &legacy)) {
+            unsigned error = 0;
+            if (AllocateLegacyStorage3D(target, static_cast<int>(call.Arg(1)), call.Arg(3),
+                                        call.Arg(4), call.Arg(5), legacy, &error)) {
+                return;
+            }
+            if (error != 0) {
+                StashHostError(state->pending_error);
+                PushGlError(state->pending_error, error);
+                return;
+            }
+        }
         Function function = nullptr;
         if (HasTextureStorage3DExtension()) {
             static const auto ext = GlExtension<Function>("glTexStorage3DEXT");
