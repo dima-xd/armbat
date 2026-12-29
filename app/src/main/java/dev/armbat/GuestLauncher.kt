@@ -20,6 +20,7 @@ import android.content.res.Configuration
 import android.content.res.Resources
 import android.database.DatabaseErrorHandler
 import android.database.sqlite.SQLiteDatabase
+import android.graphics.PixelFormat
 import android.graphics.Rect
 import android.graphics.Region
 import android.hardware.display.DisplayManager
@@ -28,6 +29,7 @@ import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.view.Display
+import android.view.Gravity
 import android.view.InputDevice
 import android.view.KeyCharacterMap
 import android.view.KeyEvent
@@ -1350,20 +1352,82 @@ class GuestLauncher(
         private var initialLayoutDone = false
         private var overlay: PerfOverlayView? = null
         private var overlayActive = false
+        private var overlayWindow: WindowManager? = null
+        private var overlayShown = false
+        private var overlayAsChild = false
 
         fun addPerfOverlay(targetRate: Float, parts: Set<PerfOverlay.Part>) {
-            if (overlay != null) {
+            if (overlay != null || parts.isEmpty()) {
                 return
             }
             val view = PerfOverlayView(context, targetRate, parts)
-            addView(view, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
             overlay = view
+            view.visibility = if (overlayActive) View.VISIBLE else View.INVISIBLE
             view.setActive(overlayActive)
+            attachOverlayWindow()
         }
 
         fun setOverlayActive(active: Boolean) {
             overlayActive = active
-            overlay?.setActive(active)
+            overlay?.let { view ->
+                view.setActive(active)
+                view.visibility = if (active) View.VISIBLE else View.INVISIBLE
+            }
+        }
+
+        // One subwindow above the host window keeps guest SurfaceViews from covering the panel.
+        private fun attachOverlayWindow() {
+            val view = overlay ?: return
+            if (overlayShown || overlayAsChild || !isAttachedToWindow) {
+                return
+            }
+            val token = windowToken ?: return
+            val manager = context.getSystemService(Context.WINDOW_SERVICE) as? WindowManager
+                ?: return
+            val params = WindowManager.LayoutParams(
+                WindowManager.LayoutParams.MATCH_PARENT,
+                WindowManager.LayoutParams.MATCH_PARENT,
+                WindowManager.LayoutParams.TYPE_APPLICATION_PANEL,
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                    WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
+                    WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
+                    WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                    WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+                PixelFormat.TRANSLUCENT,
+            ).apply {
+                this.token = token
+                gravity = Gravity.TOP or Gravity.START
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                    layoutInDisplayCutoutMode =
+                        WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+                }
+            }
+            try {
+                manager.addView(view, params)
+                overlayWindow = manager
+                overlayShown = true
+            } catch (error: RuntimeException) {
+                ArmbatLog.w(TAG, "perf overlay window unavailable: $error")
+                overlayAsChild = true
+                addView(
+                    view,
+                    LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT),
+                )
+            }
+        }
+
+        private fun detachOverlayWindow() {
+            val view = overlay ?: return
+            if (!overlayShown) {
+                return
+            }
+            runCatching {
+                overlayWindow?.removeViewImmediate(view)
+            }.onFailure {
+                ArmbatLog.w(TAG, "perf overlay window remove failed: $it")
+            }
+            overlayWindow = null
+            overlayShown = false
         }
 
         private val preDraw = ViewTreeObserver.OnPreDrawListener {
@@ -1476,11 +1540,13 @@ class GuestLauncher(
             val observer = viewTreeObserver
             observing = observer
             observer.addOnPreDrawListener(preDraw)
+            attachOverlayWindow()
         }
 
         override fun onDetachedFromWindow() {
             observing?.removeOnPreDrawListener(preDraw)
             observing = null
+            detachOverlayWindow()
             super.onDetachedFromWindow()
         }
 
