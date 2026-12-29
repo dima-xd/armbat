@@ -3,11 +3,13 @@ package dev.armbat
 import com.android.tools.smali.dexlib2.DexFileFactory
 import com.android.tools.smali.dexlib2.Opcode
 import com.android.tools.smali.dexlib2.Opcodes
+import com.android.tools.smali.dexlib2.iface.ClassDef
 import com.android.tools.smali.dexlib2.iface.instruction.Instruction
 import com.android.tools.smali.dexlib2.iface.instruction.ReferenceInstruction
 import com.android.tools.smali.dexlib2.immutable.ImmutableClassDef
 import com.android.tools.smali.dexlib2.immutable.ImmutableMethod
 import com.android.tools.smali.dexlib2.immutable.ImmutableMethodImplementation
+import com.android.tools.smali.dexlib2.immutable.ImmutableMethodParameter
 import com.android.tools.smali.dexlib2.immutable.instruction.ImmutableInstruction10x
 import com.android.tools.smali.dexlib2.immutable.instruction.ImmutableInstruction21c
 import com.android.tools.smali.dexlib2.immutable.instruction.ImmutableInstruction35c
@@ -141,20 +143,27 @@ class GuestDexFilesTest {
             GuestDex.rewrite(dex, "com.example.game", File(root, "data"), File(root, "obb"), "/cpu")
             val out = DexFileFactory.loadDexFile(dex, Opcodes.getDefault()).classes.associateBy { it.type }
             assertEquals("Ldev/armbat/GuestFile;", out.getValue("Lgame/Save;").superclass)
+            assertEquals(
+                listOf("Ldev/armbat/GuestFile;-><init>($string)V"),
+                references(out.getValue("Lgame/Save;")),
+            )
             assertEquals("Ljava/lang/Object;", out.getValue("Lgame/Menu;").superclass)
-            val code = out.getValue("Lgame/Menu;").methods.single().implementation!!.instructions
             assertEquals(
                 listOf(
                     "Ldev/armbat/GuestFile;", "Ldev/armbat/GuestFile;-><init>($string)V",
                     "Ldev/armbat/GuestFileInputStream;",
                     "Ldev/armbat/GuestFileInputStream;-><init>($string)V",
                 ),
-                code.filterIsInstance<ReferenceInstruction>().map { it.reference.toString() },
+                references(out.getValue("Lgame/Menu;")),
             )
         } finally {
             root.deleteRecursively()
         }
     }
+
+    private fun references(type: ClassDef): List<String> =
+        type.methods.single().implementation!!.instructions
+            .filterIsInstance<ReferenceInstruction>().map { it.reference.toString() }
 
     private fun write(dex: File) {
         val stream = "Ljava/io/FileInputStream;"
@@ -171,7 +180,21 @@ class GuestDexFilesTest {
             ),
         )
         val pool = DexPool(Opcodes.getDefault())
-        pool.internClass(ImmutableClassDef("Lgame/Save;", 1, file, null, null, null, null, null))
+        val constructor = ImmutableMethod(
+            "Lgame/Save;", "<init>", listOf(ImmutableMethodParameter(string, null, null)), "V",
+            0x10001, null, null,
+            ImmutableMethodImplementation(
+                2,
+                listOf(
+                    call(Opcode.INVOKE_DIRECT, file, "<init>", string),
+                    ImmutableInstruction10x(Opcode.RETURN_VOID),
+                ),
+                null, null,
+            ),
+        )
+        pool.internClass(
+            ImmutableClassDef("Lgame/Save;", 1, file, null, null, null, null, listOf(constructor)),
+        )
         pool.internClass(
             ImmutableClassDef("Lgame/Menu;", 1, "Ljava/lang/Object;", null, null, null, null, listOf(method)),
         )

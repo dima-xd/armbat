@@ -9,10 +9,14 @@ class GuestPathsTest {
     private val shared = "/storage/emulated/0/armbat"
     private val guest = "$shared/android/data/$game"
     private val external = "$guest/external"
+    private val obb = "$shared/android/obb/$game"
     private val unshared = "/data/user/0/dev.armbat/files/guest/$game"
     private val alias = "/data/data/dev.armbat/files/guest/$game"
 
-    private val paths = GuestPaths(game, guest, external, listOf(unshared, alias), shared)
+    private val paths = GuestPaths(
+        game, guest, external, obb, listOf(unshared, alias), shared,
+        listOf("/data/data/dev.armbat", "/data/user/0/dev.armbat"),
+    )
 
     private fun map(path: String) = paths.map(path)
 
@@ -98,10 +102,42 @@ class GuestPathsTest {
     fun theExternalFilesLeadToTheSharedStorage() {
         assertEquals("$shared/Download/a", map("$external/files/../../../../Download/a"))
         assertEquals(shared, map("$external/../../.."))
-        assertEquals("$shared/Android/obb/$game/a", map("$external/files/../../../obb/$game/a"))
+        assertEquals("$obb/a", map("$external/files/../../../obb/$game/a"))
         assertEquals("$external/files/a", map("$external/../../data/$game/files/a"))
-        assertEquals("$shared/Android/data/files/a", map("$external/../files/a"))
         keeps("$external/files/../cache/a")
+    }
+
+    /** The folders of the other archives are next to [guest], and [shared] ignores case. */
+    @Test
+    fun noPathLeadsToAnotherArchive() {
+        val device = "/storage/emulated/0/Android"
+        for ((path, wanted) in listOf(
+            "$external/../com.other/files/a" to "$device/data/com.other/files/a",
+            "$external/files/../../com.other/shared_prefs/a" to "$device/data/com.other/shared_prefs/a",
+            "$external/../../obb/com.other/a" to "$device/obb/com.other/a",
+            "$external/../../../android/data/com.other/a" to "/storage/emulated/0/android/data/com.other/a",
+            "$external/.." to "$device/data",
+            "$external/../.." to device,
+            "$guest/../com.other/shared_prefs/a" to "/data/data/com.other/shared_prefs/a",
+            "$unshared/../com.other/files/a" to "/data/data/com.other/files/a",
+        )) {
+            assertEquals(path, wanted, map(path))
+        }
+        assertEquals("$shared/Androids/a", map("$external/../../../Androids/a"))
+    }
+
+    /** As the path stands it names nothing: moved, it would name the container's files. */
+    @Test
+    fun noPathIsMovedIntoTheContainer() {
+        for (folder in listOf(guest, unshared, alias)) {
+            keeps(
+                "$folder/../dev.armbat",
+                "$folder/../dev.armbat/files/guest/com.other/a",
+                "$folder/../../user/0/dev.armbat/shared_prefs/a",
+            )
+        }
+        keeps("$external/../../../../../../data/data/dev.armbat/files/a")
+        assertEquals("/data/data/dev.armbat2/a", map("$guest/../dev.armbat2/a"))
     }
 
     @Test

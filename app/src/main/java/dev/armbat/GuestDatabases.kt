@@ -12,7 +12,7 @@ object GuestDatabases {
         path: String?,
         factory: SQLiteDatabase.CursorFactory?,
         flags: Int,
-    ): SQLiteDatabase = SQLiteDatabase.openDatabase(GuestPaths.current(path)!!, factory, flags)
+    ): SQLiteDatabase = SQLiteDatabase.openDatabase(mapped(path), factory, flags)
 
     @JvmStatic
     fun openDatabase(
@@ -21,13 +21,13 @@ object GuestDatabases {
         flags: Int,
         errors: DatabaseErrorHandler?,
     ): SQLiteDatabase =
-        SQLiteDatabase.openDatabase(GuestPaths.current(path)!!, factory, flags, errors)
+        SQLiteDatabase.openDatabase(mapped(path), factory, flags, errors)
 
     @JvmStatic
     fun openOrCreateDatabase(
         path: String?,
         factory: SQLiteDatabase.CursorFactory?,
-    ): SQLiteDatabase = SQLiteDatabase.openOrCreateDatabase(GuestPaths.current(path)!!, factory)
+    ): SQLiteDatabase = SQLiteDatabase.openOrCreateDatabase(mapped(path), factory)
 
     @JvmStatic
     fun openOrCreateDatabase(
@@ -35,5 +35,9 @@ object GuestDatabases {
         factory: SQLiteDatabase.CursorFactory?,
         errors: DatabaseErrorHandler?,
     ): SQLiteDatabase =
-        SQLiteDatabase.openOrCreateDatabase(GuestPaths.current(path)!!, factory, errors)
+        SQLiteDatabase.openOrCreateDatabase(mapped(path), factory, errors)
+
+    /** Refuses null with the platform's exception. */
+    private fun mapped(path: String?): String =
+        requireNotNull(GuestPaths.current(path)) { "path must not be null." }
 }

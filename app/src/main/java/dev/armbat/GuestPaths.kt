@@ -1,21 +1,25 @@
 package dev.armbat
 
 import java.io.File
+import java.util.Locale
 
 /**
  * Where the folders of one archive are in the container.
  *
  * On a device the archive [packageName] has a private folder, `/data/data/<package>`,
  * and external files in `Android/data/<package>` on the shared storage. Here the
- * private folder is [data], the external one is [external] inside it, a few
- * private files are in [unshared], and the shared storage is [shared].
+ * private folder is [data], the external one is [external], the expansion files
+ * are in [obb], a few private files are in [unshared], and the shared storage is
+ * [shared]. [container] is the container's own private folder.
  */
 internal class GuestPaths(
     private val packageName: String,
     private val data: String,
     private val external: String,
+    private val obb: String,
     unshared: List<String>,
     private val shared: String,
+    private val container: List<String>,
 ) {
     /** Each folder of the container the archive is given, and its place on a device. */
     private val places = listOf(external to "$SHARED_ROOT/$SHARED_DATA/$packageName") +
@@ -27,7 +31,8 @@ internal class GuestPaths(
      *
      * A `..` counts first, so a path that leaves the folder is not moved. One
      * that starts in a folder of the container and leaves it leads where it
-     * leads on a device, not to what lies next to that folder here.
+     * leads on a device, not to what lies next to that folder here: there the
+     * folders of the other archives are.
      */
     fun map(path: String): String {
         if (!path.startsWith('/') || packageName !in path) {
@@ -45,24 +50,36 @@ internal class GuestPaths(
             .joinToString("/", prefix = "/")
         for ((folder, place) in places) {
             val below = inside(spelled, folder) ?: continue
-            return if (inside(clean, folder) != null) path else host(resolve(place + below))
+            return if (inside(clean, folder) != null) path else host(resolve(place + below)) ?: path
         }
         return path
     }
 
-    /** The folder of the container a [path] of a device means. */
-    private fun host(path: String): String {
+    /**
+     * What a [path] of a device means here, or null for the container's own
+     * private folder, which no device has.
+     */
+    private fun host(path: String): String? {
         for (root in PRIVATE_ROOTS) {
             inside(path, root + packageName)?.let { return data + it }
         }
+        if (container.any { inside(path, it) != null }) {
+            return null
+        }
         val rest = inside(path, SHARED_ROOT) ?: return path
-        return inside(rest, "/$SHARED_DATA/$packageName")?.let { external + it } ?: (shared + rest)
+        inside(rest, "/$SHARED_DATA/$packageName")?.let { return external + it }
+        inside(rest, "/$SHARED_OBB/$packageName")?.let { return obb + it }
+        // The shared storage ignores case: below [shared], "Android" is the
+        // folder with the data of every archive. So it stays the device's.
+        val android = inside(rest.lowercase(Locale.ROOT), "/android") != null
+        return if (android) path else shared + rest
     }
 
     companion object {
         private val PRIVATE_ROOTS = listOf("/data/data/", "/data/user/0/")
         private const val SHARED_ROOT = "/storage/emulated/0"
         private const val SHARED_DATA = "Android/data"
+        private const val SHARED_OBB = "Android/obb"
 
         @Volatile
         private var bound: GuestPaths? = null
@@ -79,8 +96,12 @@ internal class GuestPaths(
                 packageName,
                 GuestStorage.dataDir(packageName).absolutePath,
                 GuestStorage.externalDir(packageName).absolutePath,
+                GuestStorage.obbDir(packageName).absolutePath,
                 if (name == null) listOf(path) else PRIVATE_ROOTS.map { it + name },
                 GuestStorage.root().absolutePath,
+                name?.substringBefore('/').let { own ->
+                    if (own == null) emptyList() else PRIVATE_ROOTS.map { it + own }
+                },
             )
         }
 
