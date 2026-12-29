@@ -3,8 +3,9 @@
 // record of the guest's own calls gets wrong: the arrays and the element buffer
 // belong to the bound vertex array object, the other bindings to the current
 // context, a GLES 1.x context has no pixel buffers, and an enabled array the
-// draw does not read is no reason to refuse it. The OES blend calls are here for
-// the same two kinds of context: the driver has them under another name in each.
+// draw does not read is no reason to refuse it. The OES calls for blending, vertex
+// array objects and program binaries are here because the kind of context decides
+// which name works, the OES one or the core one.
 //
 // A case that fails can end the process: the driver then reads an array past its
 // mapping.
@@ -138,10 +139,75 @@ bool BlendsThroughOesNames(Guest& guest) {
 struct Triangle {
     float corners[9] = {-1, -1, 0, 3, -1, 0, -1, 3, 0};
 };
+// A triangle without an area, which draws nothing.
+struct Point {
+    float corners[9] = {};
+};
 // Three indices the draw must not use, then the triangle's.
 struct Indices {
     std::uint16_t values[6] = {0, 0, 0, 0, 1, 2};
 };
+
+// Names, binds and deletes vertex array objects through the OES names. False if the
+// driver does not have them.
+bool CheckOesVertexArrays(Guest& guest, const char* context) {
+    printf("the OES vertex array calls in a %s context\n", context);
+    const auto* extensions = reinterpret_cast<const char*>(glGetString(GL_EXTENSIONS));
+    if (extensions == nullptr || strstr(extensions, "GL_OES_vertex_array_object") == nullptr) {
+        printf("  skipped: the driver does not have them\n");
+        return false;
+    }
+    const std::uint32_t one = guest.Name("glGenVertexArraysOES");
+    const std::uint32_t two = guest.Name("glGenVertexArraysOES");
+    Check(one != 0 && two != 0 && one != two, "name a new object each time");
+    const auto binds = [&](std::uint32_t name) {
+        guest.Call("glBindVertexArrayOES", {name});
+        int bound = -1;
+        glGetIntegerv(GL_VERTEX_ARRAY_BINDING, &bound);
+        return static_cast<std::uint32_t>(bound) == name &&
+               guest.Call("glIsVertexArrayOES", {name}) == GL_TRUE;
+    };
+    Check(binds(one) && binds(two), "bind each of them");
+    guest.Call("glDeleteVertexArraysOES", {1, guest.Put(0, two)});
+    int bound = -1;
+    glGetIntegerv(GL_VERTEX_ARRAY_BINDING, &bound);
+    Check(bound == 0 && guest.Call("glIsVertexArrayOES", {two}) == GL_FALSE &&
+              guest.Call("glIsVertexArrayOES", {one}) == GL_TRUE,
+          "delete one and keep the other");
+    guest.Call("glDeleteVertexArraysOES", {1, guest.Put(0, one)});
+    Check(guest.Call("glIsVertexArrayOES", {one}) == GL_FALSE && glGetError() == GL_NO_ERROR,
+          "and then that one");
+    return true;
+}
+
+// Two of these objects keep the arrays they were given.
+bool DrawsTwoOesVertexArrays(Guest& guest) {
+    const std::uint32_t objects[2] = {guest.Name("glGenVertexArraysOES"),
+                                      guest.Name("glGenVertexArraysOES")};
+    const std::uint32_t buffers[2] = {guest.Name("glGenBuffers"), guest.Name("glGenBuffers")};
+    const std::uint32_t corners[2] = {guest.Put(0x300, Triangle{}), guest.Put(0x340, Point{})};
+    for (int i = 0; i < 2; ++i) {
+        guest.Call("glBindVertexArrayOES", {objects[i]});
+        guest.Call("glBindBuffer", {GL_ARRAY_BUFFER, buffers[i]});
+        guest.Call("glBufferData", {GL_ARRAY_BUFFER, sizeof(Triangle), corners[i], GL_STATIC_DRAW});
+        guest.Call("glVertexAttribPointer", {0, 3, GL_FLOAT, 0, 0, 0});
+        guest.Call("glEnableVertexAttribArray", {0});
+    }
+    std::string drawn;
+    for (const int i : {0, 1, 0}) {
+        guest.Call("glBindVertexArrayOES", {objects[i]});
+        Clear();
+        guest.Call("glDrawArrays", {GL_TRIANGLES, 0, 3});
+        drawn += Drawn() ? 'y' : 'n';
+    }
+    guest.Call("glBindVertexArrayOES", {0});
+    guest.Call("glBindBuffer", {GL_ARRAY_BUFFER, 0});
+    for (int i = 0; i < 2; ++i) {
+        guest.Call("glDeleteVertexArraysOES", {1, guest.Put(0, objects[i])});
+        guest.Call("glDeleteBuffers", {1, guest.Put(0, buffers[i])});
+    }
+    return drawn == "yny";
+}
 
 }  // namespace
 
@@ -165,6 +231,8 @@ int main() {
     const EGLContext second = eglCreateContext(display, config, first, context_attributes);
     const EGLContext stranger =
         eglCreateContext(display, config, EGL_NO_CONTEXT, context_attributes);
+    const EGLint older_attributes[] = {EGL_CONTEXT_CLIENT_VERSION, 2, EGL_NONE};
+    const EGLContext older = eglCreateContext(display, config, EGL_NO_CONTEXT, older_attributes);
     const EGLint fixed_config_attributes[] = {EGL_SURFACE_TYPE, EGL_PBUFFER_BIT,
                                               EGL_RENDERABLE_TYPE, EGL_OPENGL_ES_BIT, EGL_RED_SIZE,
                                               8, EGL_GREEN_SIZE, 8, EGL_BLUE_SIZE, 8, EGL_ALPHA_SIZE,
@@ -177,10 +245,10 @@ int main() {
     const EGLContext fixed =
         eglCreateContext(display, fixed_config, EGL_NO_CONTEXT, fixed_attributes);
     if (surface == EGL_NO_SURFACE || first == EGL_NO_CONTEXT || second == EGL_NO_CONTEXT ||
-        stranger == EGL_NO_CONTEXT ||
+        stranger == EGL_NO_CONTEXT || older == EGL_NO_CONTEXT ||
         fixed_surface == EGL_NO_SURFACE || fixed == EGL_NO_CONTEXT ||
         !eglMakeCurrent(display, surface, surface, first)) {
-        printf("no GLES 3 and GLES 1 contexts\n");
+        printf("no contexts for GLES 3, 2 and 1\n");
         return 2;
     }
     printf("%s, %s\n", glGetString(GL_RENDERER), glGetString(GL_VERSION));
@@ -198,6 +266,18 @@ int main() {
     Check(BlendsThroughOesNames(guest), "set the state of a GLES 3 context");
     eglMakeCurrent(display, fixed_surface, fixed_surface, fixed);
     Check(BlendsThroughOesNames(guest), "set the state of a GLES 1.x context");
+    eglMakeCurrent(display, surface, surface, first);
+
+    if (CheckOesVertexArrays(guest, "GLES 3")) {
+        Check(DrawsTwoOesVertexArrays(guest), "draw what each of two was given");
+    }
+    eglMakeCurrent(display, surface, surface, older);
+    if (CheckOesVertexArrays(guest, "GLES 2")) {
+        glUseProgram(Program());
+        Check(DrawsTwoOesVertexArrays(guest), "draw what each of two was given");
+    }
+    eglMakeCurrent(display, fixed_surface, fixed_surface, fixed);
+    CheckOesVertexArrays(guest, "GLES 1.x");
     eglMakeCurrent(display, surface, surface, first);
 
     printf("a vertex array object brings its own element buffer\n");
@@ -239,6 +319,51 @@ int main() {
     guest.Call("glVertexAttribPointer", {0, 3, GL_FLOAT, 0, 0, triangle});
     guest.Call("glDrawArrays", {GL_TRIANGLES, 0, 3});
     Check(Drawn(), "a client array is drawn");
+
+    printf("a program from its binary\n");
+    const GLuint cached = Program();
+    int cached_size = 0;
+    int formats = 0;
+    glGetProgramiv(cached, GL_PROGRAM_BINARY_LENGTH, &cached_size);
+    glGetIntegerv(GL_NUM_PROGRAM_BINARY_FORMATS, &formats);
+    // kDataSize leaves this much behind the values of the other checks.
+    if (formats > 0 && cached_size > 0 && cached_size <= 0x8000) {
+        int current = 0;
+        glGetIntegerv(GL_CURRENT_PROGRAM, &current);
+        for (const std::string suffix : {"", "OES"}) {
+            struct {
+                int length = 0;
+                std::uint32_t format = 0;
+            } info;
+            const std::uint32_t out = guest.Put(0x700, info);
+            const std::uint32_t binary = kData + 0x8000;
+            memset(guest.Host(binary), 0, 0x8000);
+            guest.Call(("glGetProgramBinary" + suffix).c_str(),
+                       {cached, static_cast<std::uint32_t>(cached_size), out, out + 4, binary});
+            memcpy(&info, guest.Host(out), sizeof(info));
+            const GLuint loaded = glCreateProgram();
+            guest.Call(("glProgramBinary" + suffix).c_str(),
+                       {loaded, info.format, binary, static_cast<std::uint32_t>(info.length)});
+            int linked = 0;
+            glGetProgramiv(loaded, GL_LINK_STATUS, &linked);
+            Clear();
+            glUseProgram(loaded);
+            guest.Call("glDrawArrays", {GL_TRIANGLES, 0, 3});
+            Check(info.length > 0 && linked != 0 && Drawn() && glGetError() == GL_NO_ERROR,
+                  suffix.empty() ? "is linked and drawn" : "also through the OES names");
+            // All zeros, as a cache saved through empty stubs holds.
+            memset(guest.Host(binary), 0, 0x8000);
+            guest.Call(("glProgramBinary" + suffix).c_str(),
+                       {loaded, info.format, binary, static_cast<std::uint32_t>(info.length)});
+            glGetProgramiv(loaded, GL_LINK_STATUS, &linked);
+            Check(linked == 0, "an empty one is refused");
+            glUseProgram(static_cast<GLuint>(current));
+            while (glGetError() != GL_NO_ERROR) {
+            }
+        }
+    } else {
+        printf("  skipped: %d formats, %d bytes\n", formats, cached_size);
+    }
 
     printf("an enabled array the program does not read\n");
     Clear();

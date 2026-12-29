@@ -6514,9 +6514,9 @@ void RegisterGlesFunctions(HleRegistry& registry) {
         };
         add_name_array("glGenVertexArrays", "glDeleteVertexArrays");
         // OES/EXT aliases are what ES 2 engines call; left stubbed they never
-        // write a name and every object collapses onto zero.
-        add_name_array("glGenVertexArraysOES", "glDeleteVertexArraysOES",
-                       "glGenVertexArrays", "glDeleteVertexArrays");
+        // write a name and every object collapses onto zero. A GLES 1.x context has
+        // these two as well, and there the core names jump to address zero.
+        add_name_array("glGenVertexArraysOES", "glDeleteVertexArraysOES");
         add_name_array("glGenSamplers", "glDeleteSamplers");
         add_name_array("glGenQueries", "glDeleteQueries");
         add_name_array("glGenQueriesEXT", "glDeleteQueriesEXT", "glGenQueries", "glDeleteQueries");

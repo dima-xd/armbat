@@ -37,7 +37,8 @@ target_link_libraries(gles_precision_test PRIVATE armbat_core armbat_warnings EG
 target_compile_features(gles_precision_test PRIVATE cxx_std_20)
 
 # Which buffer and which arrays a guest's draw reads, against the device's own
-# GLES driver: with vertex array objects, two contexts and arrays left enabled.
+# GLES driver: with vertex array objects, two contexts and arrays left enabled. Also
+# the OES calls whose working name depends on the context.
 add_executable(gles_binding_test gles_binding_test.cpp)
 target_link_libraries(gles_binding_test PRIVATE armbat_core armbat_warnings EGL GLESv3)
 target_compile_features(gles_binding_test PRIVATE cxx_std_20)
