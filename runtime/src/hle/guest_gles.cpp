@@ -3141,6 +3141,8 @@ struct RioSheetsState {
     bool ready[32] = {};
     std::atomic<bool> any{false}, on{false};
     bool looked = false, able = false;
+    int mode = 1;                                                 // files/rio_carpics: 1 = all of it, 2 = not the largest size
+    unsigned int staging = 0;
     void* context = nullptr;
     std::chrono::steady_clock::time_point checked{};
 };
@@ -3188,6 +3190,7 @@ void RioSheetsFrame() {
         int value = 1;
         if (std::FILE* f = std::fopen(RioFile("rio_carpics").c_str(), "r")) { if (std::fscanf(f, "%d", &value) != 1) value = 1; std::fclose(f); }
         s.on = value != 0;
+        if (!s.looked && value > 0) s.mode = value;
     }
     const std::lock_guard lock(s.mutex);
     if (!s.looked) {
@@ -3203,7 +3206,7 @@ void RioSheetsFrame() {
     }
     if (!s.able) return;
     if (void* const here = CurrentEglContext(); here != s.context) {
-        s.context = here; s.marks.clear(); s.any = false; s.sheets.Forget();
+        s.context = here; s.staging = 0; s.marks.clear(); s.any = false; s.sheets.Forget();
         std::fill(std::begin(s.ready), std::end(s.ready), false); std::fill(std::begin(s.ours), std::end(s.ours), 0u);
         return;
     }
@@ -3221,24 +3224,44 @@ void RioSheetsFrame() {
     if (room == nullptr || part == nullptr) { s.able = false; return; }
     const rio_sheets::Entry& e = s.sheets.list[static_cast<std::size_t>(piece.entry)];
     const unsigned int format = e.block == 4 ? 0x93b0 : e.block == 5 ? 0x93b2 : e.block == 6 ? 0x93b4 : 0x93b7;
+    // The tablet's driver takes a large compressed picture in slices without a complaint and shows black (seen 29 Dec 09:09). So the slices are gathered in a buffer in the graphics
+    // memory, about a megabyte a picture, and every size is handed over in one go from there.
+    static const auto fill = Gl<void (*)(unsigned int, std::intptr_t, const void*, unsigned int)>("glBufferData");
+    static const auto fill_part = Gl<void (*)(unsigned int, std::intptr_t, std::intptr_t, const void*)>("glBufferSubData");
+    static const auto drop = Gl<void (*)(int, const unsigned int*)>("glDeleteBuffers");
+    static const auto buffers = Gl<void (*)(int, unsigned int*)>("glGenBuffers");
+    const int skip = s.mode == 2 && e.side > 4096 ? 1 : 0, level = static_cast<int>(piece.level) - skip;
+    if (level < 0) return;
     int before = 0, unpack = 0;
     get(0x8069, &before);
     get(0x88ef, &unpack);
-    if (unpack != 0) buffer(0x88ec, 0);
     unsigned int& ours = s.ours[piece.entry];
-    if (piece.level == 0 && piece.y == 0) {
-        while (error() != 0) {}
+    while (error() != 0) {}
+    if (level == 0 && piece.y == 0) {
         names(1, &ours);
         bind(0x0de1, ours);
-        room(0x0de1, static_cast<int>(e.levels), format, static_cast<int>(e.side), static_cast<int>(e.side));
-        if (error() != 0) { s.able = false; ARMBAT_LOG_INFO("RioSheets", "no room for a picture of %u", e.side); }
+        room(0x0de1, static_cast<int>(e.levels) - skip, format, static_cast<int>(e.side >> skip), static_cast<int>(e.side >> skip));
+        if (const unsigned int bad = error(); bad != 0) { s.able = false; ARMBAT_LOG_INFO("RioSheets", "no room for a picture of %u, error %x", e.side >> skip, bad); }
         set(0x0de1, 0x2801, 0x2703); set(0x0de1, 0x2800, 0x2601); set(0x0de1, 0x2802, 0x2901); set(0x0de1, 0x2803, 0x2901); set(0x0de1, 0x84fe, 4);
         while (error() != 0) {}                                     // the last one, sharper at a slant, not every driver knows
     } else bind(0x0de1, ours);
-    if (s.able) part(0x0de1, static_cast<int>(piece.level), 0, static_cast<int>(piece.y), static_cast<int>(piece.width), static_cast<int>(piece.rows), format, static_cast<int>(piece.size), piece.data);
+    if (s.able) {
+        const std::uint32_t across = rio_sheets::Blocks(piece.width, e.block), whole = across * across * 16, from = piece.y / e.block * across * 16;
+        if (s.staging == 0) buffers(1, &s.staging);
+        buffer(0x88ec, s.staging);
+        if (piece.y == 0) fill(0x88ec, static_cast<std::intptr_t>(whole), nullptr, 0x88e4);
+        fill_part(0x88ec, static_cast<std::intptr_t>(from), static_cast<std::intptr_t>(piece.size), piece.data);
+        if (from + piece.size == whole) {
+            part(0x0de1, level, 0, 0, static_cast<int>(piece.width), static_cast<int>(piece.width), format, static_cast<int>(whole), nullptr);
+            if (const unsigned int bad = error(); bad != 0) { s.able = false; ARMBAT_LOG_INFO("RioSheets", "sheet %d size %d refused, error %x", piece.entry, level, bad); }
+        }
+    }
     bind(0x0de1, static_cast<unsigned int>(before));
-    if (unpack != 0) buffer(0x88ec, static_cast<unsigned int>(unpack));
-    if (piece.last && s.able) { s.ready[piece.entry] = true; ARMBAT_LOG_INFO("RioSheets", "sheet %d is there, %u x %u", piece.entry, e.side, e.side); }
+    buffer(0x88ec, static_cast<unsigned int>(unpack));
+    if (piece.last && s.able) {
+        drop(1, &s.staging); s.staging = 0;
+        s.ready[piece.entry] = true; ARMBAT_LOG_INFO("RioSheets", "sheet %d is there, %u x %u", piece.entry, e.side >> skip, e.side >> skip);
+    }
 }
 void RioLightForget(unsigned int target, int level) {             // the game itself loads something into the texture that is bound
     if (target != 0x0de1 || level != 0 || !RioLights().Any()) return;
