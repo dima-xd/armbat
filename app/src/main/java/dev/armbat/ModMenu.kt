@@ -241,6 +241,7 @@ class ModMenu(private val activity: Activity, private val host: Host) {
             bit("💡", "Lampposts tip over", 20),
             key("👥", "Street scenes", "4117"),
             key("🚓", "Police rules", "4125"),
+            bit("🏠", "Streets load between the pictures", 23),
         ),
         "Sound and screen" to listOf(
             file("🔊", "Clearer sound", "rio_sound", "0", null),
@@ -312,6 +313,7 @@ class ModMenu(private val activity: Activity, private val host: Host) {
             val steps = listOf("25", "50", "75", "100", "125", "150", "-1"); runCatching { put("rio_budget", steps[(steps.indexOf(text("rio_budget") ?: "100") + 1) % steps.size]) }; reopen()
         },
         head("On the screen"),
+        setting("🎥", "Camera speed", "4102", true, "50 %" to "0.5", "70 %" to "0.7", "80 %" to "0.8", "90 %" to "0.9", "100 %" to "0", "110 %" to "1.1", "120 %" to "1.2", "135 %" to "1.35", "150 %" to "1.5", "200 %" to "2"),
         Item("🎯", "Show fps", value = { if (prefs.getBoolean("meter_fps", false)) "ON" else "OFF" }) { flip("meter_fps") },
         Item("🔥", "Show heat", value = { if (prefs.getBoolean("meter_heat", false)) "ON" else "OFF" }) { flip("meter_heat") },
         Item("↻", "Colours and shadows as made") { runCatching { put("rio_look", null) }; host.toast("Back to normal"); reopen() },

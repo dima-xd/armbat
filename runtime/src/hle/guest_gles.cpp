@@ -3990,15 +3990,20 @@ mediump float rioNear() {
       + texture2D(DiffuseSampler, vTexCoord0 + vec2(0.0, e)).rgb + texture2D(DiffuseSampler, vTexCoord0 - vec2(0.0, e)).rgb, l);
   k += clamp(1.8 * (here - round_) / max(round_, 0.08), -0.26, 0.20) * clamp(1.4 - rioD.w / 800.0, 0.0, 1.0) * rioAir[26].w;
 #ifdef RIO_WET
-  highp vec3 n = cross(dFdx(rioD.xyz), dFdy(rioD.xyz));
-  if (abs(n.z) > 0.82 * length(n)) {
+  highp vec3 px = dFdx(rioD.xyz), py = dFdy(rioD.xyz), n = cross(px, py);
+  if (abs(n.z) > 0.45 * length(n)) {
+    // dots of the picture on a metre: the paths by the sea belong to the pictures of the houses and have 9 to 23, a street some hundred. The fewer, the coarser and stronger the grain (his picture of 29 Dec)
+    highp vec2 ux = dFdx(vTexCoord0), uy = dFdy(vTexCoord0);
+    highp float dots = 204800.0 * sqrt(abs(ux.x * uy.y - ux.y * uy.x) / max(length(n), 0.0001));
+    mediump float poor = 1.0 - smoothstep(24.0, 60.0, dots), level = step(0.82 * length(n), abs(n.z));
     highp vec2 g = rioD.xy + rioAir[8].xy;
     // a stone smaller than a dot of the screen would only shimmer
     mediump float a = clamp(1.5 - rioD.w / 1000.0, 0.0, 1.0), b = clamp(1.5 - rioD.w / 560.0, 0.0, 1.0), d = clamp(1.5 - rioD.w / 300.0, 0.0, 1.0);
-    mediump float s = 0.04 * a * rioStones(g, 5.0);
+    mediump float s = (0.04 + 0.13 * poor) * a * rioStones(g, 5.0);
+    if (poor > 0.0) s += poor * a * (0.13 * rioStones(g + 700.0, 16.0) + 0.09 * rioStones(g + 3100.0, 2.5) * b);
     if (b > 0.0) s += 0.10 * b * rioStones(g + 1300.0, 1.6);
     if (d > 0.0) s += 0.15 * d * rioStones(g + 2100.0, 0.625);
-    k *= 1.0 + s * rioAir[26].w;
+    k *= 1.0 + s * max(level, poor) * rioAir[26].w;
   }
 #endif
   return k;
