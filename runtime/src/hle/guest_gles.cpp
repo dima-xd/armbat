@@ -3147,6 +3147,7 @@ struct RioSheetsState {
     bool looked = false, able = false;
     int mode = 1;                                                 // files/rio_carpics: 1 = all of it, 2 = not the largest size
     unsigned int staging = 0;
+    int again = 0;                                                // loads of a picture that was there already
     void* context = nullptr;
     std::chrono::steady_clock::time_point checked{};
 };
@@ -3171,20 +3172,31 @@ void RioSheetOwn(unsigned int target) {                           // the game is
     bind(0x0de1, rio_unit_own[rio_unit]);
     rio_unit_own[rio_unit] = 0;
 }
-void RioSheetLoaded(unsigned int target, int level, const void* data, std::size_t size) {
+void RioSheetGone(unsigned int target) {                          // something else goes into the texture that is bound
     RioSheetsState& s = RioCars();
-    if (target != 0x0de1 || level != 0 || !s.able) return;
-    const std::lock_guard lock(s.mutex);
-    const int found = data != nullptr ? s.sheets.Find(data, size) : -1;
-    if (found < 0 && s.marks.empty()) return;
+    if (target != 0x0de1 || !s.any.load(std::memory_order_relaxed)) return;
     static const auto get = Gl<void (*)(unsigned int, int*)>("glGetIntegerv");
     int bound = 0;
     get(0x8069, &bound);
-    if (found < 0) { s.marks.erase(static_cast<unsigned int>(bound)); return; }
+    const std::lock_guard lock(s.mutex);
+    s.marks.erase(static_cast<unsigned int>(bound));
+}
+bool RioSheetLoaded(unsigned int target, int level, const void* data, std::size_t size) {       // true = the very same picture is in this texture already: nothing to do
+    RioSheetsState& s = RioCars();
+    if (target != 0x0de1 || level != 0 || !s.able) return false;
+    const std::lock_guard lock(s.mutex);
+    const int found = data != nullptr ? s.sheets.Find(data, size) : -1;
+    if (found < 0 && s.marks.empty()) return false;
+    static const auto get = Gl<void (*)(unsigned int, int*)>("glGetIntegerv");
+    int bound = 0;
+    get(0x8069, &bound);
+    if (found < 0) { s.marks.erase(static_cast<unsigned int>(bound)); return false; }
+    if (const auto it = s.marks.find(static_cast<unsigned int>(bound)); it != s.marks.end() && it->second == found) { ++s.again; return true; }     // two megabytes, up to fifteen times in a row
     s.marks[static_cast<unsigned int>(bound)] = found;
     s.sheets.Ask(found);
     s.any = true;
-    ARMBAT_LOG_INFO("RioSheets", "texture %d is sheet %d", bound, found);
+    ARMBAT_LOG_INFO("RioSheets", "texture %d is sheet %d (%d spared so far)", bound, found, s.again);
+    return false;
 }
 void RioSheetsFrame() {
     RioSheetsState& s = RioCars();
@@ -7640,6 +7652,7 @@ void RegisterGlesFunctions(HleRegistry& registry) {
     });
     registry.Add("glTexImage2D", [&registry, state](HleCall& call) {
         RioSheetOwn(call.Arg(0));
+        RioSheetGone(call.Arg(0));
         RioLightForget(call.Arg(0), static_cast<int>(call.Arg(1)));
         static const auto function =
             Gl<void (*)(unsigned int, int, int, int, int, int, unsigned int, unsigned int,
@@ -7684,6 +7697,7 @@ void RegisterGlesFunctions(HleRegistry& registry) {
     });
     registry.Add("glTexSubImage2D", [&registry, state](HleCall& call) {
         RioSheetOwn(call.Arg(0));
+        RioSheetGone(call.Arg(0));
         static const auto function =
             Gl<void (*)(unsigned int, int, int, int, int, int, unsigned int, unsigned int,
                         const void*)>("glTexSubImage2D");
@@ -8062,7 +8076,7 @@ void RegisterGlesFunctions(HleRegistry& registry) {
         std::vector<unsigned char> darker;
         const UploadPixels& data = plain;
         const void* etc = plain.bytes();
-        RioSheetLoaded(call.Arg(0), static_cast<int>(call.Arg(1)), call.Arg(2) == kEtc1Rgb8Oes && plain.cpu() ? etc : nullptr, static_cast<std::size_t>(size));
+        if (RioSheetLoaded(call.Arg(0), static_cast<int>(call.Arg(1)), call.Arg(2) == kEtc1Rgb8Oes && plain.cpu() ? etc : nullptr, static_cast<std::size_t>(size))) return;
         if (call.Arg(2) == kEtc1Rgb8Oes && plain.cpu() && size == 131072 && call.Arg(3) == 512 && RioOldBeam(static_cast<const unsigned char*>(etc), darker)) etc = darker.data();
         // ETC1 is decoded by the container: an old engine ships ETC1 pages, and a
         // newer GPU is not required to accept them. The advertised name is true
@@ -8139,6 +8153,7 @@ void RegisterGlesFunctions(HleRegistry& registry) {
     });
     registry.Add("glCompressedTexSubImage2D", [&registry, state](HleCall& call) {
         RioSheetOwn(call.Arg(0));
+        RioSheetGone(call.Arg(0));
         const int size = static_cast<int>(call.Arg(7));
         if (size < 0) {
             return;
@@ -8209,6 +8224,7 @@ void RegisterGlesFunctions(HleRegistry& registry) {
     });
     registry.Add("glCopyTexImage2D", [](HleCall& call) {
         RioSheetOwn(call.Arg(0));
+        RioSheetGone(call.Arg(0));
         static const auto function =
             Gl<void (*)(unsigned int, int, unsigned int, int, int, int, int)>("glCopyTexImage2D");
         if (function != nullptr) {
