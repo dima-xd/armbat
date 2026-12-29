@@ -399,7 +399,7 @@ class ModMenu(private val activity: Activity, private val host: Host) {
         both("Traffic", "Original", "Smarter", "Cars, people appear", "Drivers choose their roads", "Cars go round what stands", "Lanes"),
         both("Police", "Original", "Smarter", "Police rules"),
         both("Driving", "Original", "Realistic", "Weight, brakes and jumps", "Suspension"),
-        both("Moving and aiming", "Original", "New", "Walking, running, turning", "Climb while running", "Aim and mark", "Camera stays where you look"),
+        both("Movement", "Original", "New", "Walking, running, turning", "Climb while running", "Aim and mark", "Camera stays where you look"),
     ) }
     /** Stands there only when something waits for it. */
     private val again = Choice("Restart the game", { listOf("Press here") }, { 0 }) { host.restart() }

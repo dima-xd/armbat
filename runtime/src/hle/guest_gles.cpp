@@ -9,6 +9,7 @@
 #include "rio_posts.h"
 #include "rio_parts.h"
 #include "rio_options.h"
+#include "rio_static.h"
 #include "rio_walls.h"
 #include <dynarmic/interface/A32/config.h>
 #include "rio_roofs.h"
@@ -1210,6 +1211,83 @@ private:
     unsigned (*error_)() = nullptr;
 };
 
+// The buffer the city's corners stay in (rio_static.h). files/rio_static 0 = off, as before.
+bool rio_static_on = true;
+class CityBuffer {
+public:
+    static constexpr std::size_t kSize = std::size_t{96} << 20;
+    rio_static::Store store;
+    bool Ready() {
+        const std::uint32_t picture = g_rio_pictures.load(std::memory_order_relaxed);
+        if (picture != picture_) {
+            picture_ = picture;
+            if (!refused_ && !Alive()) Make();
+            if (picture % 600 == 0 && store.Ready()) {
+                ARMBAT_LOG_INFO("RioStatic", "600 pictures: %llu draws from the buffer, %llu as before, %llu KB written", static_cast<unsigned long long>(store.used), static_cast<unsigned long long>(store.refused), static_cast<unsigned long long>(store.written >> 10));
+                store.used = store.refused = store.written = 0;
+            }
+        }
+        return store.Ready();
+    }
+    unsigned Name() const { return name_; }
+
+private:
+    bool Alive() {
+        if (map_ == nullptr || CurrentEglContext() != context_) return false;
+        int bound = 0;
+        void* map = nullptr;
+        get_(0x8894, &bound);
+        bind_(0x8892, name_);
+        pointer_(0x8892, 0x88BD, &map);
+        bind_(0x8892, static_cast<unsigned>(bound));
+        if (map == map_) return true;
+        while (error_() != 0) {}
+        return false;
+    }
+    void Make() {
+        map_ = nullptr; name_ = 0; store.Reset(nullptr, 0);
+        context_ = CurrentEglContext();
+        const auto text = Gl<const unsigned char* (*)(unsigned)>("glGetString");
+        const char* const list = text != nullptr ? reinterpret_cast<const char*>(text(0x1F03)) : nullptr;
+        const auto storage = Gl<void (*)(unsigned, std::intptr_t, const void*, unsigned)>("glBufferStorageEXT");
+        const auto range = Gl<void* (*)(unsigned, std::intptr_t, std::intptr_t, unsigned)>("glMapBufferRange");
+        const auto names = Gl<void (*)(int, unsigned*)>("glGenBuffers");
+        get_ = Gl<void (*)(unsigned, int*)>("glGetIntegerv");
+        bind_ = Gl<void (*)(unsigned, unsigned)>("glBindBuffer");
+        pointer_ = Gl<void (*)(unsigned, unsigned, void**)>("glGetBufferPointerv");
+        error_ = Gl<unsigned (*)()>("glGetError");
+        const long pages = ::sysconf(_SC_PHYS_PAGES), page = ::sysconf(_SC_PAGE_SIZE);
+        const bool small = pages > 0 && page > 0 && static_cast<double>(pages) * static_cast<double>(page) < 3.4e9;          // a phone with 3 GB has no 96 MB to give away
+        if (small || list == nullptr || std::strstr(list, "GL_EXT_buffer_storage") == nullptr || storage == nullptr || range == nullptr || names == nullptr || get_ == nullptr || bind_ == nullptr || pointer_ == nullptr || error_ == nullptr) {
+            refused_ = true;
+            ARMBAT_LOG_INFO("RioStatic", "not available here");
+            return;
+        }
+        int bound = 0;
+        get_(0x8894, &bound);
+        while (error_() != 0) {}
+        names(1, &name_);
+        bind_(0x8892, name_);
+        constexpr unsigned kHow = 0x2 | 0x40 | 0x80;  // write, persistent, coherent
+        storage(0x8892, kSize, nullptr, kHow);
+        map_ = static_cast<std::byte*>(range(0x8892, 0, kSize, kHow));
+        bind_(0x8892, static_cast<unsigned>(bound));
+        if (map_ == nullptr) { refused_ = true; while (error_() != 0) {} }
+        store.Reset(map_, map_ != nullptr ? kSize : 0);
+        ARMBAT_LOG_INFO("RioStatic", "room of %zu MB %s", kSize >> 20, map_ != nullptr ? "ready" : "refused");
+    }
+    std::byte* map_ = nullptr;
+    void* context_ = nullptr;
+    unsigned name_ = 0;
+    std::uint32_t picture_ = 0xffffffff;
+    bool refused_ = false;
+    void (*get_)(unsigned, int*) = nullptr;
+    void (*bind_)(unsigned, unsigned) = nullptr;
+    void (*pointer_)(unsigned, unsigned, void**) = nullptr;
+    unsigned (*error_)() = nullptr;
+};
+DrawRing& Ring() { thread_local DrawRing ring; return ring; }
+
 // Before a draw that reads the guest's own arrays: the pointers a gathered draw left in the ring go back.
 void SettleArrays(HleCall& call, const std::shared_ptr<GlesState>& state) {
     const std::lock_guard lock(state->mutex);
@@ -1560,6 +1638,81 @@ bool Draw(HleCall& call, const std::shared_ptr<GlesState>& state, unsigned int m
 }
 }  // namespace rio_vehicles
 
+namespace rio_sea { extern bool city_now; }
+/** A draw of the city whose corners are in the buffer already: only its indices are sent. */
+bool DrawStatic(HleCall& call, const std::shared_ptr<GlesState>& state, unsigned int mode, int count, unsigned int type, const void* indices, std::uint64_t max_index) {
+    if (!rio_static_on || !rio_sea::city_now || type != 0x1403 || count < 3 || max_index > 0xffff || (reinterpret_cast<std::uintptr_t>(indices) & 1) != 0 || !g_rio_ring.load(std::memory_order_relaxed)) return false;
+    thread_local CityBuffer city;
+    if (!city.Ready()) return false;
+    static const auto attrib_pointer = Gl<void (*)(unsigned int, int, unsigned int, unsigned char, int, const void*)>("glVertexAttribPointer");
+    static const auto draw = Gl<void (*)(unsigned int, int, unsigned int, const void*)>("glDrawElements");
+    static const auto bind = Gl<void (*)(unsigned int, unsigned int)>("glBindBuffer");
+    if (attrib_pointer == nullptr || draw == nullptr || bind == nullptr) return false;
+    struct Attrib { unsigned int index; GlesState::ClientArray array; int stream; };
+    std::array<Attrib, 16> attribs;
+    std::array<rio_static::Stream, 8> streams;
+    int attrib_count = 0, stream_count = 0;
+    unsigned int bound = 0;
+    {
+        const std::lock_guard lock(state->mutex);
+        bound = state->array_buffer;
+        for (unsigned int i = 0; i < state->attribs.size(); ++i) {
+            const GlesState::ClientArray& array = state->attribs[i];
+            if (!array.enabled) continue;
+            const std::size_t element = AttributeElementSize(array.type) * static_cast<std::size_t>(std::max(array.size, 0));
+            if (array.buffer != 0 || array.integer || element == 0 || array.stride < 0) return false;
+            const std::uint32_t stride = array.stride > 0 ? static_cast<std::uint32_t>(array.stride) : static_cast<std::uint32_t>(element);
+            if ((stride & 3) != 0 || stride < 8 || stride > 64 || (array.pointer & 3) != 0) return false;
+            int stream = -1;
+            for (int k = 0; k < stream_count; ++k) {
+                rio_static::Stream& s = streams[k];
+                const std::uint32_t low = std::min(s.base, array.pointer), high = std::max(s.base, array.pointer);
+                if (s.stride == stride && high - low < stride) { s.base = low; stream = k; break; }
+            }
+            if (stream < 0) {
+                if (stream_count == static_cast<int>(streams.size())) return false;
+                stream = stream_count++;
+                streams[stream].base = array.pointer; streams[stream].stride = stride;
+            }
+            attribs[attrib_count++] = {i, array, stream};
+        }
+    }
+    if (attrib_count == 0) return false;
+    const std::size_t corners = (max_index / rio_static::kPiece + 1) * rio_static::kPiece;
+    for (int k = 0; k < stream_count; ++k) {
+        streams[k].data = call.Mapped(streams[k].base, corners * streams[k].stride);
+        if (streams[k].data == nullptr) return false;
+    }
+    for (int i = 0; i < attrib_count; ++i) {                 // every value of a corner lies inside its own step
+        const Attrib& a = attribs[i];
+        if (a.array.pointer - streams[a.stream].base + AttributeElementSize(a.array.type) * static_cast<std::size_t>(a.array.size) > streams[a.stream].stride) return false;
+    }
+    const std::uint32_t picture = g_rio_pictures.load(std::memory_order_relaxed);
+    if (!city.store.Place(streams.data(), stream_count, static_cast<const std::uint16_t*>(indices), count, static_cast<std::uint32_t>(max_index), picture)) return false;
+    DrawRing& ring = Ring();
+    std::size_t ring_at = 0;
+    std::byte* const to = ring.Take(static_cast<std::size_t>(count) * 2, &ring_at);
+    if (to == nullptr) return false;
+    std::memcpy(to, indices, static_cast<std::size_t>(count) * 2);
+    bind(0x8892, city.Name());
+    bind(0x8893, ring.Name());
+    std::uint32_t stale = 0;
+    for (int i = 0; i < attrib_count; ++i) {
+        const Attrib& a = attribs[i];
+        const rio_static::Stream& s = streams[a.stream];
+        attrib_pointer(a.index, a.array.size, a.array.type, a.array.normalized ? 1 : 0, static_cast<int>(s.stride), reinterpret_cast<const void*>(s.at + (a.array.pointer - s.base)));
+        stale |= 1u << a.index;
+    }
+    draw(mode, count, type, reinterpret_cast<const void*>(ring_at));
+    bind(0x8893, 0);
+    bind(0x8892, bound);
+    {
+        const std::lock_guard lock(state->mutex);
+        state->stale |= stale;
+    }
+    return true;
+}
+
 bool DrawCompact(HleCall& call, const std::shared_ptr<GlesState>& state, unsigned int mode, int count,
                  unsigned int type, const void* indices, std::uint64_t max_index) {
     if (type != 0x1403 || count < 3 || count > 65535 || max_index > 0xffff ||
@@ -1671,7 +1824,7 @@ bool DrawCompact(HleCall& call, const std::shared_ptr<GlesState>& state, unsigne
         streams[k].at = total;
         total += (streams[k].width * vertices + 15) & ~std::size_t{15};
     }
-    thread_local DrawRing ring;
+    DrawRing& ring = Ring();
     std::size_t ring_at = 0;
     const std::size_t index_at = total;
     std::byte* const direct = g_rio_ring.load(std::memory_order_relaxed)
@@ -2886,7 +3039,7 @@ void RioBudgetFrame(float target) {     // the frame thread, once a frame
             std::fclose(f);
         }
         rio_budget_fixed = value;
-        { std::FILE* f = std::fopen(RioFile("rio_grain").c_str(), "r"); float g = 1; if (f != nullptr) { if (std::fscanf(f, "%f", &g) != 1) g = 1; std::fclose(f); } rio_grain = std::clamp(g, 0.0f, 2.0f); }
+        { std::FILE* f = std::fopen(RioFile("rio_grain").c_str(), "r"); float g = 1; if (f != nullptr) { if (std::fscanf(f, "%f", &g) != 1) g = 1; std::fclose(f); } rio_grain = std::clamp(g, 0.0f, 2.0f); f = std::fopen(RioFile("rio_static").c_str(), "r"); int keep = 1; if (f != nullptr) { if (std::fscanf(f, "%d", &keep) != 1) keep = 1; std::fclose(f); } rio_static_on = keep != 0; }
         { std::FILE* f = std::fopen(RioFile("rio_posts").c_str(), "r"); int on = 1; if (f != nullptr) { if (std::fscanf(f, "%d", &on) != 1) on = 1; std::fclose(f); } rio_posts_on = on != 0; }
         { std::FILE* f = std::fopen(RioFile("rio_clean").c_str(), "r"); rio_clean = f != nullptr; if (f != nullptr) std::fclose(f); }
         if (std::FILE* f = std::fopen(RioFile("rio_record").c_str(), "r")) {
@@ -3966,8 +4119,10 @@ struct Program {
     int location = -1;
     unsigned int hidden = 0;   // index of the uniform that the engine must not see
     unsigned int stamp = 0;    // which picture's numbers it has
+    bool city = false;         // streets and houses: the only shaders with a light map
 };
 std::vector<Program> programs;
+bool city_now = false;     // the program in use is one of those
 float light[4] = {1.0f, 1.0f, 1.0f, 0.0f};   // sea r g b, lamps
 constexpr const char* kLamp = "rioLamp";
 constexpr const char* kMark = "rioAir";
@@ -4286,6 +4441,7 @@ void Linked(unsigned int id) {
     Program program;
     program.id = id;
     program.location = location(id, kMark);
+    program.city = location(id, "lmpercentage0") >= 0;
     if (program.location < 0) return;
     int count = 0;
     get_program(id, 0x8b86 /* GL_ACTIVE_UNIFORMS */, &count);
@@ -4306,6 +4462,7 @@ void Linked(unsigned int id) {
 void Used(unsigned int id) {
     if (programs.empty()) return;
     Program* program = Find(id);
+    city_now = program != nullptr && program->city;
     if (program == nullptr || program->stamp == rio_weather::stamp) return;
     program->stamp = rio_weather::stamp;
     static const auto set = Gl<void (*)(int, int, const float*)>("glUniform4fv");
@@ -6735,6 +6892,9 @@ void RegisterGlesFunctions(HleRegistry& registry) {
                     NoteArray(call, from, size, false);
                 }
             }
+        }
+        if (noted_bounded && buffer == 0 && DrawStatic(call, state, call.Arg(0), count, call.Arg(2), indices, noted_max)) {
+            return;
         }
         if (noted_bounded && buffer == 0 && g_rio_compact.load(std::memory_order_relaxed) &&
             DrawCompact(call, state, call.Arg(0), count, call.Arg(2), indices, noted_max)) {
