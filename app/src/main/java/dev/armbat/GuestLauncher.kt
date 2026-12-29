@@ -2326,6 +2326,8 @@ class GuestLauncher(
         // built, not when the first request arrives.
         GuestNatives.network(GuestNetwork.bind(host, prepared.packageName))
         GuestNatives.s3tcTextures(S3TC_EXTENSION in ApkManifest.glTextures(prepared.apkPath))
+        // glFrame diagnostics are opt-in and read before the guest world exists.
+        GuestNatives.frameDiagnostics(FrameDiagnostics.enabled(host))
         // How the finished frame is treated on its way to the panel. The mode
         // is read here and nowhere else: the guest's context is created later,
         // and the native side takes it before that happens. The path is where
@@ -3106,18 +3108,11 @@ class GuestLauncher(
         lifecycle(hosted.activity, "onResume")
         hosted.resumed = true
         ArmbatLog.i(TAG, "lifecycle: onResume returned")
-        // The archive's activity is a child of the host (see
-        // GuestNatives.setActivityParent), so its own setRequestedOrientation()
-        // reaches the host's window. On a device the manager keeps the
-        // orientation the activity was launched with across a stop and a start,
-        // and the container is the one that asked for it; the call is repeated
-        // here so the window comes back as the archive declared it instead of
-        // whatever the guest decided while resuming. Without it a title that
-        // pinned landscape returned from the background portrait, and the guest
-        // was given a portrait canvas to draw its landscape in.
+        // The guest activity is a child of the host, so its orientation request
+        // reaches the host; repeat it after resume so the window keeps it.
         if (hosted.info.screenOrientation != ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED) {
             runCatching {
-                host.requestedOrientation = hosted.info.screenOrientation
+                host.requestedOrientation = hosted.activity.requestedOrientation
             }.onFailure { ArmbatLog.w(TAG, "guest orientation: $it") }
         }
         // The platform reports the focus of the window to the activity right
@@ -3910,6 +3905,9 @@ class GuestLauncher(
                 field.isAccessible = true
                 field.setBoolean(null, assigned)
             }
+            val zero = Class.forName("android.view.View").getDeclaredField("sCanFocusZeroSized")
+            zero.isAccessible = true
+            zero.setBoolean(null, assigned)
         }.onFailure { ArmbatLog.w(TAG, "guest initial focus: $it") }.isSuccess
 
     /** Sets UtilConfig's switch as ActivityThread does at bind; false if it could not. */

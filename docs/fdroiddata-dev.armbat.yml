@@ -3,7 +3,7 @@ Categories:
 License: GPL-3.0-or-later
 AuthorName: Dzmitry Dubrova
 AuthorEmail: dimaxdqwerty@gmail.com
-WebSite: https://armbat.arcueid.space
+WebSite: https://armbat.dev/
 SourceCode: https://github.com/dima-xd/armbat
 IssueTracker: https://github.com/dima-xd/armbat/issues
 Changelog: https://github.com/dima-xd/armbat/releases
@@ -15,9 +15,9 @@ Repo: https://github.com/dima-xd/armbat.git
 Binaries: https://github.com/dima-xd/armbat/releases/download/fdroid-repro/a-%v.apk
 
 Builds:
-  - versionName: 0.2.2
-    versionCode: 9
-    commit: v0.2.2
+  - versionName: 0.3.0
+    versionCode: 10
+    commit: v0.3.0
     timeout: 14400
     subdir: app
     submodules: true
@@ -53,5 +53,5 @@ MaintainerNotes: |-
 
 AutoUpdateMode: Version
 UpdateCheckMode: Tags
-CurrentVersion: 0.2.2
-CurrentVersionCode: 9
+CurrentVersion: 0.3.0
+CurrentVersionCode: 10

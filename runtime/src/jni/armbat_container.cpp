@@ -1617,6 +1617,12 @@ Java_dev_armbat_GuestNatives_s3tcTextures(JNIEnv* /*env*/, jclass /*self*/, jboo
     armbat::SetGuestS3tcTextures(declared == JNI_TRUE);
 }
 
+extern "C" JNIEXPORT void JNICALL
+Java_dev_armbat_GuestNatives_frameDiagnostics(JNIEnv* /*env*/, jclass /*self*/,
+                                              jboolean enabled) {
+    armbat::frame::Configure(enabled == JNI_TRUE);
+}
+
 // The picture the guest draws passes through a sharpening pass on its way to
 // the panel. Read here, before the guest's library is mapped and its context
 // exists, so nothing has to change under a half-drawn frame. The path is where
@@ -1647,6 +1653,11 @@ Java_dev_armbat_GuestPresent_nativePresent(JNIEnv* /*env*/, jobject /*self*/) {
 extern "C" JNIEXPORT void JNICALL
 Java_dev_armbat_GuestPresent_nativeContextCreated(JNIEnv* /*env*/, jobject /*self*/) {
     armbat::image::JavaContextCreated();
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_dev_armbat_GuestPresent_nativeContextChanged(JNIEnv* /*env*/, jobject /*self*/) {
+    armbat::image::JavaContextChanged();
 }
 
 extern "C" JNIEXPORT void JNICALL

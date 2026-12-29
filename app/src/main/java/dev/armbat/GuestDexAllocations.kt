@@ -61,6 +61,9 @@ internal class GuestDexAllocations(private val replacements: Map<String, String>
                 ImmutableTypeReference(replacement),
             )
         }
+        if (pending.isEmpty()) {
+            return null
+        }
 
         val move = when (instruction) {
             is Instruction12x -> if (instruction.opcode == Opcode.MOVE_OBJECT) {
@@ -80,9 +83,6 @@ internal class GuestDexAllocations(private val replacements: Map<String, String>
             if (allocation != null) {
                 pending[move.first] = allocation
             }
-            return null
-        }
-        if (pending.isEmpty()) {
             return null
         }
         val receiver = when (instruction) {

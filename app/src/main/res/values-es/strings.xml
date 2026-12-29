@@ -8,7 +8,9 @@
     <string name="section_general">GENERAL</string>
     <string name="section_personalization">PERSONALIZACIÓN</string>
     <string name="section_display">PANTALLA</string>
+    <string name="section_services">SERVICIOS</string>
     <string name="section_experimental">EXPERIMENTAL</string>
+    <string name="section_debug">DEPURACIÓN</string>
     <string name="section_app">ESTA APLICACIÓN</string>
     <string name="section_launch">INICIO</string>
     <string name="section_updates">ACTUALIZACIONES</string>
@@ -100,6 +102,9 @@
     <string name="log_level_debug">Detallado</string>
     <string name="log_level_trace">Todo</string>
 
+    <string name="gl_frame">Diagnóstico glFrame</string>
+    <string name="gl_frame_summary">Solo depuración. Puede afectar al rendimiento.</string>
+
     <string name="widescreen">Pantalla ancha</string>
     <string name="widescreen_on">Activado: ocupa toda la pantalla</string>
     <string name="widescreen_off">Desactivado: mantiene la pantalla original</string>
@@ -168,6 +173,11 @@
     <string name="silence_state_default">Predeterminado</string>
     <string name="silence_state_edited">Archivo propio</string>
     <string name="silence_state_off">Desactivado</string>
+    <string name="network">Red</string>
+    <string name="network_on">Internet</string>
+    <string name="network_off">Sin conexión</string>
+    <string name="services_framework_hidden">Oculto</string>
+    <string name="services_framework_shown">Visible</string>
     <string name="silence_hint">Una entrada por línea. Vacío significa desactivado.</string>
     <string name="silence_save">GUARDAR</string>
     <string name="silence_reset">RESTABLECER</string>
@@ -198,4 +208,40 @@
     <string name="delete_confirm_detail">%1$s se quitará de la biblioteca. Sus datos y partidas guardadas permanecen en el dispositivo.</string>
     <string name="shortcut_title">Acceso directo en la pantalla de inicio</string>
     <string name="shortcut_unsupported">El lanzador del sistema no admite accesos directos fijados.</string>
+
+    <string name="microg_row_installed">Instalado · opcional</string>
+    <string name="microg_row_absent">No descargado</string>
+    <string name="microg_row_mismatch">Versión %1$s · recomendada %2$s</string>
+    <string name="microg_title">Servicios de Google Play (microG)</string>
+    <string name="microg_summary">microG GmsCore y FakeStore reales y opcionales, se descargan solo cuando lo pides. Después las apps pueden ver los servicios de Google Play y Play Store, incluido el servicio Play Games.</string>
+    <string name="microg_source_label">Origen</string>
+    <string name="microg_source_private">Almacenamiento privado del contenedor</string>
+    <string name="microg_source_device">Instalado en este dispositivo Android</string>
+    <string name="microg_version_label">Versión</string>
+    <string name="microg_size_label">Tamaño</string>
+    <string name="microg_size_value">unos %1$s (GmsCore + FakeStore)</string>
+    <string name="microg_installed_date_label">Fecha de instalación</string>
+    <string name="microg_installation_label">Instalación</string>
+    <string name="microg_components_label">Componentes</string>
+    <string name="microg_component_present">Instalado</string>
+    <string name="microg_component_absent">No presente</string>
+    <string name="microg_gmscore_role">Implementación principal de microG de los servicios de Google Play, incluido Play Games.</string>
+    <string name="microg_fakestore_role">Sustituto de Play Store que las apps reconocen como la tienda.</string>
+    <string name="microg_warning">Los APK de GmsCore y FakeStore provienen de la versión oficial de microG en GitHub. Armbat verifica sus hashes SHA-256 fijados antes de usarlos.</string>
+    <string name="microg_footer">microG es una implementación alternativa de código abierto de los servicios de Android. GmsCore y FakeStore son aplicaciones independientes bajo la Licencia Apache 2.0; Armbat los descarga y aloja solo después de que lo confirmes.</string>
+    <string name="microg_recommended_ok">Coincide con la versión recomendada.</string>
+    <string name="microg_recommended_diff">La versión instalada difiere de la recomendada %1$s.</string>
+    <string name="microg_install">Instalar</string>
+    <string name="microg_install_recommended">Instalar la recomendada</string>
+    <string name="microg_downloading">Descargando… %1$d%%</string>
+    <string name="microg_failed">Error de descarga: %1$s</string>
+    <string name="microg_download">Descargar</string>
+    <string name="microg_retry">Reintentar descarga</string>
+    <string name="microg_delete">Eliminar microG</string>
+    <string name="microg_deleting">Eliminando…</string>
+    <string name="microg_delete_title">¿Eliminar microG?</string>
+    <string name="microg_delete_text">Se eliminarán los APK descargados de GmsCore y FakeStore y sus datos del contenedor. Las apps dejarán de ver los servicios de Google Play y Play Store.</string>
+    <string name="microg_consent_title">¿Descargar microG?</string>
+    <string name="microg_consent_text">Armbat descargará unos %1$s de GmsCore y FakeStore (versión %2$s) desde github.com/microg/GmsCore por HTTPS, verificará sus hashes SHA-256 fijados y los guardará de forma privada en el contenedor. Ambos son de código abierto bajo la Licencia Apache 2.0.</string>
+    <string name="download_channel_name">Descargas</string>
 </resources>

@@ -1,7 +1,6 @@
 #include "armbat/frame_diagnostics.h"
 
 #include <dlfcn.h>
-#include <sys/system_properties.h>
 
 #include <algorithm>
 #include <array>
@@ -103,6 +102,7 @@ thread_local std::size_t t_egl_error_count = 0;
 thread_local std::vector<unsigned char> t_pixels;
 std::atomic<unsigned long long> g_frame_counter{0};
 std::atomic<unsigned long long> g_call_error_counter{0};
+std::atomic<bool> g_frame_diagnostics_enabled{false};
 
 void* ModernGlSymbol(const char* name) {
     static void* es3 = ::dlopen("libGLESv3.so", RTLD_NOW | RTLD_LOCAL);
@@ -222,12 +222,7 @@ const EglApi& Egl() {
 }
 
 bool Enabled() {
-    static const bool enabled = [] {
-        char value[PROP_VALUE_MAX] = {};
-        return ::__system_property_get("debug.armbat.glframe", value) > 0 &&
-               std::strcmp(value, "1") == 0;
-    }();
-    return enabled;
+    return g_frame_diagnostics_enabled.load(std::memory_order_relaxed);
 }
 
 void HoldEglError(unsigned error) {
@@ -738,6 +733,10 @@ std::string FboStatusText(const GlState& state) {
 }  // namespace
 
 namespace frame {
+
+void Configure(bool enabled) {
+    g_frame_diagnostics_enabled.store(enabled, std::memory_order_relaxed);
+}
 
 bool HleTraceEnabled() {
     return Enabled();

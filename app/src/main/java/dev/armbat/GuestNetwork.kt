@@ -26,7 +26,7 @@ object GuestNetwork {
      */
     @Volatile
     var blocked: Boolean = false
-        private set
+        internal set
 
     /** True unless this package was told to stay offline. */
     fun enabled(context: Context, packageName: String): Boolean =

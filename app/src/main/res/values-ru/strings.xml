@@ -10,6 +10,7 @@
     <string name="section_display">ЭКРАН</string>
     <string name="section_services">СЕРВИСЫ</string>
     <string name="section_experimental">ЭКСПЕРИМЕНТАЛЬНОЕ</string>
+    <string name="section_debug">ОТЛАДКА</string>
     <string name="section_app">ЭТО ПРИЛОЖЕНИЕ</string>
     <string name="section_launch">ЗАПУСК</string>
     <string name="section_updates">ОБНОВЛЕНИЯ</string>
@@ -102,6 +103,9 @@
     <string name="log_level_info">Обычный</string>
     <string name="log_level_debug">Подробный</string>
     <string name="log_level_trace">Всё</string>
+
+    <string name="gl_frame">Диагностика glFrame</string>
+    <string name="gl_frame_summary">Только для отладки. Может снизить производительность.</string>
 
     <string name="widescreen">Широкий экран</string>
     <string name="widescreen_on">Вкл. - на весь экран</string>

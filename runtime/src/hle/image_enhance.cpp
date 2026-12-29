@@ -73,6 +73,7 @@ constexpr unsigned kTexture2 = 0x84c2;
 constexpr unsigned kActiveTexture = 0x84e0;
 constexpr unsigned kTextureBinding2D = 0x8069;
 constexpr unsigned kArrayBuffer = 0x8892;
+constexpr unsigned kStaticDraw = 0x88e4;
 constexpr unsigned kArrayBufferBinding = 0x8894;
 constexpr unsigned kElementArrayBuffer = 0x8893;
 // The query enum is not the target enum: asking for GL_ELEMENT_ARRAY_BUFFER
@@ -94,10 +95,11 @@ constexpr unsigned kStencilTest = 0x0b90;
 constexpr unsigned kScissorTest = 0x0c11;
 constexpr unsigned kVertexAttribArrayEnabled = 0x8622;
 constexpr unsigned kVertexAttribArraySize = 0x8623;
-constexpr unsigned kVertexAttribArrayType = 0x8624;
-constexpr unsigned kVertexAttribArrayStride = 0x8625;
+constexpr unsigned kVertexAttribArrayType = 0x8625;
+constexpr unsigned kVertexAttribArrayStride = 0x8624;
 constexpr unsigned kVertexAttribArrayNormalized = 0x886a;
 constexpr unsigned kVertexAttribArrayPointer = 0x8645;
+constexpr unsigned kVertexAttribArrayBufferBinding = 0x889f;
 
 constexpr int kEglWidth = 0x3057;
 constexpr int kEglHeight = 0x3056;
@@ -747,6 +749,8 @@ struct Gl {
     void (*Uniform2f)(int, float, float) = nullptr;
     void (*ActiveTexture)(unsigned) = nullptr;
     void (*BindBuffer)(unsigned, unsigned) = nullptr;
+    void (*GenBuffers)(int, unsigned*) = nullptr;
+    void (*BufferData)(unsigned, std::ptrdiff_t, const void*, unsigned) = nullptr;
     void (*VertexAttribPointer)(unsigned, int, unsigned, unsigned char, int, const void*) =
         nullptr;
     void (*EnableVertexAttribArray)(unsigned) = nullptr;
@@ -807,6 +811,9 @@ Gl LoadGl() {
     gl.Uniform2f = Entry<void (*)(int, float, float)>("glUniform2f");
     gl.ActiveTexture = Entry<void (*)(unsigned)>("glActiveTexture");
     gl.BindBuffer = Entry<void (*)(unsigned, unsigned)>("glBindBuffer");
+    gl.GenBuffers = Entry<void (*)(int, unsigned*)>("glGenBuffers");
+    gl.BufferData = Entry<void (*)(unsigned, std::ptrdiff_t, const void*, unsigned)>(
+        "glBufferData");
     gl.VertexAttribPointer =
         Entry<void (*)(unsigned, int, unsigned, unsigned char, int, const void*)>(
             "glVertexAttribPointer");
@@ -831,6 +838,7 @@ Gl LoadGl() {
             gl.UseProgram != nullptr && gl.GetUniformLocation != nullptr &&
             gl.Uniform1i != nullptr && gl.Uniform1f != nullptr && gl.Uniform2f != nullptr &&
             gl.ActiveTexture != nullptr && gl.BindBuffer != nullptr &&
+            gl.GenBuffers != nullptr && gl.BufferData != nullptr &&
             gl.VertexAttribPointer != nullptr && gl.EnableVertexAttribArray != nullptr &&
             gl.DisableVertexAttribArray != nullptr && gl.DrawArrays != nullptr;
     if (!gl.ok) {
@@ -924,6 +932,8 @@ struct Effect {
     Program sharpen;
     Program xbrz;
     Smaa smaa;
+    // Positions live in a buffer so the pointer stays valid under a bound VAO.
+    unsigned triangle = 0;
 };
 
 // The window of an application that presents from Java. There is no
@@ -1089,6 +1099,7 @@ std::mutex g_context_mutex;
 // here tracks the group, so the count is the only honest signal that the
 // objects are gone.
 int g_contexts = 0;
+std::atomic<std::uint64_t> g_context_generation{0};
 
 // Where this run writes down the GL API the guest asked EGL for, and what it
 // has written so far. Every context here is owned by one thread, but the file
@@ -1135,6 +1146,7 @@ struct DrawState {
     int attrib_type = 0;
     int attrib_stride = 0;
     int attrib_normalized = 0;
+    int attrib_buffer = 0;
     void* attrib_pointer = nullptr;
     int blend = 0;
     int depth = 0;
@@ -1162,6 +1174,7 @@ void Capture(Gl& gl, DrawState& state, int units = 1) {
     gl.GetVertexAttribiv(0, kVertexAttribArrayType, &state.attrib_type);
     gl.GetVertexAttribiv(0, kVertexAttribArrayStride, &state.attrib_stride);
     gl.GetVertexAttribiv(0, kVertexAttribArrayNormalized, &state.attrib_normalized);
+    gl.GetVertexAttribiv(0, kVertexAttribArrayBufferBinding, &state.attrib_buffer);
     gl.GetVertexAttribPointerv(0, kVertexAttribArrayPointer, &state.attrib_pointer);
     // The texture binding is per unit, so the unit has to be the one that was
     // active when the guest set it. glActiveTexture is cheap and the guest's
@@ -1212,13 +1225,13 @@ void Restore(Gl& gl, const DrawState& state, int units = 1) {
     }
     gl.ActiveTexture(static_cast<unsigned>(state.active_texture));
     gl.BindRenderbuffer(kRenderbuffer, static_cast<unsigned>(state.renderbuffer));
-    gl.BindBuffer(kArrayBuffer, static_cast<unsigned>(state.array_buffer));
-    gl.BindBuffer(kElementArrayBuffer, static_cast<unsigned>(state.element_array_buffer));
-    // The pointer is restored after the binding it was set under, or it would
-    // be interpreted as an offset into a buffer the guest never bound.
+    // The attribute's pointer belongs to its own buffer, not the global binding.
+    gl.BindBuffer(kArrayBuffer, static_cast<unsigned>(state.attrib_buffer));
     gl.VertexAttribPointer(0, state.attrib_size, static_cast<unsigned>(state.attrib_type),
                            static_cast<unsigned char>(state.attrib_normalized),
                            state.attrib_stride, state.attrib_pointer);
+    gl.BindBuffer(kArrayBuffer, static_cast<unsigned>(state.array_buffer));
+    gl.BindBuffer(kElementArrayBuffer, static_cast<unsigned>(state.element_array_buffer));
     if (state.attrib_enabled != 0) {
         gl.EnableVertexAttribArray(0);
     } else {
@@ -1244,48 +1257,51 @@ void BindSampler(Gl& gl, int unit, int location, unsigned texture) {
     gl.Uniform1i(location, unit);
 }
 
-void EndPass(Gl& gl) {
-    gl.BindBuffer(kArrayBuffer, 0);
+// Non-null client pointers are invalid while a non-zero VAO is bound, so the
+// pass reads its positions from a buffer instead.
+void EndPass(Gl& gl, unsigned triangle) {
+    gl.BindBuffer(kArrayBuffer, triangle);
     gl.EnableVertexAttribArray(0);
-    gl.VertexAttribPointer(0, 2, kFloat, 0, 0, kPositions);
+    gl.VertexAttribPointer(0, 2, kFloat, 0, 0, nullptr);
     gl.DrawArrays(kTriangles, 0, 3);
 }
 
-void DrawSharpened(Gl& gl, const Program& program, unsigned texture, int x, int y, int width,
-                   int height) {
+void DrawSharpened(Gl& gl, const Program& program, unsigned triangle, unsigned texture, int x,
+                   int y, int width, int height) {
     BeginPass(gl, program, x, y, width, height);
     gl.Uniform2f(program.texel, 1.0f / static_cast<float>(width),
                  1.0f / static_cast<float>(height));
     gl.Uniform1f(program.peak, kPeak);
     BindSampler(gl, 0, program.frame, texture);
-    EndPass(gl);
+    EndPass(gl, triangle);
 }
 
-void DrawXbrz(Gl& gl, const Program& program, unsigned texture, int x, int y, int width,
-              int height) {
+void DrawXbrz(Gl& gl, const Program& program, unsigned triangle, unsigned texture, int x, int y,
+              int width, int height) {
     BeginPass(gl, program, x, y, width, height);
     gl.Uniform2f(program.texel, 1.0f / static_cast<float>(width),
                  1.0f / static_cast<float>(height));
     gl.Uniform2f(program.source, static_cast<float>(width), static_cast<float>(height));
     gl.Uniform2f(program.output, static_cast<float>(width), static_cast<float>(height));
     BindSampler(gl, 0, program.frame, texture);
-    EndPass(gl);
+    EndPass(gl, triangle);
 }
 
 // The edge mask. Writing zeros instead of discarding off-edge pixels is what
 // keeps the frame from needing a clear, and a clear would need the clear
 // colour saved and put back as well.
-void DrawEdgeMask(Gl& gl, const Smaa& smaa, unsigned texture, int width, int height) {
+void DrawEdgeMask(Gl& gl, const Smaa& smaa, unsigned triangle, unsigned texture, int width,
+                  int height) {
     const Program& program = smaa.edges;
     BeginPass(gl, program, 0, 0, width, height);
     gl.Uniform2f(program.texel, 1.0f / static_cast<float>(width),
                  1.0f / static_cast<float>(height));
     gl.Uniform1f(program.threshold, kSmaaThreshold);
     BindSampler(gl, 0, program.frame, texture);
-    EndPass(gl);
+    EndPass(gl, triangle);
 }
 
-void DrawWeights(Gl& gl, const Smaa& smaa, int width, int height) {
+void DrawWeights(Gl& gl, const Smaa& smaa, unsigned triangle, int width, int height) {
     const Program& program = smaa.weights;
     BeginPass(gl, program, 0, 0, width, height);
     gl.Uniform2f(program.texel, 1.0f / static_cast<float>(width),
@@ -1293,18 +1309,18 @@ void DrawWeights(Gl& gl, const Smaa& smaa, int width, int height) {
     BindSampler(gl, 0, program.frame, smaa.mask.color);
     BindSampler(gl, 1, program.area, smaa.area);
     BindSampler(gl, 2, program.search, smaa.search);
-    EndPass(gl);
+    EndPass(gl, triangle);
 }
 
-void DrawBlend(Gl& gl, const Smaa& smaa, unsigned texture, int x, int y, int width,
-               int height) {
+void DrawBlend(Gl& gl, const Smaa& smaa, unsigned triangle, unsigned texture, int x, int y,
+               int width, int height) {
     const Program& program = smaa.blend;
     BeginPass(gl, program, x, y, width, height);
     gl.Uniform2f(program.texel, 1.0f / static_cast<float>(width),
                  1.0f / static_cast<float>(height));
     BindSampler(gl, 0, program.frame, texture);
     BindSampler(gl, 1, program.blend, smaa.weights_frame.color);
-    EndPass(gl);
+    EndPass(gl, triangle);
 }
 
 // Draws the configured effect from `texture` into the window, which the caller
@@ -1313,20 +1329,20 @@ void DrawBlend(Gl& gl, const Smaa& smaa, unsigned texture, int x, int y, int wid
 void DrawEffect(Gl& gl, const Effect& effect, unsigned texture, int x, int y, int width,
                 int height) {
     if (g_state.mode == Mode::Sharpen) {
-        DrawSharpened(gl, effect.sharpen, texture, x, y, width, height);
+        DrawSharpened(gl, effect.sharpen, effect.triangle, texture, x, y, width, height);
         return;
     }
     if (g_state.mode == Mode::Xbrz) {
-        DrawXbrz(gl, effect.xbrz, texture, x, y, width, height);
+        DrawXbrz(gl, effect.xbrz, effect.triangle, texture, x, y, width, height);
         return;
     }
     const Smaa& smaa = effect.smaa;
     gl.BindFramebuffer(kFramebuffer, smaa.mask.framebuffer);
-    DrawEdgeMask(gl, smaa, texture, width, height);
+    DrawEdgeMask(gl, smaa, effect.triangle, texture, width, height);
     gl.BindFramebuffer(kFramebuffer, smaa.weights_frame.framebuffer);
-    DrawWeights(gl, smaa, width, height);
+    DrawWeights(gl, smaa, effect.triangle, width, height);
     gl.BindFramebuffer(kFramebuffer, 0);
-    DrawBlend(gl, smaa, texture, x, y, width, height);
+    DrawBlend(gl, smaa, effect.triangle, texture, x, y, width, height);
 }
 
 void ReleaseTarget(Gl& gl, Target& target) {
@@ -1663,8 +1679,28 @@ bool EnsureSmaa(Gl& gl, Smaa& smaa, int width, int height) {
     return true;
 }
 
+// Uploads the fullscreen triangle once per context, touching only the buffer
+// binding so the guest's attribute state is never part of this.
+bool EnsureTriangle(Gl& gl, Effect& effect) {
+    if (effect.triangle != 0) {
+        return true;
+    }
+    int saved = 0;
+    gl.GetIntegerv(kArrayBufferBinding, &saved);
+    gl.GenBuffers(1, &effect.triangle);
+    if (effect.triangle != 0) {
+        gl.BindBuffer(kArrayBuffer, effect.triangle);
+        gl.BufferData(kArrayBuffer, sizeof(kPositions), kPositions, kStaticDraw);
+    }
+    gl.BindBuffer(kArrayBuffer, static_cast<unsigned>(saved));
+    return effect.triangle != 0;
+}
+
 // Whether the effect the user chose is ready to draw.
 bool EnsureEffect(Gl& gl, Effect& effect, int width, int height) {
+    if (!EnsureTriangle(gl, effect)) {
+        return false;
+    }
     if (g_state.mode == Mode::Sharpen) {
         return EnsureProgram(gl, effect.sharpen);
     }
@@ -2034,6 +2070,7 @@ void PresentNow() {
 }
 
 void Forget() {
+    g_context_generation.fetch_add(1, std::memory_order_relaxed);
     // No GL calls: the context these objects lived in is gone, and a delete
     // without a current context is undefined.
     g_state.target = Target{};
@@ -2045,12 +2082,14 @@ void Forget() {
 }
 
 void JavaContextCreated() {
+    g_context_generation.fetch_add(1, std::memory_order_relaxed);
     if (EglTable().GetCurrentContext != nullptr) {
         DropJavaWindow(EglTable().GetCurrentContext());
     }
 }
 
 void ContextCreated(void* context, int client_version) {
+    g_context_generation.fetch_add(1, std::memory_order_relaxed);
     // What the guest asked for is worth recording even when the pass is off:
     // the library shows it before the user decides whether to turn it on.
     NoteApi(client_version);
@@ -2068,6 +2107,7 @@ void ContextCreated(void* context, int client_version) {
 }
 
 void ContextDestroyed(void* context) {
+    g_context_generation.fetch_add(1, std::memory_order_relaxed);
     DropJavaWindow(context);
     const std::lock_guard<std::mutex> lock(g_context_mutex);
     for (ContextEntry& entry : g_context_versions) {
@@ -2085,6 +2125,14 @@ void ContextDestroyed(void* context) {
     if (g_contexts == 0) {
         Forget();
     }
+}
+
+void JavaContextChanged() {
+    g_context_generation.fetch_add(1, std::memory_order_relaxed);
+}
+
+std::uint64_t ContextGeneration() {
+    return g_context_generation.load(std::memory_order_relaxed);
 }
 
 void CurrentContext(void* context) {
