@@ -5,7 +5,6 @@
 #include <algorithm>
 #include <atomic>
 #include <climits>
-#include <condition_variable>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -219,33 +218,32 @@ std::byte* HleCall::Mapped(std::uint32_t address, std::size_t length) {
     return reinterpret_cast<std::byte*>(arena_.Ptr(address));
 }
 
+// Counts the platform calls in progress. Every one of every guest thread passes
+// here, so it is one atomic word and no lock.
 struct HleRegistry::DispatchGate {
-    std::mutex mutex;
-    std::condition_variable idle;
-    unsigned active = 0;
-    bool closed = false;
+    static constexpr std::uint32_t kClosed = 1u << 31;
+    std::atomic<std::uint32_t> state{0};
 
     bool Enter() {
-        const std::lock_guard lock(mutex);
-        if (closed) {
+        if ((state.fetch_add(1, std::memory_order_acquire) & kClosed) != 0) {
+            Leave();
             return false;
         }
-        ++active;
         return true;
     }
 
     void Leave() {
-        {
-            const std::lock_guard lock(mutex);
-            --active;
+        if (state.fetch_sub(1, std::memory_order_release) == (kClosed | 1)) {
+            state.notify_all();
         }
-        idle.notify_all();
     }
 
     void CloseAndWait() {
-        std::unique_lock lock(mutex);
-        closed = true;
-        idle.wait(lock, [this] { return active == 0; });
+        std::uint32_t now = state.fetch_or(kClosed, std::memory_order_acquire) | kClosed;
+        while (now != kClosed) {
+            state.wait(now, std::memory_order_acquire);
+            now = state.load(std::memory_order_acquire);
+        }
     }
 };
 
