@@ -250,6 +250,16 @@ public:
         if (slot == 2) {
             DumpStackFrames(sp, slot);
         }
+        // The stack itself, from 96 bytes under its end: what a return just took from there is still written there (crash of 29 Dec 20:00, a return into nowhere).
+        for (std::uint32_t row = 0; row < 8; ++row) {
+            const std::uint32_t at = (sp & ~3u) - 96 + row * 32;
+            std::uint32_t w[8];
+            if (!arena_.IsMapped(at, sizeof(w))) {
+                continue;
+            }
+            std::memcpy(w, arena_.Ptr(at), sizeof(w));
+            ARMBAT_LOG_ERROR("Armbat", "  stack %08x: %08x %08x %08x %08x %08x %08x %08x %08x", at, w[0], w[1], w[2], w[3], w[4], w[5], w[6], w[7]);
+        }
     }
 
     // Without a frame pointer the callers are still on the stack: a call leaves
