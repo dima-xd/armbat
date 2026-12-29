@@ -1,6 +1,6 @@
 #pragma once
 // Revival: city pieces that stand behind big walls are not listed for drawing. files/rio_walls.bin (tools/walls in the game's repository) holds the big solid triangles of the city, by cells.
-// For every new camera the ones within 150 m go into a small picture of distances, 240 x 152; a piece is hidden when its whole box lies behind everything in the part of the picture that
+// For every new camera the ones within 150 m go into a small picture of distances, 120 x 76 (240 x 152 left out 1 % more for three times the work); a piece is hidden when its whole box lies behind everything in the part of the picture that
 // it covers. All of it leans to one side: walls count from their front only, the picture shrinks by a spot at every edge, and what is unclear counts as seen. files/rio_hidden = 0: off.
 #include <algorithm>
 #include <chrono>
@@ -11,7 +11,7 @@
 #include <vector>
 namespace armbat::rio_walls {
 struct Walls {
-    static constexpr int kW = 240, kH = 152, kCell = 6400, kSide = 32;       // the city reaches from -76 000 to 83 000
+    static constexpr int kW = 120, kH = 76, kCell = 6400, kSide = 32;       // the city reaches from -76 000 to 83 000
     static_assert(kW % 4 == 0 && kH % 4 == 0);
     static constexpr float kReach = 15000, kNear = 20, kLow = -102400;
     struct Tri { float p[9]; };                                              // not rounded: seen along its edge a wall 2 cm off counted as seen from the front
@@ -23,6 +23,8 @@ struct Walls {
     bool good = false;
     int drawn = 0, asked = 0, left_out = 0, looks = 0;
     double spent = 0;
+    int now_asked = 0; bool few = false;                                     // few pieces, as on the preset Low: the check would cost more than it spares (measured 29 Dec: 50 -> 58 ms, slowed)
+    void Next() { few = now_asked < (few ? 3000 : 2400); now_asked = 0; }     // once a picture
 
     bool Read(const char* path) {                                            // "RIOW", n, 1025 starts, n triangles
         std::FILE* const f = std::fopen(path, "rb");
@@ -106,6 +108,8 @@ struct Walls {
     }
     // place, then world 132, view 200 and lens 268 bytes in (seen on the tablet 29 Dec): glitch's SViewFrustum
     bool Hidden(const unsigned char* frustum, const float* box) {
+        ++now_asked;
+        if (few) return false;
         float now[35];
         std::memcpy(now, frustum, 12); std::memcpy(now + 3, frustum + 200, 64); std::memcpy(now + 19, frustum + 268, 64);
         if (std::memcmp(now, seen_from, sizeof now) != 0) { const auto t = std::chrono::steady_clock::now(); Look(now, now + 3, now + 19); spent += std::chrono::duration<double>(std::chrono::steady_clock::now() - t).count(); }

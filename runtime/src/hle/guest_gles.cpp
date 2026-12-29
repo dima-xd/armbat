@@ -3286,6 +3286,7 @@ void RioWallsFrame() {                                            // files/rio_h
     static std::chrono::steady_clock::time_point checked{};
     static int pictures = 0;
     ++pictures;
+    RioWalls().Next();
     const auto now = std::chrono::steady_clock::now();
     if (read && now - checked < std::chrono::seconds(2)) return;
     checked = now;
