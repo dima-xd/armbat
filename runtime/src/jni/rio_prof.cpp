@@ -181,6 +181,38 @@ void Report(A32Machine* machine, int frames) {
             ++kinds["host: " + host.substr(0, host.find('!'))];
         }
     }
+    // Hidden functions have no name, and the nearest name before them is somebody else's ("isInDeepWater" 7 %, 29 Dec: a few lines that cost nothing).
+    // "from" lists every function by where it begins, found by its push {..., lr}. A caller counts only when its call really leads to the function below it.
+    std::map<std::uint32_t, std::uint32_t> starts;
+    const auto start = [&](std::uint32_t pc) {
+        std::uint32_t& at = starts[pc];
+        if (at != 0) return at;
+        at = pc;
+        std::uint32_t word = 0;
+        for (std::uint32_t a = pc & ~3u, n = 0; n < 6000 && machine->ReadGuestWord(a, &word); a -= 4, ++n) {
+            if ((word & 0xffff4000u) == 0xe92d4000u || word == 0xe52de004u) { at = a; break; }
+        }
+        return at;
+    };
+    std::map<std::string, int> from;
+    for (std::size_t i = 0; i < stacks; ++i) {
+        std::set<std::uint32_t> seen;
+        std::uint32_t below = 0;
+        for (const std::uint32_t word : g_stacks[i].words) {
+            const std::uint32_t back = word & ~1u;
+            std::uint32_t call = 0;
+            if ((back & 3u) != 0 || !IsGuestModuleAddress(back) || !machine->ReadGuestWord(back - 4, &call)) continue;
+            const bool direct = ((call >> 24) & 0x0fu) == 0x0bu;
+            if (!direct && (call & 0x0ffffff0u) != 0x012fff30u && (call & 0x0ff0f000u) != 0x0590f000u) continue;
+            if (direct && below != 0) {
+                const std::uint32_t to = back + 4 + static_cast<std::uint32_t>(static_cast<std::int32_t>(call << 8) >> 6);
+                if (to > below || below - to > 32) continue;   // some set up a register or two before they push
+            }
+            below = start(back);
+            seen.insert(below);
+        }
+        for (const std::uint32_t at : seen) ++from[DescribeGuestAddress(at)];
+    }
     std::map<std::string, int> inclusive;
     for (std::size_t i = 0; i < stacks; ++i) {
         std::set<std::string> seen;
@@ -202,7 +234,8 @@ void Report(A32Machine* machine, int frames) {
                     static_cast<double>(count) / frames, g_wall ? "time" : "CPU");
     Log("kind", kinds, static_cast<double>(count), 12);
     Log("self", self, static_cast<double>(count), 160);
-    Log("incl", inclusive, static_cast<double>(std::max<std::size_t>(stacks, 1)), 110);
+    Log("incl", inclusive, static_cast<double>(std::max<std::size_t>(stacks, 1)), 40);
+    Log("from", from, static_cast<double>(std::max<std::size_t>(stacks, 1)), 220);
 }
 
 }  // namespace
