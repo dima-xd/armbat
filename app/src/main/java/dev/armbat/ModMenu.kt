@@ -374,11 +374,11 @@ class ModMenu(private val activity: Activity, private val host: Host) {
         ),
         "World" to listOf(
             Choice("Weather", weathers.map { if (it.second == "off") "Off" else it.first }, { maxOf(0, weathers.indexOfFirst { it.second == text("rio_weather") }) }) { put("rio_weather", weathers[it].second) },
-            news("Day and night light", named("Light of the day and night")),
+            news("Day and night", named("Light of the day and night")),
             news("Trees", named("Trees further away"), "Near", "Far"),
             news("Lampposts", named("Lampposts tip over"), "Fixed", "Can fall over"),
-            news("Buses and planes", named("Buses, planes, helicopters")),
-            of("Sound", { text("rio_sound") ?: "1" }, "Original" to "0", "Clear" to "1", "More bass" to "2") { put("rio_sound", it) },
+            news("Buses, planes", named("Buses, planes, helicopters")),
+            of("Sound quality", { text("rio_sound") ?: "1" }, "Original" to "0", "Clear" to "1", "More bass" to "2") { put("rio_sound", it) },
         ),
         "Controls" to listOf(
             keyed("Camera speed", "4102", "50 %" to "0.5", "70 %" to "0.7", "80 %" to "0.8", "90 %" to "0.9", "100 %" to "0", "110 %" to "1.1", "120 %" to "1.2", "135 %" to "1.35", "150 %" to "1.5", "200 %" to "2"),
@@ -392,7 +392,7 @@ class ModMenu(private val activity: Activity, private val host: Host) {
             of("Textures", { picture()[1] }, "Full" to "0", "Half" to "1", "Quarter" to "2") { picture(picture()[0], it) },
             keyed("Near detail", "4096", "Very short" to "2.0", "Short" to "1.5", "Normal" to "1.0", "Far" to "0.75", "Very far" to "0.6", "Extreme" to "0.4", "Everything" to "0.25"),
             keyed("Small things", "76", "Near" to "18000000", "Middle" to "45000000", "Normal" to "81000000"),
-            of("Loaded around you", { tuned("212") }, "200 m" to "20000", "340 m" to "34000", "500 m" to "50000", "600 m" to "60000") { tune(mapOf("212" to it, "228" to "${it.toInt() + 8000}")) },
+            of("City around you", { tuned("212") }, "200 m" to "20000", "340 m" to "34000", "500 m" to "50000", "600 m" to "60000") { tune(mapOf("212" to it, "228" to "${it.toInt() + 8000}")) },
             news("Streets up close", named("Sharper streets up close"), "Original", "Sharp"),
             looked("Colour strength", 4, "60 %" to "0.6", "80 %" to "0.8", "100 %" to "1", "120 %" to "1.2", "140 %" to "1.4"),
         ),

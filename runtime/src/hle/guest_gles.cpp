@@ -3995,8 +3995,11 @@ mediump float rioNear() {
   if (abs(n.z) > 0.45 * length(n)) {
     // dots of the picture on a metre: the paths by the sea belong to the pictures of the houses and have 9 to 23, a street some hundred. The fewer, the coarser and stronger the grain (his picture of 29 Dec)
     highp vec2 ux = dFdx(vTexCoord0), uy = dFdy(vTexCoord0);
-    highp float dots = 204800.0 * sqrt(abs(ux.x * uy.y - ux.y * uy.x) / max(length(n), 0.0001));
-    mediump float poor = 1.0 - smoothstep(24.0, 60.0, dots), level = step(0.82 * length(n), abs(n.z));
+    // by the direction that has fewer: a pavement is a narrow band in the picture of the street, sharp along and smeared across (seen 29 Dec at the yacht, the mean of both called it good)
+    highp vec3 w = vec3(dot(px, px), dot(px, py), dot(py, py)) * 0.0001, u = vec3(dot(ux, ux), dot(ux, uy), dot(uy, uy)) * 4194304.0;
+    highp float area = max(w.x * w.z - w.y * w.y, 0.0000001), both = max(u.x * u.z - u.y * u.y, 0.0) / area, sum = (u.x * w.z + u.z * w.x - 2.0 * u.y * w.y) / area;
+    highp float dots = sqrt(2.0 * both / max(sum + sqrt(max(sum * sum - 4.0 * both, 0.0)), 0.0001));
+    mediump float poor = 1.0 - smoothstep(27.0, 40.0, dots), level = step(0.82 * length(n), abs(n.z));
     highp vec2 g = rioD.xy + rioAir[8].xy;
     // a stone smaller than a dot of the screen would only shimmer
     mediump float a = clamp(1.5 - rioD.w / 1000.0, 0.0, 1.0), b = clamp(1.5 - rioD.w / 560.0, 0.0, 1.0), d = clamp(1.5 - rioD.w / 300.0, 0.0, 1.0);
