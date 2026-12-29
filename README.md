@@ -8,6 +8,7 @@ English · [中文](README.zh.md) · [Website](https://armbat.dev/) · [Discord]
 [![Stars](https://img.shields.io/github/stars/dima-xd/armbat?label=stars)](https://github.com/dima-xd/armbat/stargazers)
 
 # Armbat
+<img width="128" height="128" alt="image" src="fastlane/metadata/android/en-US/images/icon.png" />
 
 Armbat runs 32-bit ARM Android games on phones that no longer support them.
 Import an APK, tap it, play. No root, no repackaging, no second Android inside.
@@ -55,9 +56,9 @@ nothing is patched and nothing is installed.
 
 All of these run on a phone with no 32-bit ABI at all.
 
-| N.O.V.A. 3 | Subway Surfers | The Sims 3 |
+| N.O.V.A. 3 | Modern Combat 4 | Angry Birds GO |
 |:---:|:---:|:---:|
-| ![N.O.V.A. 3](screenshots/nova3.jpg) | ![Subway Surfers](screenshots/subway.jpg) | ![The Sims 3](screenshots/sims3.jpg) |
+| ![N.O.V.A. 3](screenshots/nova3.jpg) | ![Modern Combat 4](screenshots/moderncombat4.jpg) | ![Angry Birds GO](screenshots/angrybirdsgo.jpg) |
 
 ## Compatibility
 
@@ -352,6 +353,16 @@ Armbat is developed in spare time. If it is useful to you:
 
 When a game fails, attach the log from `/sdcard/armbat/logs/`. It already contains
 module-relative offsets, so it can be read without the exact APK.
+
+## Star History
+
+<a href="https://www.star-history.com/?repos=dima-xd%2Farmbat&type=date&legend=top-left">
+ <picture>
+   <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/chart?repos=dima-xd/armbat&type=date&theme=dark&legend=top-left" />
+   <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/chart?repos=dima-xd/armbat&type=date&legend=top-left" />
+   <img alt="Star History Chart" src="https://api.star-history.com/chart?repos=dima-xd/armbat&type=date&legend=top-left" />
+ </picture>
+</a>
 
 ## License
 

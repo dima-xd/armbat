@@ -8,6 +8,7 @@
 [![Stars](https://img.shields.io/github/stars/dima-xd/armbat?label=stars)](https://github.com/dima-xd/armbat/stargazers)
 
 # Armbat
+<img width="128" height="128" alt="image" src="fastlane/metadata/android/en-US/images/icon.png" />
 
 Armbat 让 32 位 ARM Android 游戏在已经不再支持它们的手机上运行。
 导入 APK，点按，开始游戏。无需 root，无需重新打包，也不需要内置第二个 Android。
@@ -53,9 +54,9 @@ Armbat 的游戏仍然只是文件夹里的一个文件，可以从任意文件�
 
 以下游戏都在完全没有 32 位 ABI 的手机上运行。
 
-| N.O.V.A. 3 | Subway Surfers | The Sims 3 |
+| N.O.V.A. 3 | Modern Combat 4 | Angry Birds GO |
 |:---:|:---:|:---:|
-| ![N.O.V.A. 3](screenshots/nova3.jpg) | ![Subway Surfers](screenshots/subway.jpg) | ![The Sims 3](screenshots/sims3.jpg) |
+| ![N.O.V.A. 3](screenshots/nova3.jpg) | ![Modern Combat 4](screenshots/moderncombat4.jpg) | ![Angry Birds GO](screenshots/angrybirdsgo.jpg) |
 
 ## 兼容性
 
@@ -320,6 +321,16 @@ Armbat 在业余时间开发。如果它对你有帮助：
 
 游戏运行失败时，请附上 `/sdcard/armbat/logs/` 中的日志。日志已经包含模块相对
 偏移，无需精确的 APK 即可分析。
+
+## 历史
+
+<a href="https://www.star-history.com/?repos=dima-xd%2Farmbat&type=date&legend=top-left">
+ <picture>
+   <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/chart?repos=dima-xd/armbat&type=date&theme=dark&legend=top-left" />
+   <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/chart?repos=dima-xd/armbat&type=date&legend=top-left" />
+   <img alt="Star History Chart" src="https://api.star-history.com/chart?repos=dima-xd/armbat&type=date&legend=top-left" />
+ </picture>
+</a>
 
 ## 许可证
 
