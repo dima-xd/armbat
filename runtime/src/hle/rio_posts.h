@@ -8,8 +8,18 @@
 #include "rio_poles.h"
 namespace armbat::rio_posts {
 constexpr int kMost = 8;
+// Posts that were hit (tools/agile, glPixelStorei 0x52490033 in every step while one lies: foot x y, which way x y, how far in radians). Their shadow goes down with them.
+struct Down { float x = 0, y = 0, dx = 0, dy = 0, turn = 0; int age = 1000; };
+inline Down down[10];
+inline void Hit(const float* m) {
+    Down* to = nullptr;
+    for (Down& d : down) if (std::fabs(d.x - m[0]) < 1 && std::fabs(d.y - m[1]) < 1) to = &d;
+    if (to == nullptr) for (Down& d : down) if (to == nullptr || d.age > to->age) to = &d;
+    *to = {m[0], m[1], m[2], m[3], m[4], 0};
+}
 // out: kMost x (foot from the camera x y z, height; lean for each unit up x y, half width, how much of it is there yet). height 0 = no more. sun: as rio_umbrella::Fill left it.
 inline void Fill(float* out, const float* cam, const float* sun, bool on) {
+    for (Down& d : down) if (d.age < 1000) ++d.age;                                                // no word for a third of a second: it stands again
     std::fill(out, out + 8 * kMost, 0.0f);
     if (!on || !(sun[2] > 0.01f)) return;
     std::pair<float, int> near[kMost + 1];
@@ -32,6 +42,10 @@ inline void Fill(float* out, const float* cam, const float* sun, bool on) {
         float* o = out + 8 * i;
         o[0] = static_cast<float>(u.x) - cam[0]; o[1] = static_cast<float>(u.y) - cam[1]; o[2] = static_cast<float>(u.z) - cam[2]; o[3] = u.up;
         o[4] = static_cast<float>(u.dx) / static_cast<float>(u.up); o[5] = static_cast<float>(u.dy) / static_cast<float>(u.up); o[6] = std::max(4.0f, static_cast<float>(u.wide));
+        for (const Down& d : down) if (d.age < 30 && d.turn > 0 && std::fabs(d.x - static_cast<float>(u.x)) < 160 && std::fabs(d.y - static_cast<float>(u.y)) < 160) {
+            const float c = std::max(0.02f, std::cos(d.turn)), t = std::sin(d.turn) / c;
+            o[3] *= c; o[4] += d.dx * t; o[5] += d.dy * t;
+        }
         o[7] = std::clamp((last - std::sqrt(near[i].first)) / (0.3f * last), 0.0f, 1.0f);           // the farthest come and go by and by
     }
 }
