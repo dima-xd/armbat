@@ -321,6 +321,16 @@ Armbat 在业余时间开发。如果它对你有帮助：
 游戏运行失败时，请附上 `/sdcard/armbat/logs/` 中的日志。日志已经包含模块相对
 偏移，无需精确的 APK 即可分析。
 
+## 历史
+
+<a href="https://www.star-history.com/?repos=dima-xd%2Farmbat&type=date&legend=top-left">
+ <picture>
+   <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/chart?repos=dima-xd/armbat&type=date&theme=dark&legend=top-left" />
+   <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/chart?repos=dima-xd/armbat&type=date&legend=top-left" />
+   <img alt="Star History Chart" src="https://api.star-history.com/chart?repos=dima-xd/armbat&type=date&legend=top-left" />
+ </picture>
+</a>
+
 ## 许可证
 
 Armbat 采用 GNU 通用公共许可证第 3 版或更高版本（GPL-3.0-or-later）；见
