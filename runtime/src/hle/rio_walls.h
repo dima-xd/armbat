@@ -12,13 +12,14 @@
 namespace armbat::rio_walls {
 struct Walls {
     static constexpr int kW = 240, kH = 152, kCell = 6400, kSide = 32;       // the city reaches from -76 000 to 83 000
+    static_assert(kW % 4 == 0 && kH % 4 == 0);
     static constexpr float kReach = 15000, kNear = 20, kLow = -102400;
     struct Tri { float p[9]; };                                              // not rounded: seen along its edge a wall 2 cm off counted as seen from the front
     std::vector<Tri> tri;
     std::uint32_t start[kSide * kSide + 1] = {};
     float seen_from[35] = {};                                                // place, view and lens that the picture belongs to
     float m[16] = {};
-    float raw[kH][kW], near[kH][kW], block[(kH + 3) / 4][kW / 4];            // 1 / distance: raw, shrunk by one, smallest of 4 x 4
+    float raw[kH][kW], wide[kH][kW], near[kH][kW], block[kH / 4][kW / 4];            // 1 / distance: raw, shrunk by one, smallest of 4 x 4
     bool good = false;
     int drawn = 0, asked = 0, left_out = 0, looks = 0;
     double spent = 0;
@@ -85,15 +86,21 @@ struct Walls {
             Fill(s[0], s[1], s[2]);
             if (n == 4) Fill(s[0], s[2], s[3]);
         }
-        for (int y = 0; y < kH; ++y) for (int x = 0; x < kW; ++x) {
-            float s = raw[y][x];
-            for (int b = std::max(y - 1, 0); b <= std::min(y + 1, kH - 1); ++b) for (int a = std::max(x - 1, 0); a <= std::min(x + 1, kW - 1); ++a) s = std::min(s, raw[b][a]);
-            near[y][x] = s;
+        // smallest of 3 x 3, then of 4 x 4, one way after the other: plain rows of numbers, which the compiler does four at a time (written spot by spot it was most of the 0.8 ms)
+        const auto less = [](float a, float b) { return a < b ? a : b; };
+        for (int y = 0; y < kH; ++y) {
+            const float* const r = raw[y]; float* const o = wide[y];
+            for (int x = 1; x < kW - 1; ++x) o[x] = less(less(r[x - 1], r[x]), r[x + 1]);
+            o[0] = less(r[0], r[1]); o[kW - 1] = less(r[kW - 2], r[kW - 1]);
         }
-        for (int y = 0; y < kH; y += 4) for (int x = 0; x < kW; x += 4) {
-            float s = near[y][x];
-            for (int b = y; b < std::min(y + 4, kH); ++b) for (int a = x; a < x + 4; ++a) s = std::min(s, near[b][a]);
-            block[y / 4][x / 4] = s;
+        for (int y = 0; y < kH; ++y) {
+            const float* const u = wide[y > 0 ? y - 1 : 0]; const float* const c = wide[y]; const float* const d = wide[y < kH - 1 ? y + 1 : y]; float* const o = near[y];
+            for (int x = 0; x < kW; ++x) o[x] = less(less(u[x], c[x]), d[x]);
+        }
+        for (int y = 0; y < kH; y += 4) {
+            float row[kW];
+            for (int x = 0; x < kW; ++x) row[x] = less(less(near[y][x], near[y + 1][x]), less(near[y + 2][x], near[y + 3][x]));
+            for (int x = 0; x < kW / 4; ++x) block[y / 4][x] = less(less(row[x * 4], row[x * 4 + 1]), less(row[x * 4 + 2], row[x * 4 + 3]));
         }
         good = drawn > 0;
     }
@@ -105,11 +112,12 @@ struct Walls {
         ++asked;
         if (!good) return false;
         float x0 = 1e9f, x1 = -1e9f, y0 = 1e9f, y1 = -1e9f, w0 = 1e9f;
+        const float dx = box[3] - box[0], dy = box[4] - box[1], dz = box[5] - box[2];
+        const float px = box[0] * m[0] + box[1] * m[4] + box[2] * m[8] + m[12], py = box[0] * m[1] + box[1] * m[5] + box[2] * m[9] + m[13], pw = box[0] * m[3] + box[1] * m[7] + box[2] * m[11] + m[15];
         for (int c = 0; c < 8; ++c) {
-            const float x = box[c & 1 ? 3 : 0], y = box[c & 2 ? 4 : 1], z = box[c & 4 ? 5 : 2];
-            const float w = x * m[3] + y * m[7] + z * m[11] + m[15];
+            const float i = c & 1 ? dx : 0, j = c & 2 ? dy : 0, l = c & 4 ? dz : 0, w = pw + i * m[3] + j * m[7] + l * m[11];
             if (!(w > 100)) return false;
-            const float k = 1 / w, a = (x * m[0] + y * m[4] + z * m[8] + m[12]) * k, b = (x * m[1] + y * m[5] + z * m[9] + m[13]) * k;
+            const float k = 1 / w, a = (px + i * m[0] + j * m[4] + l * m[8]) * k, b = (py + i * m[1] + j * m[5] + l * m[9]) * k;
             x0 = std::min(x0, a); x1 = std::max(x1, a); y0 = std::min(y0, b); y1 = std::max(y1, b); w0 = std::min(w0, w);
         }
         if (!(x1 > -1 && x0 < 1 && y1 > -1 && y0 < 1)) return false;        // at the very edge: that is for the game to say
