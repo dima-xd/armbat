@@ -3990,6 +3990,12 @@ mediump float rioNear() {
   mediump float here = dot(texture2D(DiffuseSampler, vTexCoord0).rgb, l), round_ = 0.25 * dot(texture2D(DiffuseSampler, vTexCoord0 + vec2(e, 0.0)).rgb + texture2D(DiffuseSampler, vTexCoord0 - vec2(e, 0.0)).rgb
       + texture2D(DiffuseSampler, vTexCoord0 + vec2(0.0, e)).rgb + texture2D(DiffuseSampler, vTexCoord0 - vec2(0.0, e)).rgb, l);
   k += clamp(1.8 * (here - round_) / max(round_, 0.08), -0.26, 0.20) * clamp(1.4 - rioD.w / 800.0, 0.0, 1.0) * rioAir[26].w;
+  // Pale ground in the sun is lit past white and cut off there: stains and cracks that its picture has were gone (the path at the yacht, 29 Dec). Where that happened they come back from the picture itself.
+  mediump float lost = smoothstep(0.80, 0.98, max(gl_FragColor.r, max(gl_FragColor.g, gl_FragColor.b)));
+  if (lost > 0.0) {
+    mediump float wide = dot(texture2D(DiffuseSampler, vTexCoord0, 5.0).rgb, l);
+    k += lost * clamp(2.2 * (here / max(wide, 0.08) - 1.0), -0.55, 0.30) * clamp(3.0 - rioD.w / 500.0, 0.0, 1.0) * min(rioAir[26].w, 1.0);
+  }
 #ifdef RIO_WET
   highp vec3 px = dFdx(rioD.xyz), py = dFdy(rioD.xyz), n = cross(px, py);
   if (abs(n.z) > 0.45 * length(n)) {
