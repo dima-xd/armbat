@@ -55,9 +55,9 @@ nothing is patched and nothing is installed.
 
 All of these run on a phone with no 32-bit ABI at all.
 
-| N.O.V.A. 3 | Subway Surfers | The Sims 3 |
+| N.O.V.A. 3 | Modern Combat 4 | Angry Birds GO |
 |:---:|:---:|:---:|
-| ![N.O.V.A. 3](screenshots/nova3.jpg) | ![Subway Surfers](screenshots/subway.jpg) | ![The Sims 3](screenshots/sims3.jpg) |
+| ![N.O.V.A. 3](screenshots/nova3.jpg) | ![Modern Combat 4](screenshots/moderncombat4.jpg) | ![Angry Birds GO](screenshots/angrybirdsgo.jpg) |
 
 ## Compatibility
 

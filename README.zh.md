@@ -53,9 +53,9 @@ Armbat 的游戏仍然只是文件夹里的一个文件，可以从任意文件�
 
 以下游戏都在完全没有 32 位 ABI 的手机上运行。
 
-| N.O.V.A. 3 | Subway Surfers | The Sims 3 |
+| N.O.V.A. 3 | Modern Combat 4 | Angry Birds GO |
 |:---:|:---:|:---:|
-| ![N.O.V.A. 3](screenshots/nova3.jpg) | ![Subway Surfers](screenshots/subway.jpg) | ![The Sims 3](screenshots/sims3.jpg) |
+| ![N.O.V.A. 3](screenshots/nova3.jpg) | ![Modern Combat 4](screenshots/moderncombat4.jpg) | ![Angry Birds GO](screenshots/angrybirdsgo.jpg) |
 
 ## 兼容性
 
