@@ -1,7 +1,6 @@
 package dev.armbat
 
 import com.android.tools.smali.dexlib2.Opcode
-import com.android.tools.smali.dexlib2.iface.ClassDef
 import com.android.tools.smali.dexlib2.iface.instruction.Instruction
 import com.android.tools.smali.dexlib2.iface.instruction.formats.Instruction21c
 import com.android.tools.smali.dexlib2.iface.instruction.formats.Instruction35c
@@ -13,8 +12,6 @@ import com.android.tools.smali.dexlib2.immutable.instruction.ImmutableInstructio
 import com.android.tools.smali.dexlib2.immutable.instruction.ImmutableInstruction3rc
 import com.android.tools.smali.dexlib2.immutable.reference.ImmutableMethodReference
 import com.android.tools.smali.dexlib2.immutable.reference.ImmutableTypeReference
-import com.android.tools.smali.dexlib2.rewriter.ClassDefRewriter
-import com.android.tools.smali.dexlib2.rewriter.Rewriters
 
 /**
  * Points an archive's `new File(...)`, and the classes that open a file by its
@@ -77,13 +74,6 @@ internal object GuestDexFiles {
             }
         }
 
-    /** Moves a class that extends one of the platform's below its replacement. */
-    class Classes(rewriters: Rewriters) : ClassDefRewriter(rewriters) {
-        override fun rewrite(classDef: ClassDef): ClassDef {
-            val replacement = REPLACEMENTS[classDef.superclass] ?: return super.rewrite(classDef)
-            return object : RewrittenClassDef(classDef) {
-                override fun getSuperclass(): String = replacement
-            }
-        }
-    }
+    /** The class to extend in place of [type]. */
+    fun superclass(type: String?): String? = REPLACEMENTS[type] ?: type
 }

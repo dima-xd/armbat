@@ -45,6 +45,81 @@ object GuestPresent {
     /** Tells the native half that the current context is a new one. */
     private external fun nativeContextCreated()
 
+    // Tells the native half that a Java EGL call changed context lifetime.
+    private external fun nativeContextChanged()
+
+    @JvmStatic
+    fun eglCreateContext(
+        egl: EGL10,
+        display: EGLDisplay,
+        config: EGLConfig,
+        shareContext: javax.microedition.khronos.egl.EGLContext?,
+        attribList: IntArray?,
+    ): javax.microedition.khronos.egl.EGLContext? {
+        val context = egl.eglCreateContext(display, config, shareContext, attribList)
+        if (context != null) {
+            nativeContextChanged()
+        }
+        return context
+    }
+
+    @JvmStatic
+    fun eglDestroyContext(
+        egl: EGL10,
+        display: EGLDisplay,
+        context: javax.microedition.khronos.egl.EGLContext,
+    ): Boolean {
+        val destroyed = egl.eglDestroyContext(display, context)
+        if (destroyed) {
+            nativeContextChanged()
+        }
+        return destroyed
+    }
+
+    @JvmStatic
+    fun eglTerminate(egl: EGL10, display: EGLDisplay): Boolean {
+        val terminated = egl.eglTerminate(display)
+        if (terminated) {
+            nativeContextChanged()
+        }
+        return terminated
+    }
+
+    @JvmStatic
+    fun eglCreateContext(
+        display: android.opengl.EGLDisplay,
+        config: android.opengl.EGLConfig,
+        shareContext: android.opengl.EGLContext?,
+        attribList: IntArray?,
+    ): android.opengl.EGLContext? {
+        val context = EGL14.eglCreateContext(display, config, shareContext, attribList, 0)
+        if (context != null) {
+            nativeContextChanged()
+        }
+        return context
+    }
+
+    @JvmStatic
+    fun eglDestroyContext(
+        display: android.opengl.EGLDisplay,
+        context: android.opengl.EGLContext,
+    ): Boolean {
+        val destroyed = EGL14.eglDestroyContext(display, context)
+        if (destroyed) {
+            nativeContextChanged()
+        }
+        return destroyed
+    }
+
+    @JvmStatic
+    fun eglTerminate(display: android.opengl.EGLDisplay): Boolean {
+        val terminated = EGL14.eglTerminate(display)
+        if (terminated) {
+            nativeContextChanged()
+        }
+        return terminated
+    }
+
     /**
      * `EGL10.eglSwapBuffers` and `EGL11.eglSwapBuffers`, as a static call.
      *
@@ -81,6 +156,8 @@ object GuestPresent {
      */
     @JvmStatic
     fun setRenderer(view: GLSurfaceView, renderer: GLSurfaceView.Renderer) {
+        // Keep the archive's EGL objects alive while another activity covers it.
+        view.setPreserveEGLContextOnPause(true)
         // A second call with the same renderer must not wrap what is already a
         // wrapper: the frame would be sharpened twice.
         if (renderer is Presenting) {

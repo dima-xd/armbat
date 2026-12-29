@@ -38,13 +38,12 @@ import com.android.tools.smali.dexlib2.immutable.ImmutableMethod
 import com.android.tools.smali.dexlib2.immutable.ImmutableMethodImplementation
 import com.android.tools.smali.dexlib2.immutable.instruction.ImmutableInstruction10x
 import com.android.tools.smali.dexlib2.iface.Method
-import com.android.tools.smali.dexlib2.rewriter.MethodRewriter
+import com.android.tools.smali.dexlib2.iface.MethodImplementation
 import com.android.tools.smali.dexlib2.immutable.reference.ImmutableFieldReference
 import com.android.tools.smali.dexlib2.immutable.reference.ImmutableMethodReference
 import com.android.tools.smali.dexlib2.immutable.reference.ImmutableStringReference
 import com.android.tools.smali.dexlib2.immutable.reference.ImmutableTypeReference
 import com.android.tools.smali.dexlib2.rewriter.DexRewriter
-import com.android.tools.smali.dexlib2.rewriter.InstructionRewriter
 import com.android.tools.smali.dexlib2.rewriter.Rewriter
 import com.android.tools.smali.dexlib2.rewriter.RewriterModule
 import com.android.tools.smali.dexlib2.rewriter.Rewriters
@@ -94,7 +93,7 @@ import java.util.zip.ZipFile
 object GuestDex {
 
     /** Bump when the rewrite rules or the cache layout change. */
-    private const val CACHE_VERSION = 46
+    private const val CACHE_VERSION = 50
 
     private const val CACHE_MARKER = ".ok"
     private const val DEX_CLASS_LOADER_CLASS = "Ldalvik/system/DexClassLoader;"
@@ -172,8 +171,31 @@ object GuestDex {
         "Landroid/graphics/BitmapFactory\$Options;" to "Ldev/armbat/GuestBitmaps\$Options;",
     )
 
+    private const val WEB_SETTINGS_CLASS = "Landroid/webkit/WebSettings;"
+    private const val GUEST_USER_AGENT = "Ldev/armbat/GuestUserAgent;"
+
     private const val CONNECTIVITY_MANAGER_CLASS = "Landroid/net/ConnectivityManager;"
     private const val GUEST_CONNECTIVITY = "Ldev/armbat/GuestConnectivity;"
+    private const val STORAGE_MANAGER_CLASS = "Landroid/os/storage/StorageManager;"
+    private const val GUEST_OBB = "Ldev/armbat/GuestObb;"
+    private val OBB_SIGNATURES: Map<String, Pair<List<String>, String>> = mapOf(
+        "isObbMounted" to (listOf("Ljava/lang/String;") to "Z"),
+        "getMountedObbPath" to (listOf("Ljava/lang/String;") to "Ljava/lang/String;"),
+        "mountObb" to (
+            listOf(
+                "Ljava/lang/String;",
+                "Ljava/lang/String;",
+                "Landroid/os/storage/OnObbStateChangeListener;",
+            ) to "Z"
+        ),
+        "unmountObb" to (
+            listOf(
+                "Ljava/lang/String;",
+                "Z",
+                "Landroid/os/storage/OnObbStateChangeListener;",
+            ) to "Z"
+        ),
+    )
 
     /**
      * Play services is not bundled: these descriptors only match guest
@@ -238,6 +260,7 @@ object GuestDex {
     private const val EGL14_CLASS = "Landroid/opengl/EGL14;"
     private const val BYTE_BUFFER_CLASS = "Ljava/nio/ByteBuffer;"
     private const val GL_SURFACE_VIEW_CLASS = "Landroid/opengl/GLSurfaceView;"
+    private const val GL_SURFACE_VIEW_RENDERER = "Landroid/opengl/GLSurfaceView\$Renderer;"
     private const val GUEST_PRESENT = "Ldev/armbat/GuestPresent;"
 
     private const val WEBVIEW_CLASS = "Landroid/webkit/WebView;"
@@ -248,6 +271,10 @@ object GuestDex {
 
     /** The interfaces that declare the Java `eglSwapBuffers`. */
     private val EGL_SWAP_CLASSES = setOf(EGL10_CLASS, EGL11_CLASS)
+
+    /** Java EGL calls that create or destroy a context handle. */
+    private val JAVA_EGL_LIFECYCLE_METHODS =
+        setOf("eglCreateContext", "eglDestroyContext", "eglTerminate")
 
     /**
      * The calls that tell an archive which way its screen stands. Both answer
@@ -420,7 +447,9 @@ object GuestDex {
                     ACTIVITY_THREAD_CLASS,
                     DEX_CLASS_LOADER_CLASS,
                     SQLITE_CLASS,
+                    WEB_SETTINGS_CLASS,
                     CONNECTIVITY_MANAGER_CLASS,
+                    STORAGE_MANAGER_CLASS,
                     DISPLAY_CLASS,
                     EGL10_CLASS,
                     EGL11_CLASS,
@@ -472,70 +501,82 @@ object GuestDex {
         val glOwners = glSurfaceViewOwners
             ?: resolveSubclassOwners(listOf(dex), GL_SURFACE_VIEW_CLASS)
         val brokenReferences = mutableSetOf<String>()
-        val rewriter = DexRewriter(object : RewriterModule() {
-            override fun getInstructionRewriter(rewriters: Rewriters): Rewriter<Instruction> {
-                val allocations = GuestDexAllocations(
-                    DEX_LOADER_REPLACEMENT +
-                        (if (legacySparseArrays) LEGACY_SPARSE_ARRAYS else emptyMap()) +
-                        (if (readsPixels) BITMAP_OPTIONS else emptyMap()),
-                )
-                return object : InstructionRewriter(rewriters) {
-                    override fun rewrite(instruction: Instruction): Instruction {
-                        allocations.rewrite(instruction)?.let { return it }
-                        if (instruction is ReferenceInstruction) {
-                            val reference = instruction.reference
-                            try {
-                                reference.validateReference()
-                            } catch (error: Reference.InvalidReferenceException) {
-                                val stub = stubReference(reference)
-                                val repaired = stub?.let { repairReference(instruction, it) }
-                                if (repaired != null) {
-                                    brokenReferences += error.message ?: instruction.opcode.name
-                                    return repaired
-                                }
-                            }
-                        }
-                        GuestDexFiles.instruction(instruction)?.let { return it }
-                        presentation(instruction, glOwners)?.let { return it }
-                        connectivityQuery(instruction)?.let { return it }
-                        tlsProtocols(instruction)?.let { return it }
-                        displayRotation(instruction)?.let { return it }
-                        playServices(instruction)?.let { return it }
-                        packageCall(instruction)?.let { return it }
-                        adNetwork(instruction)?.let { return it }
-                        taskControl(instruction)?.let { return it }
-                        redirect(instruction, readsPixels)?.let { return it }
-                        if (legacyWebView) {
-                            webViewDispatch(instruction, legacyOwners)?.let { return it }
-                        }
-                        val path = pathOf(instruction) ?: return super.rewrite(instruction)
-                        val replacement = rewritePath(path, rules)
-                        if (replacement == path) {
-                            return super.rewrite(instruction)
-                        }
-                        return when (instruction) {
-                            is Instruction21c -> ImmutableInstruction21c(
-                                Opcode.CONST_STRING,
-                                instruction.registerA,
-                                ImmutableStringReference(replacement),
-                            )
-                            is Instruction31c -> ImmutableInstruction31c(
-                                Opcode.CONST_STRING_JUMBO,
-                                instruction.registerA,
-                                ImmutableStringReference(replacement),
-                            )
-                            else -> super.rewrite(instruction)
-                        }
+        val replacements = DEX_LOADER_REPLACEMENT +
+            (if (legacySparseArrays) LEGACY_SPARSE_ARRAYS else emptyMap()) +
+            (if (readsPixels) BITMAP_OPTIONS else emptyMap())
+        fun rewriteInstruction(
+            instruction: Instruction,
+            allocations: GuestDexAllocations,
+        ): Instruction {
+            allocations.rewrite(instruction)?.let { return it }
+            if (instruction !is ReferenceInstruction) {
+                return instruction
+            }
+            val reference = instruction.reference
+            try {
+                reference.validateReference()
+            } catch (error: Reference.InvalidReferenceException) {
+                val stub = stubReference(reference)
+                val repaired = stub?.let { repairReference(instruction, it) }
+                if (repaired != null) {
+                    brokenReferences += error.message ?: instruction.opcode.name
+                    return repaired
+                }
+            }
+            GuestDexFiles.instruction(instruction)?.let { return it }
+            if (reference is MethodReference) {
+                presentation(instruction, reference, glOwners)?.let { return it }
+                connectivityQuery(instruction, reference)?.let { return it }
+                obb(instruction, reference)?.let { return it }
+                tlsProtocols(instruction, reference)?.let { return it }
+                displayRotation(instruction, reference)?.let { return it }
+                playServices(instruction, reference)?.let { return it }
+                packageCall(instruction, reference)?.let { return it }
+                adNetwork(instruction, reference)?.let { return it }
+                taskControl(instruction, reference)?.let { return it }
+                redirect(instruction, reference, readsPixels)?.let { return it }
+                if (legacyWebView) {
+                    webViewDispatch(instruction, reference, legacyOwners)?.let { return it }
+                }
+                return instruction
+            }
+            if (reference is StringReference &&
+                ((instruction is Instruction21c &&
+                    instruction.opcode == Opcode.CONST_STRING) ||
+                    (instruction is Instruction31c &&
+                        instruction.opcode == Opcode.CONST_STRING_JUMBO))
+            ) {
+                val path = reference.string
+                val replacement = rewritePath(path, rules)
+                if (replacement != path) {
+                    return when (instruction) {
+                        is Instruction21c -> ImmutableInstruction21c(
+                            Opcode.CONST_STRING,
+                            instruction.registerA,
+                            ImmutableStringReference(replacement),
+                        )
+                        is Instruction31c -> ImmutableInstruction31c(
+                            Opcode.CONST_STRING_JUMBO,
+                            instruction.registerA,
+                            ImmutableStringReference(replacement),
+                        )
+                        else -> instruction
                     }
                 }
             }
+            return instruction
+        }
+        val rewriter = DexRewriter(object : RewriterModule() {
+            override fun getClassDefRewriter(rewriters: Rewriters): Rewriter<ClassDef> {
+                val methods = object : Rewriter<Method> {
+                    override fun rewrite(method: Method): Method =
+                        rewriters.methodRewriter.rewrite(method)
+                }
+                return Rewriter { classDef -> RewrittenClassDef(classDef, methods) }
+            }
 
-            override fun getClassDefRewriter(rewriters: Rewriters): Rewriter<ClassDef> =
-                GuestDexFiles.Classes(rewriters)
-
-            override fun getMethodRewriter(rewriters: Rewriters): Rewriter<Method> {
-                val fallback = MethodRewriter(rewriters)
-                return object : Rewriter<Method> {
+            override fun getMethodRewriter(rewriters: Rewriters): Rewriter<Method> =
+                object : Rewriter<Method> {
                     override fun rewrite(method: Method): Method {
                         // Only an instance method that returns nothing can be
                         // replaced by "call the helper, then return". A static
@@ -593,10 +634,18 @@ object GuestDex {
                                 )
                             }
                         }
-                        return fallback.rewrite(method)
+                        val implementation = method.implementation ?: return method
+                        return RewrittenMethod(
+                            method,
+                            RewrittenImplementation(
+                                implementation,
+                                replacements,
+                            ) { instruction, allocations ->
+                                rewriteInstruction(instruction, allocations)
+                            },
+                        )
                     }
                 }
-            }
         })
         onStage?.invoke(LaunchStage.DEX_REWRITE)
         val rewritten = rewriter.dexFileRewriter.rewrite(dex)
@@ -657,7 +706,12 @@ object GuestDex {
             field.isAccessible = true
             @Suppress("UNCHECKED_CAST")
             val section = field.get(dex) as DexBackedDexFile.OptionalIndexedSection<String>
-            field.set(dex, CachingStringSection(section))
+            val bufferClass = dex.dataBuffer.javaClass
+            val dataField = bufferClass.getDeclaredField("buf").apply { isAccessible = true }
+            val baseField = bufferClass.getDeclaredField("baseOffset").apply { isAccessible = true }
+            val bytes = dataField.get(dex.dataBuffer) as ByteArray
+            val base = baseField.getInt(dex.dataBuffer)
+            field.set(dex, CachingStringSection(section, dex, bytes, base))
         } catch (error: Throwable) {
             // A dexlib2 that renamed or removed the field: rewrite anyway, slower.
             ArmbatLog.w("Armbat", "dex ${file.name}: strings uncached (${error.message})")
@@ -667,6 +721,9 @@ object GuestDex {
 
     private class CachingStringSection(
         private val delegate: DexBackedDexFile.OptionalIndexedSection<String>,
+        private val dex: DexBackedDexFile,
+        private val bytes: ByteArray,
+        private val base: Int,
     ) : DexBackedDexFile.OptionalIndexedSection<String>() {
         private var cache: Array<String?>? = null
 
@@ -674,9 +731,43 @@ object GuestDex {
             val strings = cache ?: arrayOfNulls<String>(delegate.size).also { cache = it }
             val cached = strings[index]
             if (cached != null) return cached
-            val decoded = delegate[index]
+            val decoded = ascii(index) ?: delegate[index]
             strings[index] = decoded
             return decoded
+        }
+
+        private fun ascii(index: Int): String? {
+            try {
+                val dataOffset = dex.buffer.readSmallUint(delegate.getOffset(index))
+                if (dataOffset < 0) return null
+                var at = base.toLong() + dataOffset.toLong()
+                if (at < 0 || at >= bytes.size) return null
+                var length = 0
+                var shift = 0
+                var count = 0
+                while (true) {
+                    if (count >= 5 || at >= bytes.size) return null
+                    val byte = bytes[at.toInt()].toInt() and 0xff
+                    at++
+                    count++
+                    if (count == 5 && byte > 0x07) return null
+                    length = length or ((byte and 0x7f) shl shift)
+                    if (byte < 0x80) break
+                    shift += 7
+                }
+                if (length < 0) return null
+                val end = at + length.toLong()
+                if (end + 1L > bytes.size) return null
+                val start = at.toInt()
+                for (i in 0 until length) {
+                    val byte = bytes[start + i].toInt() and 0xff
+                    if (byte == 0 || byte >= 0x80) return null
+                }
+                if (bytes[end.toInt()].toInt() != 0) return null
+                return String(bytes, start, length, Charsets.ISO_8859_1)
+            } catch (error: RuntimeException) {
+                return null
+            }
         }
 
         override val size: Int get() = delegate.size
@@ -684,6 +775,53 @@ object GuestDex {
         override fun getOffset(index: Int): Int = delegate.getOffset(index)
 
         override fun getOptional(index: Int): String? = if (index < 0) null else get(index)
+    }
+
+    private class RewrittenClassDef(
+        private val original: ClassDef,
+        private val methods: Rewriter<Method>,
+    ) : ClassDef by original {
+        private fun rewrite(method: Method): Method = methods.rewrite(method)
+
+        override fun getSuperclass(): String? = GuestDexFiles.superclass(original.superclass)
+
+        override fun getDirectMethods(): Iterable<Method> =
+            original.getDirectMethods().map { rewrite(it) }
+
+        override fun getVirtualMethods(): Iterable<Method> =
+            original.getVirtualMethods().map { rewrite(it) }
+
+        override fun getMethods(): Iterable<Method> =
+            (original.getDirectMethods() + original.getVirtualMethods()).map { rewrite(it) }
+    }
+
+    private class RewrittenMethod(
+        method: Method,
+        private val body: MethodImplementation,
+    ) : Method by method {
+        override fun getImplementation(): MethodImplementation = body
+    }
+
+    private class RewrittenImplementation(
+        private val original: MethodImplementation,
+        private val replacements: Map<String, String>,
+        private val rewriter: (Instruction, GuestDexAllocations) -> Instruction,
+    ) : MethodImplementation {
+        override fun getRegisterCount(): Int = original.registerCount
+
+        override fun getInstructions(): Iterable<Instruction> = Iterable {
+            val allocations = GuestDexAllocations(replacements)
+            val iterator = original.instructions.iterator()
+            object : Iterator<Instruction> {
+                override fun hasNext(): Boolean = iterator.hasNext()
+
+                override fun next(): Instruction = rewriter(iterator.next(), allocations)
+            }
+        }
+
+        override fun getTryBlocks() = original.tryBlocks
+
+        override fun getDebugItems() = original.debugItems
     }
 
     /**
@@ -973,17 +1111,6 @@ object GuestDex {
         throw IOException(host.getString(R.string.error_dex_publish, directory.path))
     }
 	
-    /** The value of a const-string/const-string/jumbo, or null for anything else. */
-    private fun pathOf(instruction: Instruction): String? {
-        if (instruction is Instruction21c && instruction.opcode == Opcode.CONST_STRING) {
-            return (instruction.reference as? StringReference)?.string
-        }
-        if (instruction is Instruction31c && instruction.opcode == Opcode.CONST_STRING_JUMBO) {
-            return (instruction.reference as? StringReference)?.string
-        }
-        return null
-    }
-
     /**
      * Redirects a framework call whose answer must describe the guest.
      *
@@ -1006,6 +1133,8 @@ object GuestDex {
      *   old platforms decoded to; see [GuestBitmaps].
      * SQLiteDatabase: an archive that opens a database by the path of its
      *   private folder; see [GuestDatabases].
+     * WebSettings.getDefaultUserAgent: waits for the main thread, which can be
+     *   waiting for the caller; see [GuestUserAgent].
      *
      * The replacement keeps the same name and prototype, so the call site
      * needs no other change.
@@ -1013,6 +1142,14 @@ object GuestDex {
     internal fun redirect(instruction: Instruction, readsPixels: Boolean): Instruction? {
         val reference = (instruction as? ReferenceInstruction)?.reference
             as? MethodReference ?: return null
+        return redirect(instruction, reference, readsPixels)
+    }
+
+    private fun redirect(
+        instruction: Instruction,
+        reference: MethodReference,
+        readsPixels: Boolean,
+    ): Instruction? {
         val helper = when (reference.definingClass) {
             PENDING_INTENT_CLASS ->
                 GUEST_PENDING_INTENTS.takeIf { reference.name in PENDING_INTENT_FACTORIES }
@@ -1038,6 +1175,8 @@ object GuestDex {
                     reference.name in DATABASE_OPENERS &&
                         reference.parameterTypes.firstOrNull()?.toString() == "Ljava/lang/String;"
                 }
+            WEB_SETTINGS_CLASS ->
+                GUEST_USER_AGENT.takeIf { reference.name == "getDefaultUserAgent" }
             else -> null
         } ?: return null
         val target = ImmutableMethodReference(
@@ -1076,9 +1215,10 @@ object GuestDex {
      * helpers take the activity as Object and check it at runtime, which keeps
      * the call valid for any class that declares the same signature.
      */
-    private fun taskControl(instruction: Instruction): Instruction? {
-        val reference = (instruction as? ReferenceInstruction)?.reference
-            as? MethodReference ?: return null
+    private fun taskControl(
+        instruction: Instruction,
+        reference: MethodReference,
+    ): Instruction? {
         if (reference.name == "moveTaskToBack" &&
             reference.parameterTypes == listOf("Z") &&
             reference.returnType.toString() == "Z"
@@ -1133,6 +1273,7 @@ object GuestDex {
      */
     private fun presentation(
         instruction: Instruction,
+        reference: MethodReference,
         glSurfaceViewOwners: Set<String>,
     ): Instruction? {
         // A super call names the implementation to run and must never become a virtual call:
@@ -1142,8 +1283,6 @@ object GuestDex {
         ) {
             return null
         }
-        val reference = (instruction as? ReferenceInstruction)?.reference
-            as? MethodReference ?: return null
         return asStatic(
             instruction,
             presentationTarget(reference, glSurfaceViewOwners) ?: return null,
@@ -1154,6 +1293,22 @@ object GuestDex {
         reference: MethodReference,
         glSurfaceViewOwners: Set<String>,
     ): MethodReference? = when {
+        reference.name in JAVA_EGL_LIFECYCLE_METHODS &&
+            reference.definingClass in EGL_SWAP_CLASSES ->
+            ImmutableMethodReference(
+                GUEST_PRESENT,
+                reference.name,
+                listOf(EGL10_CLASS) + reference.parameterTypes,
+                reference.returnType,
+            )
+        reference.name in JAVA_EGL_LIFECYCLE_METHODS &&
+            reference.definingClass == EGL14_CLASS ->
+            ImmutableMethodReference(
+                GUEST_PRESENT,
+                reference.name,
+                reference.parameterTypes,
+                reference.returnType,
+            )
         reference.name == "eglSwapBuffers" && reference.definingClass in EGL_SWAP_CLASSES ->
             ImmutableMethodReference(
                 GUEST_PRESENT,
@@ -1171,7 +1326,8 @@ object GuestDex {
         reference.name == "setRenderer" &&
             (reference.definingClass == GL_SURFACE_VIEW_CLASS ||
                 reference.definingClass in glSurfaceViewOwners) &&
-            reference.parameterTypes.size == 1 ->
+            reference.parameterTypes == listOf(GL_SURFACE_VIEW_RENDERER) &&
+            reference.returnType.toString() == "V" ->
             ImmutableMethodReference(
                 GUEST_PRESENT,
                 reference.name,
@@ -1293,6 +1449,7 @@ object GuestDex {
      */
     private fun webViewDispatch(
         instruction: Instruction,
+        reference: MethodReference,
         subclassOwners: Set<String>,
     ): Instruction? {
         val specific = when (instruction) {
@@ -1303,8 +1460,6 @@ object GuestDex {
         if (!specific) {
             return null
         }
-        val reference = (instruction as? ReferenceInstruction)?.reference as? MethodReference
-            ?: return null
         val owner = reference.definingClass
         if ((owner != WEBVIEW_CLASS && owner !in subclassOwners) || reference.name == "<init>") {
             return null
@@ -1329,9 +1484,10 @@ object GuestDex {
      * archive's own SSLSocket subclass reaching the framework method, and the
      * helper's virtual call would land back in that subclass's override.
      */
-    private fun tlsProtocols(instruction: Instruction): Instruction? {
-        val reference = (instruction as? ReferenceInstruction)?.reference
-            as? MethodReference ?: return null
+    private fun tlsProtocols(
+        instruction: Instruction,
+        reference: MethodReference,
+    ): Instruction? {
         if (reference.definingClass != SSL_SOCKET_CLASS ||
             reference.name != "setEnabledProtocols" ||
             reference.parameterTypes != listOf("[Ljava/lang/String;") ||
@@ -1351,17 +1507,11 @@ object GuestDex {
         )
     }
 
-    /**
-     * Sends the archive's ad traffic to [GuestAds].
-     *
-     * `URL.openConnection` is the door almost every bundled SDK uses, and
-     * `InetAddress` is what OkHttp-style clients call below it. Every host that
-     * is not an ad network passes through untouched, so the game's own servers
-     * keep working; only a request to an ad network is answered as unreachable.
-     */
-    private fun adNetwork(instruction: Instruction): Instruction? {
-        val reference = (instruction as? ReferenceInstruction)?.reference
-            as? MethodReference ?: return null
+    /** Sends `URL.openConnection` and `InetAddress` calls on ad hosts to [GuestAds]. */
+    private fun adNetwork(
+        instruction: Instruction,
+        reference: MethodReference,
+    ): Instruction? {
         if (reference.definingClass == URL_CLASS) {
             if (reference.name != "openConnection" || reference.parameterTypes.isNotEmpty()) {
                 return null
@@ -1421,9 +1571,10 @@ object GuestDex {
      * receiver, so it is passed through unchanged; only the opcode and the
      * method reference differ.
      */
-    private fun connectivityQuery(instruction: Instruction): Instruction? {
-        val reference = (instruction as? ReferenceInstruction)?.reference
-            as? MethodReference ?: return null
+    private fun connectivityQuery(
+        instruction: Instruction,
+        reference: MethodReference,
+    ): Instruction? {
         if (reference.definingClass != CONNECTIVITY_MANAGER_CLASS ||
             reference.parameterTypes !in (CONNECTIVITY_QUERIES[reference.name] ?: emptySet())
         ) {
@@ -1466,6 +1617,29 @@ object GuestDex {
         }
     }
 
+    /** Redirects OBB mount calls to [GuestObb] for the guest's virtual tree. */
+    private fun obb(
+        instruction: Instruction,
+        reference: MethodReference,
+    ): Instruction? {
+        if (reference.definingClass != STORAGE_MANAGER_CLASS) {
+            return null
+        }
+        val signature = OBB_SIGNATURES[reference.name] ?: return null
+        if (reference.parameterTypes != signature.first ||
+            reference.returnType != signature.second
+        ) {
+            return null
+        }
+        val target = ImmutableMethodReference(
+            GUEST_OBB,
+            reference.name,
+            listOf(STORAGE_MANAGER_CLASS) + reference.parameterTypes,
+            reference.returnType,
+        )
+        return asStatic(instruction, target)
+    }
+
     /**
      * Redirects a display-rotation question to [GuestDisplay].
      *
@@ -1477,9 +1651,10 @@ object GuestDex {
      * becomes static with the receiver as its first argument; the register list
      * already starts with it.
      */
-    private fun displayRotation(instruction: Instruction): Instruction? {
-        val reference = (instruction as? ReferenceInstruction)?.reference
-            as? MethodReference ?: return null
+    private fun displayRotation(
+        instruction: Instruction,
+        reference: MethodReference,
+    ): Instruction? {
         if (reference.definingClass != DISPLAY_CLASS ||
             reference.name !in DISPLAY_ROTATION_CALLS ||
             reference.parameterTypes.isNotEmpty()
@@ -1544,9 +1719,10 @@ object GuestDex {
      * receiver is ignored and typed as Object, so this package does not need
      * the Play services jar to name it.
      */
-    private fun playServices(instruction: Instruction): Instruction? {
-        val reference = (instruction as? ReferenceInstruction)?.reference
-            as? MethodReference ?: return null
+    private fun playServices(
+        instruction: Instruction,
+        reference: MethodReference,
+    ): Instruction? {
         // The static `GooglePlayServicesUtil.isUserRecoverableError(int)` and the
         // `GoogleApiAvailability.isUserResolvableError(int)` instance call are two
         // different names; matching only the first left the second, which is the
@@ -1584,6 +1760,13 @@ object GuestDex {
     internal fun packageCall(instruction: Instruction): Instruction? {
         val reference = (instruction as? ReferenceInstruction)?.reference
             as? MethodReference ?: return null
+        return packageCall(instruction, reference)
+    }
+
+    private fun packageCall(
+        instruction: Instruction,
+        reference: MethodReference,
+    ): Instruction? {
         val named = when (reference.definingClass) {
             TOAST_CLASS ->
                 (reference.name == "show" || reference.name == "cancel") &&

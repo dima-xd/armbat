@@ -392,6 +392,10 @@ class GuestLauncher(
          * an SDK reads its own <meta-data> and its own version through this, and
          * the platform would answer both from the container's manifest.
          */
+        private val microGPackages: MicroGPackages? by lazy {
+            MicroGPackages.create(baseContext, baseContext.packageManager, baseContext.packageName)
+        }
+
         private val guestPackageManager: GuestPackageManager by lazy {
             GuestPackageManager(
                 baseContext.packageManager,
@@ -402,6 +406,7 @@ class GuestLauncher(
                 { dataDir.path },
                 baseContext.packageName,
                 GuestServicesFramework.shown(baseContext, guestPackage),
+                microGPackages,
             )
         }
 
@@ -452,16 +457,37 @@ class GuestLauncher(
 
         /** Ends the services the guest left running, before its world goes. */
         fun destroyGuestServices() {
+            if (microGRuntimeDelegate.isInitialized()) {
+                microGRuntimeDelegate.value?.destroy()
+            }
             guestServicesHosted?.destroyAll()
         }
+
+        private val microGRuntimeDelegate = lazy {
+            MicroGRuntime.create(baseContext, this, guestPackageManager, microGPackages)
+        }
+
+        private val microGRuntime: MicroGRuntime? by microGRuntimeDelegate
+
+        private fun microGTargets(intent: Intent): Boolean = microGPackages?.targets(intent) == true
 
         /**
          * A resolver that answers the archive's own authorities from those
          * hosted providers and everything else from the system, as the guest
          * would get on a device with the package installed.
          */
+        private val guestProviderSources: GuestProviderSources by lazy {
+            GuestProviderSources(guestContentProviders) { authority ->
+                if (microGPackages?.authorityOwner(authority) != null) {
+                    runCatching { microGRuntime?.providerHostsFor(authority) }.getOrNull()
+                } else {
+                    null
+                }
+            }
+        }
+
         private val guestContentResolver: ContentResolver by lazy {
-            GuestContentResolver(this, baseContext.contentResolver, guestContentProviders)
+            GuestContentResolver(this, baseContext.contentResolver, guestProviderSources)
         }
 
         override fun getContentResolver(): ContentResolver = guestContentResolver
@@ -478,6 +504,13 @@ class GuestLauncher(
          * that exception is on the main thread and ends the process.
          */
         override fun createPackageContext(packageName: String, flags: Int): Context {
+            if (packageName == guestPackage) return this
+            if (microGPackages?.has(packageName) == true) {
+                return runCatching { microGRuntime?.contextFor(packageName) }.getOrNull()
+                    ?: throw android.content.pm.PackageManager.NameNotFoundException(
+                        "$packageName is not available",
+                    )
+            }
             if (guestPackageManager.isAbsentPackage(packageName)) {
                 throw android.content.pm.PackageManager.NameNotFoundException(
                     "$packageName is not installed",
@@ -1095,6 +1128,11 @@ class GuestLauncher(
         }
 
         override fun bindService(service: Intent, conn: ServiceConnection, flags: Int): Boolean {
+            if (microGTargets(service)) {
+                if (microGRuntime?.bindService(service, conn, flags) == true) return true
+                refuseService("bindService", service)
+                return false
+            }
             if (guestServices.handles(service)) {
                 return guestServices.bind(service, conn, flags)
             }
@@ -1123,6 +1161,11 @@ class GuestLauncher(
         }
 
         override fun unbindService(conn: ServiceConnection) {
+            if (microGRuntimeDelegate.isInitialized() &&
+                microGRuntimeDelegate.value?.unbindService(conn) == true
+            ) {
+                return
+            }
             if (guestServicesHosted?.unbind(conn) == true) {
                 return
             }
@@ -1137,6 +1180,12 @@ class GuestLauncher(
         }
 
         override fun startService(service: Intent): ComponentName? {
+            if (microGTargets(service)) {
+                val started = microGRuntime?.startService(service)
+                if (started != null) return started
+                refuseService("startService", service)
+                return null
+            }
             if (guestServices.handles(service)) {
                 return guestServices.start(service)
             }
@@ -1149,6 +1198,12 @@ class GuestLauncher(
 
         /** A newer archive asks for a foreground service by a call of its own. */
         override fun startForegroundService(service: Intent): ComponentName? {
+            if (microGTargets(service)) {
+                val started = microGRuntime?.startService(service)
+                if (started != null) return started
+                refuseService("startForegroundService", service)
+                return null
+            }
             if (guestServices.handles(service)) {
                 return guestServices.start(service)
             }
@@ -1160,6 +1215,11 @@ class GuestLauncher(
         }
 
         override fun stopService(service: Intent): Boolean {
+            if (microGTargets(service)) {
+                if (microGRuntime?.stopService(service) == true) return true
+                refuseService("stopService", service)
+                return false
+            }
             if (guestServices.handles(service)) {
                 return guestServices.stop(service)
             }
@@ -1499,9 +1559,19 @@ class GuestLauncher(
         private var touchReported = false
         private val native = isNativeActivity(guest)
 
+        fun setInteractive(active: Boolean) {
+            isEnabled = active
+            if (!active) {
+                forwarding = false
+            }
+        }
+
         override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
             // This frame is the guest's window: the one place an event enters
             // the archive, already in the archive's own pixels.
+            if (!isEnabled) {
+                return false
+            }
             if (ev.actionMasked == MotionEvent.ACTION_DOWN) {
                 forwarding = false
                 val x = (ev.x - shiftX) / factor
@@ -1687,6 +1757,8 @@ class GuestLauncher(
 
     private var session: Session? = null
     private var hosted: Hosted? = null
+    // Frames stay attached while covered, so their EGL contexts survive.
+    private var frameHost: FrameLayout? = null
     private var paused = false
 
     /**
@@ -2254,6 +2326,8 @@ class GuestLauncher(
             GuestStorage.privateDir(host, prepared.packageName),
         )
         GuestNatives.s3tcTextures(S3TC_EXTENSION in ApkManifest.glTextures(prepared.apkPath))
+        // glFrame diagnostics are opt-in and read before the guest world exists.
+        GuestNatives.frameDiagnostics(FrameDiagnostics.enabled(host))
         // How the finished frame is treated on its way to the panel. The mode
         // is read here and nowhere else: the guest's context is created later,
         // and the native side takes it before that happens. The path is where
@@ -3034,18 +3108,11 @@ class GuestLauncher(
         lifecycle(hosted.activity, "onResume")
         hosted.resumed = true
         ArmbatLog.i(TAG, "lifecycle: onResume returned")
-        // The archive's activity is a child of the host (see
-        // GuestNatives.setActivityParent), so its own setRequestedOrientation()
-        // reaches the host's window. On a device the manager keeps the
-        // orientation the activity was launched with across a stop and a start,
-        // and the container is the one that asked for it; the call is repeated
-        // here so the window comes back as the archive declared it instead of
-        // whatever the guest decided while resuming. Without it a title that
-        // pinned landscape returned from the background portrait, and the guest
-        // was given a portrait canvas to draw its landscape in.
+        // The guest activity is a child of the host, so its orientation request
+        // reaches the host; repeat it after resume so the window keeps it.
         if (hosted.info.screenOrientation != ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED) {
             runCatching {
-                host.requestedOrientation = hosted.info.screenOrientation
+                host.requestedOrientation = hosted.activity.requestedOrientation
             }.onFailure { ArmbatLog.w(TAG, "guest orientation: $it") }
         }
         // The platform reports the focus of the window to the activity right
@@ -3097,7 +3164,31 @@ class GuestLauncher(
         // the virtual area while the guest still hit-tests from 0.
         frame.setOnApplyWindowInsetsListener { _, _ -> android.view.WindowInsets.CONSUMED }
         stage(LaunchStage.READY)
-        host.setContentView(frame)
+        // Covered frames stay attached to one content view: detaching a
+        // GLSurfaceView destroys its EGL context and the archive's GL objects.
+        val root = frameHost ?: FrameLayout(host).also { container ->
+            frameHost = container
+            host.setContentView(
+                container,
+                ViewGroup.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                ),
+            )
+        }
+        if (frame.parent !== root) {
+            (frame.parent as? ViewGroup)?.removeView(frame)
+            root.addView(
+                frame,
+                FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.MATCH_PARENT,
+                    FrameLayout.LayoutParams.MATCH_PARENT,
+                ),
+            )
+        }
+        frame.bringToFront()
+        frame.setInteractive(true)
+        frame.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_AUTO
         // The guest's window is on screen now; from here the platform may focus
         // the host and drive keys and touch into the archive (see launch).
         host.window.clearFlags(WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE)
@@ -3163,6 +3254,10 @@ class GuestLauncher(
         if (this.hosted === hosted) {
             this.hosted = null
         }
+        hosted.frame.setInteractive(false)
+        hosted.frame.setOverlayActive(false)
+        hosted.frame.importantForAccessibility =
+            View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
     }
 
     /**
@@ -3195,6 +3290,7 @@ class GuestLauncher(
             lifecycle(hosted.activity, "onDestroy")
             ArmbatLog.i(TAG, "destroy: destroyed ${hosted.info.name}")
         }.onFailure { ArmbatLog.w(TAG, "guest activity ${hosted.info.name}: $it") }
+        (hosted.frame.parent as? ViewGroup)?.removeView(hosted.frame)
     }
 
     /**
@@ -3809,6 +3905,9 @@ class GuestLauncher(
                 field.isAccessible = true
                 field.setBoolean(null, assigned)
             }
+            val zero = Class.forName("android.view.View").getDeclaredField("sCanFocusZeroSized")
+            zero.isAccessible = true
+            zero.setBoolean(null, assigned)
         }.onFailure { ArmbatLog.w(TAG, "guest initial focus: $it") }.isSuccess
 
     /** Sets UtilConfig's switch as ActivityThread does at bind; false if it could not. */

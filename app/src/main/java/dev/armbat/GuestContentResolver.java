@@ -29,7 +29,7 @@ final class GuestContentResolver extends ContentResolver {
     private static final String TAG = "Armbat";
 
     private final ContentResolver system;
-    private final GuestContentProviders providers;
+    private final GuestContentProviderSource providers;
 
     private final Method acquire;
     private final Method acquireUnstable;
@@ -37,7 +37,7 @@ final class GuestContentResolver extends ContentResolver {
     private final Method releaseUnstable;
     private final Method died;
 
-    GuestContentResolver(Context context, ContentResolver system, GuestContentProviders providers) {
+    GuestContentResolver(Context context, ContentResolver system, GuestContentProviderSource providers) {
         super(context);
         this.system = system;
         this.providers = providers;

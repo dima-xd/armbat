@@ -87,6 +87,10 @@ using HleFunction = std::function<void(HleCall&)>;
 class HleRegistry {
 public:
     HleRegistry(A32Machine& machine, GuestArena& arena, std::uint32_t stub_base);
+    ~HleRegistry();
+
+    // Blocks new dispatches and waits for active ones before teardown.
+    void CloseDispatch();
 
     // Maps and fills the stub page, and installs the SVC handler on the machine.
     bool Prepare(std::string* error);
@@ -170,9 +174,11 @@ private:
     void Record(std::uint32_t index, std::uint32_t pc, bool jni) const;
     std::string DescribeRecent(const RecentCall& entry) const;
 
+    struct DispatchGate;
     A32Machine& machine_;
     GuestArena& arena_;
     std::uint32_t stub_base_;
+    std::shared_ptr<DispatchGate> dispatch_gate_;
     // Where blocks too large for the data area come from. Null until the
     // container has built the kernel; such a block then answers null as before.
     GuestMemory* memory_ = nullptr;
@@ -301,6 +307,7 @@ void DetachGuestLooperSource(std::uint32_t fd);
 // and every method forwards to the platform: states, queue depth, volume and
 // callbacks are the real ones, only the ABI is adapted here.
 void RegisterOpenslesFunctions(HleRegistry& registry);
+void ShutdownOpensles(HleRegistry& registry);
 
 // Runs a guest function on a host thread that owns a guest context. The audio
 // engine needs it: OpenSL ES delivers buffer-queue callbacks on a thread of its

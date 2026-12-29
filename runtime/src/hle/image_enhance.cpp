@@ -73,6 +73,7 @@ constexpr unsigned kTexture2 = 0x84c2;
 constexpr unsigned kActiveTexture = 0x84e0;
 constexpr unsigned kTextureBinding2D = 0x8069;
 constexpr unsigned kArrayBuffer = 0x8892;
+constexpr unsigned kStaticDraw = 0x88e4;
 constexpr unsigned kArrayBufferBinding = 0x8894;
 constexpr unsigned kElementArrayBuffer = 0x8893;
 // The query enum is not the target enum: asking for GL_ELEMENT_ARRAY_BUFFER
@@ -94,10 +95,11 @@ constexpr unsigned kStencilTest = 0x0b90;
 constexpr unsigned kScissorTest = 0x0c11;
 constexpr unsigned kVertexAttribArrayEnabled = 0x8622;
 constexpr unsigned kVertexAttribArraySize = 0x8623;
-constexpr unsigned kVertexAttribArrayType = 0x8624;
-constexpr unsigned kVertexAttribArrayStride = 0x8625;
+constexpr unsigned kVertexAttribArrayType = 0x8625;
+constexpr unsigned kVertexAttribArrayStride = 0x8624;
 constexpr unsigned kVertexAttribArrayNormalized = 0x886a;
 constexpr unsigned kVertexAttribArrayPointer = 0x8645;
+constexpr unsigned kVertexAttribArrayBufferBinding = 0x889f;
 
 constexpr int kEglWidth = 0x3057;
 constexpr int kEglHeight = 0x3056;
@@ -142,6 +144,210 @@ const char* const kFragmentSource =
     "    vec3 weight = amp * u_peak;\n"
     "    vec3 sum = weight * (n + s + w + e) + c.rgb;\n"
     "    gl_FragColor = vec4(clamp(sum / (vec3(1.0) + 4.0 * weight), 0.0, 1.0), 1.0);\n"
+    "}\n";
+
+// xBRZ freescale corner blend (Hyllian MIT; xBRZ GPL-3.0 with MAME exception;
+// full notices in NOTICE). One pass over the frame at the guest's resolution.
+const char* const kXbrzSource =
+    "#ifdef GL_FRAGMENT_PRECISION_HIGH\n"
+    "precision highp float;\n"
+    "#else\n"
+    "precision mediump float;\n"
+    "#endif\n"
+    "varying vec2 v_uv;\n"
+    "uniform sampler2D u_frame;\n"
+    "uniform vec2 u_texel;\n"
+    "uniform vec2 u_source;\n"
+    "uniform vec2 u_output;\n"
+    "const float kLuminanceWeight = 1.0;\n"
+    "const float kEqualColorTolerance = 30.0 / 255.0;\n"
+    "const float kSteepDirectionThreshold = 2.2;\n"
+    "const float kDominantDirectionThreshold = 3.6;\n"
+    "const int kBlendNone = 0;\n"
+    "const int kBlendNormal = 1;\n"
+    "const int kBlendDominant = 2;\n"
+    "float DistYCbCr(vec3 pixA, vec3 pixB) {\n"
+    "    const vec3 w = vec3(0.2627, 0.6780, 0.0593);\n"
+    "    const float scaleB = 0.5 / (1.0 - w.b);\n"
+    "    const float scaleR = 0.5 / (1.0 - w.r);\n"
+    "    vec3 diff = pixA - pixB;\n"
+    "    float Y = dot(diff, w);\n"
+    "    float Cb = scaleB * (diff.b - Y);\n"
+    "    float Cr = scaleR * (diff.r - Y);\n"
+    "    float Yw = kLuminanceWeight * Y;\n"
+    "    return sqrt(Yw * Yw + Cb * Cb + Cr * Cr);\n"
+    "}\n"
+    "bool IsPixEqual(vec3 pixA, vec3 pixB) {\n"
+    "    return DistYCbCr(pixA, pixB) < kEqualColorTolerance;\n"
+    "}\n"
+    "bool NotEqual(vec3 a, vec3 b) {\n"
+    "    return a.r != b.r || a.g != b.g || a.b != b.b;\n"
+    "}\n"
+    "float LeftRatio(vec2 center, vec2 origin, vec2 direction, vec2 scale) {\n"
+    "    vec2 P0 = center - origin;\n"
+    "    vec2 proj = direction * (dot(P0, direction) / dot(direction, direction));\n"
+    "    vec2 distv = P0 - proj;\n"
+    "    vec2 orth = vec2(-direction.y, direction.x);\n"
+    "    float side = sign(dot(P0, orth));\n"
+    "    float v = side * length(distv * scale);\n"
+    "    return smoothstep(-sqrt(2.0) / 2.0, sqrt(2.0) / 2.0, v);\n"
+    "}\n"
+    "#define P(x, y) texture2D(u_frame, coord + u_texel * vec2(x, y)).rgb\n"
+    "void main() {\n"
+    "    vec2 scale = u_output * u_texel;\n"
+    "    vec2 pos = fract(v_uv * u_source) - vec2(0.5, 0.5);\n"
+    "    vec2 coord = v_uv - pos * u_texel;\n"
+    "    vec3 A = P(-1.0, -1.0);\n"
+    "    vec3 B = P(0.0, -1.0);\n"
+    "    vec3 C = P(1.0, -1.0);\n"
+    "    vec3 D = P(-1.0, 0.0);\n"
+    "    vec3 E = P(0.0, 0.0);\n"
+    "    vec3 F = P(1.0, 0.0);\n"
+    "    vec3 G = P(-1.0, 1.0);\n"
+    "    vec3 H = P(0.0, 1.0);\n"
+    "    vec3 I = P(1.0, 1.0);\n"
+    "    int blendZ = kBlendNone;\n"
+    "    int blendW = kBlendNone;\n"
+    "    int blendY = kBlendNone;\n"
+    "    int blendX = kBlendNone;\n"
+    "    if (!((IsPixEqual(E, F) && IsPixEqual(H, I)) ||\n"
+    "          (IsPixEqual(E, H) && IsPixEqual(F, I)))) {\n"
+    "        float dist_H_F = DistYCbCr(G, E) + DistYCbCr(E, C) +\n"
+    "                         DistYCbCr(P(0.0, 2.0), I) + DistYCbCr(I, P(2.0, 0.0)) +\n"
+    "                         (4.0 * DistYCbCr(H, F));\n"
+    "        float dist_E_I = DistYCbCr(D, H) + DistYCbCr(H, P(1.0, 2.0)) +\n"
+    "                         DistYCbCr(B, F) + DistYCbCr(F, P(2.0, 1.0)) +\n"
+    "                         (4.0 * DistYCbCr(E, I));\n"
+    "        bool dominant = (kDominantDirectionThreshold * dist_H_F) < dist_E_I;\n"
+    "        blendZ = ((dist_H_F < dist_E_I) && NotEqual(E, F) && NotEqual(E, H))\n"
+    "                     ? (dominant ? kBlendDominant : kBlendNormal) : kBlendNone;\n"
+    "    }\n"
+    "    if (!((IsPixEqual(D, E) && IsPixEqual(G, H)) ||\n"
+    "          (IsPixEqual(D, G) && IsPixEqual(E, H)))) {\n"
+    "        float dist_G_E = DistYCbCr(P(-2.0, 1.0), D) + DistYCbCr(D, B) +\n"
+    "                         DistYCbCr(P(-1.0, 2.0), H) + DistYCbCr(H, F) +\n"
+    "                         (4.0 * DistYCbCr(G, E));\n"
+    "        float dist_D_H = DistYCbCr(P(-2.0, 0.0), G) + DistYCbCr(G, P(0.0, 2.0)) +\n"
+    "                         DistYCbCr(A, E) + DistYCbCr(E, I) +\n"
+    "                         (4.0 * DistYCbCr(D, H));\n"
+    "        bool dominant = (kDominantDirectionThreshold * dist_D_H) < dist_G_E;\n"
+    "        blendW = ((dist_G_E > dist_D_H) && NotEqual(E, D) && NotEqual(E, H))\n"
+    "                     ? (dominant ? kBlendDominant : kBlendNormal) : kBlendNone;\n"
+    "    }\n"
+    "    if (!((IsPixEqual(B, C) && IsPixEqual(E, F)) ||\n"
+    "          (IsPixEqual(B, E) && IsPixEqual(C, F)))) {\n"
+    "        float dist_E_C = DistYCbCr(D, B) + DistYCbCr(B, P(1.0, -2.0)) +\n"
+    "                         DistYCbCr(H, F) + DistYCbCr(F, P(2.0, -1.0)) +\n"
+    "                         (4.0 * DistYCbCr(E, C));\n"
+    "        float dist_B_F = DistYCbCr(A, E) + DistYCbCr(E, I) +\n"
+    "                         DistYCbCr(P(0.0, -2.0), C) + DistYCbCr(C, P(2.0, 0.0)) +\n"
+    "                         (4.0 * DistYCbCr(B, F));\n"
+    "        bool dominant = (kDominantDirectionThreshold * dist_B_F) < dist_E_C;\n"
+    "        blendY = ((dist_E_C > dist_B_F) && NotEqual(E, B) && NotEqual(E, F))\n"
+    "                     ? (dominant ? kBlendDominant : kBlendNormal) : kBlendNone;\n"
+    "    }\n"
+    "    if (!((IsPixEqual(A, B) && IsPixEqual(D, E)) ||\n"
+    "          (IsPixEqual(A, D) && IsPixEqual(B, E)))) {\n"
+    "        float dist_D_B = DistYCbCr(P(-2.0, 0.0), A) + DistYCbCr(A, P(0.0, -2.0)) +\n"
+    "                         DistYCbCr(G, E) + DistYCbCr(E, C) +\n"
+    "                         (4.0 * DistYCbCr(D, B));\n"
+    "        float dist_A_E = DistYCbCr(P(-2.0, -1.0), D) + DistYCbCr(D, H) +\n"
+    "                         DistYCbCr(P(-1.0, -2.0), B) + DistYCbCr(B, F) +\n"
+    "                         (4.0 * DistYCbCr(A, E));\n"
+    "        bool dominant = (kDominantDirectionThreshold * dist_D_B) < dist_A_E;\n"
+    "        blendX = ((dist_D_B < dist_A_E) && NotEqual(E, D) && NotEqual(E, B))\n"
+    "                     ? (dominant ? kBlendDominant : kBlendNormal) : kBlendNone;\n"
+    "    }\n"
+    "    vec3 res = E;\n"
+    "    if (blendZ != kBlendNone) {\n"
+    "        float dist_F_G = DistYCbCr(F, G);\n"
+    "        float dist_H_C = DistYCbCr(H, C);\n"
+    "        bool doLineBlend = (blendZ == kBlendDominant ||\n"
+    "            !((blendY != kBlendNone && !IsPixEqual(E, G)) ||\n"
+    "              (blendW != kBlendNone && !IsPixEqual(E, C)) ||\n"
+    "              (IsPixEqual(G, H) && IsPixEqual(H, I) && IsPixEqual(I, F) &&\n"
+    "               IsPixEqual(F, C) && !IsPixEqual(E, I))));\n"
+    "        vec2 origin = vec2(0.0, 1.0 / sqrt(2.0));\n"
+    "        vec2 direction = vec2(1.0, -1.0);\n"
+    "        if (doLineBlend) {\n"
+    "            bool shallow = (kSteepDirectionThreshold * dist_F_G <= dist_H_C) &&\n"
+    "                           NotEqual(E, G) && NotEqual(D, G);\n"
+    "            bool steep = (kSteepDirectionThreshold * dist_H_C <= dist_F_G) &&\n"
+    "                         NotEqual(E, C) && NotEqual(B, C);\n"
+    "            origin = shallow ? vec2(0.0, 0.25) : vec2(0.0, 0.5);\n"
+    "            direction.x += shallow ? 1.0 : 0.0;\n"
+    "            direction.y -= steep ? 1.0 : 0.0;\n"
+    "        }\n"
+    "        vec3 blendPix = mix(H, F, step(DistYCbCr(E, F), DistYCbCr(E, H)));\n"
+    "        res = mix(res, blendPix, LeftRatio(pos, origin, direction, scale));\n"
+    "    }\n"
+    "    if (blendW != kBlendNone) {\n"
+    "        float dist_H_A = DistYCbCr(H, A);\n"
+    "        float dist_D_I = DistYCbCr(D, I);\n"
+    "        bool doLineBlend = (blendW == kBlendDominant ||\n"
+    "            !((blendZ != kBlendNone && !IsPixEqual(E, A)) ||\n"
+    "              (blendX != kBlendNone && !IsPixEqual(E, I)) ||\n"
+    "              (IsPixEqual(A, D) && IsPixEqual(D, G) && IsPixEqual(G, H) &&\n"
+    "               IsPixEqual(H, I) && !IsPixEqual(E, G))));\n"
+    "        vec2 origin = vec2(-1.0 / sqrt(2.0), 0.0);\n"
+    "        vec2 direction = vec2(1.0, 1.0);\n"
+    "        if (doLineBlend) {\n"
+    "            bool shallow = (kSteepDirectionThreshold * dist_H_A <= dist_D_I) &&\n"
+    "                           NotEqual(E, A) && NotEqual(B, A);\n"
+    "            bool steep = (kSteepDirectionThreshold * dist_D_I <= dist_H_A) &&\n"
+    "                         NotEqual(E, I) && NotEqual(F, I);\n"
+    "            origin = shallow ? vec2(-0.25, 0.0) : vec2(-0.5, 0.0);\n"
+    "            direction.y += shallow ? 1.0 : 0.0;\n"
+    "            direction.x += steep ? 1.0 : 0.0;\n"
+    "        }\n"
+    "        vec3 blendPix = mix(H, D, step(DistYCbCr(E, D), DistYCbCr(E, H)));\n"
+    "        res = mix(res, blendPix, LeftRatio(pos, origin, direction, scale));\n"
+    "    }\n"
+    "    if (blendY != kBlendNone) {\n"
+    "        float dist_B_I = DistYCbCr(B, I);\n"
+    "        float dist_F_A = DistYCbCr(F, A);\n"
+    "        bool doLineBlend = (blendY == kBlendDominant ||\n"
+    "            !((blendX != kBlendNone && !IsPixEqual(E, I)) ||\n"
+    "              (blendZ != kBlendNone && !IsPixEqual(E, A)) ||\n"
+    "              (IsPixEqual(I, F) && IsPixEqual(F, C) && IsPixEqual(C, B) &&\n"
+    "               IsPixEqual(B, A) && !IsPixEqual(E, C))));\n"
+    "        vec2 origin = vec2(1.0 / sqrt(2.0), 0.0);\n"
+    "        vec2 direction = vec2(-1.0, -1.0);\n"
+    "        if (doLineBlend) {\n"
+    "            bool shallow = (kSteepDirectionThreshold * dist_B_I <= dist_F_A) &&\n"
+    "                           NotEqual(E, I) && NotEqual(H, I);\n"
+    "            bool steep = (kSteepDirectionThreshold * dist_F_A <= dist_B_I) &&\n"
+    "                         NotEqual(E, A) && NotEqual(D, A);\n"
+    "            origin = shallow ? vec2(0.25, 0.0) : vec2(0.5, 0.0);\n"
+    "            direction.y -= shallow ? 1.0 : 0.0;\n"
+    "            direction.x -= steep ? 1.0 : 0.0;\n"
+    "        }\n"
+    "        vec3 blendPix = mix(F, B, step(DistYCbCr(E, B), DistYCbCr(E, F)));\n"
+    "        res = mix(res, blendPix, LeftRatio(pos, origin, direction, scale));\n"
+    "    }\n"
+    "    if (blendX != kBlendNone) {\n"
+    "        float dist_D_C = DistYCbCr(D, C);\n"
+    "        float dist_B_G = DistYCbCr(B, G);\n"
+    "        bool doLineBlend = (blendX == kBlendDominant ||\n"
+    "            !((blendW != kBlendNone && !IsPixEqual(E, C)) ||\n"
+    "              (blendY != kBlendNone && !IsPixEqual(E, G)) ||\n"
+    "              (IsPixEqual(C, B) && IsPixEqual(B, A) && IsPixEqual(A, D) &&\n"
+    "               IsPixEqual(D, G) && !IsPixEqual(E, A))));\n"
+    "        vec2 origin = vec2(0.0, -1.0 / sqrt(2.0));\n"
+    "        vec2 direction = vec2(-1.0, 1.0);\n"
+    "        if (doLineBlend) {\n"
+    "            bool shallow = (kSteepDirectionThreshold * dist_D_C <= dist_B_G) &&\n"
+    "                           NotEqual(E, C) && NotEqual(F, C);\n"
+    "            bool steep = (kSteepDirectionThreshold * dist_B_G <= dist_D_C) &&\n"
+    "                         NotEqual(E, G) && NotEqual(H, G);\n"
+    "            origin = shallow ? vec2(0.0, -0.25) : vec2(0.0, -0.5);\n"
+    "            direction.x -= shallow ? 1.0 : 0.0;\n"
+    "            direction.y += steep ? 1.0 : 0.0;\n"
+    "        }\n"
+    "        vec3 blendPix = mix(D, B, step(DistYCbCr(E, B), DistYCbCr(E, D)));\n"
+    "        res = mix(res, blendPix, LeftRatio(pos, origin, direction, scale));\n"
+    "    }\n"
+    "    gl_FragColor = vec4(res, 1.0);\n"
     "}\n";
 
 // --- SMAA 1x (MIT, Jorge Jimenez et al.) ---------------------------------
@@ -543,6 +749,8 @@ struct Gl {
     void (*Uniform2f)(int, float, float) = nullptr;
     void (*ActiveTexture)(unsigned) = nullptr;
     void (*BindBuffer)(unsigned, unsigned) = nullptr;
+    void (*GenBuffers)(int, unsigned*) = nullptr;
+    void (*BufferData)(unsigned, std::ptrdiff_t, const void*, unsigned) = nullptr;
     void (*VertexAttribPointer)(unsigned, int, unsigned, unsigned char, int, const void*) =
         nullptr;
     void (*EnableVertexAttribArray)(unsigned) = nullptr;
@@ -603,6 +811,9 @@ Gl LoadGl() {
     gl.Uniform2f = Entry<void (*)(int, float, float)>("glUniform2f");
     gl.ActiveTexture = Entry<void (*)(unsigned)>("glActiveTexture");
     gl.BindBuffer = Entry<void (*)(unsigned, unsigned)>("glBindBuffer");
+    gl.GenBuffers = Entry<void (*)(int, unsigned*)>("glGenBuffers");
+    gl.BufferData = Entry<void (*)(unsigned, std::ptrdiff_t, const void*, unsigned)>(
+        "glBufferData");
     gl.VertexAttribPointer =
         Entry<void (*)(unsigned, int, unsigned, unsigned char, int, const void*)>(
             "glVertexAttribPointer");
@@ -627,6 +838,7 @@ Gl LoadGl() {
             gl.UseProgram != nullptr && gl.GetUniformLocation != nullptr &&
             gl.Uniform1i != nullptr && gl.Uniform1f != nullptr && gl.Uniform2f != nullptr &&
             gl.ActiveTexture != nullptr && gl.BindBuffer != nullptr &&
+            gl.GenBuffers != nullptr && gl.BufferData != nullptr &&
             gl.VertexAttribPointer != nullptr && gl.EnableVertexAttribArray != nullptr &&
             gl.DisableVertexAttribArray != nullptr && gl.DrawArrays != nullptr;
     if (!gl.ok) {
@@ -694,6 +906,8 @@ struct Program {
     int area = -1;
     int search = -1;
     int blend = -1;
+    int source = -1;
+    int output = -1;
 };
 
 // The three SMAA passes and the two tables they read. The tables are uploaded
@@ -716,7 +930,10 @@ struct Smaa {
 // nothing there, or an object of the guest's.
 struct Effect {
     Program sharpen;
+    Program xbrz;
     Smaa smaa;
+    // Positions live in a buffer so the pointer stays valid under a bound VAO.
+    unsigned triangle = 0;
 };
 
 // The window of an application that presents from Java. There is no
@@ -755,7 +972,23 @@ Mode ParseMode(int mode) {
     if (mode == static_cast<int>(Mode::Smaa)) {
         return Mode::Smaa;
     }
+    if (mode == static_cast<int>(Mode::Xbrz)) {
+        return Mode::Xbrz;
+    }
     return Mode::Off;
+}
+
+const char* ModeName(Mode mode) {
+    if (mode == Mode::Smaa) {
+        return "smaa";
+    }
+    if (mode == Mode::Sharpen) {
+        return "sharpen";
+    }
+    if (mode == Mode::Xbrz) {
+        return "xbrz";
+    }
+    return "off";
 }
 
 void ApplyPendingMode() {
@@ -768,8 +1001,7 @@ void ApplyPendingMode() {
         return;
     }
     g_state.mode = next;
-    const char* name = next == Mode::Smaa ? "smaa" : next == Mode::Sharpen ? "sharpen" : "off";
-    ARMBAT_LOG_INFO("Armbat", "image: output %s", name);
+    ARMBAT_LOG_INFO("Armbat", "image: output %s", ModeName(next));
 }
 
 // Client version of the context this thread made current, as the guest asked
@@ -867,6 +1099,7 @@ std::mutex g_context_mutex;
 // here tracks the group, so the count is the only honest signal that the
 // objects are gone.
 int g_contexts = 0;
+std::atomic<std::uint64_t> g_context_generation{0};
 
 // Where this run writes down the GL API the guest asked EGL for, and what it
 // has written so far. Every context here is owned by one thread, but the file
@@ -913,6 +1146,7 @@ struct DrawState {
     int attrib_type = 0;
     int attrib_stride = 0;
     int attrib_normalized = 0;
+    int attrib_buffer = 0;
     void* attrib_pointer = nullptr;
     int blend = 0;
     int depth = 0;
@@ -940,6 +1174,7 @@ void Capture(Gl& gl, DrawState& state, int units = 1) {
     gl.GetVertexAttribiv(0, kVertexAttribArrayType, &state.attrib_type);
     gl.GetVertexAttribiv(0, kVertexAttribArrayStride, &state.attrib_stride);
     gl.GetVertexAttribiv(0, kVertexAttribArrayNormalized, &state.attrib_normalized);
+    gl.GetVertexAttribiv(0, kVertexAttribArrayBufferBinding, &state.attrib_buffer);
     gl.GetVertexAttribPointerv(0, kVertexAttribArrayPointer, &state.attrib_pointer);
     // The texture binding is per unit, so the unit has to be the one that was
     // active when the guest set it. glActiveTexture is cheap and the guest's
@@ -990,13 +1225,13 @@ void Restore(Gl& gl, const DrawState& state, int units = 1) {
     }
     gl.ActiveTexture(static_cast<unsigned>(state.active_texture));
     gl.BindRenderbuffer(kRenderbuffer, static_cast<unsigned>(state.renderbuffer));
-    gl.BindBuffer(kArrayBuffer, static_cast<unsigned>(state.array_buffer));
-    gl.BindBuffer(kElementArrayBuffer, static_cast<unsigned>(state.element_array_buffer));
-    // The pointer is restored after the binding it was set under, or it would
-    // be interpreted as an offset into a buffer the guest never bound.
+    // The attribute's pointer belongs to its own buffer, not the global binding.
+    gl.BindBuffer(kArrayBuffer, static_cast<unsigned>(state.attrib_buffer));
     gl.VertexAttribPointer(0, state.attrib_size, static_cast<unsigned>(state.attrib_type),
                            static_cast<unsigned char>(state.attrib_normalized),
                            state.attrib_stride, state.attrib_pointer);
+    gl.BindBuffer(kArrayBuffer, static_cast<unsigned>(state.array_buffer));
+    gl.BindBuffer(kElementArrayBuffer, static_cast<unsigned>(state.element_array_buffer));
     if (state.attrib_enabled != 0) {
         gl.EnableVertexAttribArray(0);
     } else {
@@ -1022,37 +1257,51 @@ void BindSampler(Gl& gl, int unit, int location, unsigned texture) {
     gl.Uniform1i(location, unit);
 }
 
-void EndPass(Gl& gl) {
-    gl.BindBuffer(kArrayBuffer, 0);
+// Non-null client pointers are invalid while a non-zero VAO is bound, so the
+// pass reads its positions from a buffer instead.
+void EndPass(Gl& gl, unsigned triangle) {
+    gl.BindBuffer(kArrayBuffer, triangle);
     gl.EnableVertexAttribArray(0);
-    gl.VertexAttribPointer(0, 2, kFloat, 0, 0, kPositions);
+    gl.VertexAttribPointer(0, 2, kFloat, 0, 0, nullptr);
     gl.DrawArrays(kTriangles, 0, 3);
 }
 
-void DrawSharpened(Gl& gl, const Program& program, unsigned texture, int x, int y, int width,
-                   int height) {
+void DrawSharpened(Gl& gl, const Program& program, unsigned triangle, unsigned texture, int x,
+                   int y, int width, int height) {
     BeginPass(gl, program, x, y, width, height);
     gl.Uniform2f(program.texel, 1.0f / static_cast<float>(width),
                  1.0f / static_cast<float>(height));
     gl.Uniform1f(program.peak, kPeak);
     BindSampler(gl, 0, program.frame, texture);
-    EndPass(gl);
+    EndPass(gl, triangle);
+}
+
+void DrawXbrz(Gl& gl, const Program& program, unsigned triangle, unsigned texture, int x, int y,
+              int width, int height) {
+    BeginPass(gl, program, x, y, width, height);
+    gl.Uniform2f(program.texel, 1.0f / static_cast<float>(width),
+                 1.0f / static_cast<float>(height));
+    gl.Uniform2f(program.source, static_cast<float>(width), static_cast<float>(height));
+    gl.Uniform2f(program.output, static_cast<float>(width), static_cast<float>(height));
+    BindSampler(gl, 0, program.frame, texture);
+    EndPass(gl, triangle);
 }
 
 // The edge mask. Writing zeros instead of discarding off-edge pixels is what
 // keeps the frame from needing a clear, and a clear would need the clear
 // colour saved and put back as well.
-void DrawEdgeMask(Gl& gl, const Smaa& smaa, unsigned texture, int width, int height) {
+void DrawEdgeMask(Gl& gl, const Smaa& smaa, unsigned triangle, unsigned texture, int width,
+                  int height) {
     const Program& program = smaa.edges;
     BeginPass(gl, program, 0, 0, width, height);
     gl.Uniform2f(program.texel, 1.0f / static_cast<float>(width),
                  1.0f / static_cast<float>(height));
     gl.Uniform1f(program.threshold, kSmaaThreshold);
     BindSampler(gl, 0, program.frame, texture);
-    EndPass(gl);
+    EndPass(gl, triangle);
 }
 
-void DrawWeights(Gl& gl, const Smaa& smaa, int width, int height) {
+void DrawWeights(Gl& gl, const Smaa& smaa, unsigned triangle, int width, int height) {
     const Program& program = smaa.weights;
     BeginPass(gl, program, 0, 0, width, height);
     gl.Uniform2f(program.texel, 1.0f / static_cast<float>(width),
@@ -1060,18 +1309,18 @@ void DrawWeights(Gl& gl, const Smaa& smaa, int width, int height) {
     BindSampler(gl, 0, program.frame, smaa.mask.color);
     BindSampler(gl, 1, program.area, smaa.area);
     BindSampler(gl, 2, program.search, smaa.search);
-    EndPass(gl);
+    EndPass(gl, triangle);
 }
 
-void DrawBlend(Gl& gl, const Smaa& smaa, unsigned texture, int x, int y, int width,
-               int height) {
+void DrawBlend(Gl& gl, const Smaa& smaa, unsigned triangle, unsigned texture, int x, int y,
+               int width, int height) {
     const Program& program = smaa.blend;
     BeginPass(gl, program, x, y, width, height);
     gl.Uniform2f(program.texel, 1.0f / static_cast<float>(width),
                  1.0f / static_cast<float>(height));
     BindSampler(gl, 0, program.frame, texture);
     BindSampler(gl, 1, program.blend, smaa.weights_frame.color);
-    EndPass(gl);
+    EndPass(gl, triangle);
 }
 
 // Draws the configured effect from `texture` into the window, which the caller
@@ -1080,16 +1329,20 @@ void DrawBlend(Gl& gl, const Smaa& smaa, unsigned texture, int x, int y, int wid
 void DrawEffect(Gl& gl, const Effect& effect, unsigned texture, int x, int y, int width,
                 int height) {
     if (g_state.mode == Mode::Sharpen) {
-        DrawSharpened(gl, effect.sharpen, texture, x, y, width, height);
+        DrawSharpened(gl, effect.sharpen, effect.triangle, texture, x, y, width, height);
+        return;
+    }
+    if (g_state.mode == Mode::Xbrz) {
+        DrawXbrz(gl, effect.xbrz, effect.triangle, texture, x, y, width, height);
         return;
     }
     const Smaa& smaa = effect.smaa;
     gl.BindFramebuffer(kFramebuffer, smaa.mask.framebuffer);
-    DrawEdgeMask(gl, smaa, texture, width, height);
+    DrawEdgeMask(gl, smaa, effect.triangle, texture, width, height);
     gl.BindFramebuffer(kFramebuffer, smaa.weights_frame.framebuffer);
-    DrawWeights(gl, smaa, width, height);
+    DrawWeights(gl, smaa, effect.triangle, width, height);
     gl.BindFramebuffer(kFramebuffer, 0);
-    DrawBlend(gl, smaa, texture, x, y, width, height);
+    DrawBlend(gl, smaa, effect.triangle, texture, x, y, width, height);
 }
 
 void ReleaseTarget(Gl& gl, Target& target) {
@@ -1309,6 +1562,24 @@ bool EnsureProgram(Gl& gl, Program& program) {
     return true;
 }
 
+bool EnsureXbrz(Gl& gl, Program& program) {
+    if (program.tried) {
+        return program.id != 0;
+    }
+    program.tried = true;
+    const unsigned id = LinkProgram(gl, kXbrzSource, "xbrz");
+    if (id == 0) {
+        return false;
+    }
+    program.id = id;
+    program.frame = gl.GetUniformLocation(id, "u_frame");
+    program.texel = gl.GetUniformLocation(id, "u_texel");
+    program.source = gl.GetUniformLocation(id, "u_source");
+    program.output = gl.GetUniformLocation(id, "u_output");
+    ARMBAT_LOG_INFO("Armbat", "image: xbrz pass ready");
+    return true;
+}
+
 // An intermediate frame: colour only, filtered, clamped at the edges.
 bool BuildScratch(Gl& gl, Target& target, int width, int height) {
     target.width = width;
@@ -1408,10 +1679,33 @@ bool EnsureSmaa(Gl& gl, Smaa& smaa, int width, int height) {
     return true;
 }
 
+// Uploads the fullscreen triangle once per context, touching only the buffer
+// binding so the guest's attribute state is never part of this.
+bool EnsureTriangle(Gl& gl, Effect& effect) {
+    if (effect.triangle != 0) {
+        return true;
+    }
+    int saved = 0;
+    gl.GetIntegerv(kArrayBufferBinding, &saved);
+    gl.GenBuffers(1, &effect.triangle);
+    if (effect.triangle != 0) {
+        gl.BindBuffer(kArrayBuffer, effect.triangle);
+        gl.BufferData(kArrayBuffer, sizeof(kPositions), kPositions, kStaticDraw);
+    }
+    gl.BindBuffer(kArrayBuffer, static_cast<unsigned>(saved));
+    return effect.triangle != 0;
+}
+
 // Whether the effect the user chose is ready to draw.
 bool EnsureEffect(Gl& gl, Effect& effect, int width, int height) {
+    if (!EnsureTriangle(gl, effect)) {
+        return false;
+    }
     if (g_state.mode == Mode::Sharpen) {
         return EnsureProgram(gl, effect.sharpen);
+    }
+    if (g_state.mode == Mode::Xbrz) {
+        return EnsureXbrz(gl, effect.xbrz);
     }
     return EnsureSmaa(gl, effect.smaa, width, height);
 }
@@ -1427,8 +1721,7 @@ void Configure(int mode) {
     g_state.mode = next;
     // The one line that says what the run does with the frame, for the case
     // where the library and the container disagree about the setting.
-    const char* name = next == Mode::Smaa ? "smaa" : next == Mode::Sharpen ? "sharpen" : "off";
-    ARMBAT_LOG_INFO("Armbat", "image: output %s", name);
+    ARMBAT_LOG_INFO("Armbat", "image: output %s", ModeName(next));
 }
 
 void SetMode(int mode) {
@@ -1623,8 +1916,9 @@ void Present(void* /*display*/, void* surface) {
     static bool announced = false;
     if (!announced) {
         announced = true;
-        ARMBAT_LOG_INFO("Armbat", "image: %s the presented frame %dx%d",
-                        g_state.mode == Mode::Smaa ? "smoothing" : "sharpening",
+        const char* verb = g_state.mode == Mode::Smaa ? "smoothing"
+            : g_state.mode == Mode::Xbrz ? "xbrz blending" : "sharpening";
+        ARMBAT_LOG_INFO("Armbat", "image: %s the presented frame %dx%d", verb,
                         static_cast<int>(target.width), static_cast<int>(target.height));
     }
 }
@@ -1729,9 +2023,10 @@ void PresentNow() {
             target.failed = true;
             return;
         }
+        const char* past = g_state.mode == Mode::Smaa ? "smoothed"
+            : g_state.mode == Mode::Xbrz ? "xbrz blended" : "sharpened";
         ARMBAT_LOG_INFO("Armbat", "image: java window %dx%d taken over, %s from the next frame",
-                        width, height,
-                        g_state.mode == Mode::Smaa ? "smoothed" : "sharpened");
+                        width, height, past);
         adopt();
         return;
     }
@@ -1759,8 +2054,9 @@ void PresentNow() {
         static bool announced = false;
         if (!announced) {
             announced = true;
-            ARMBAT_LOG_INFO("Armbat", "image: %s the presented java frame %dx%d",
-                            g_state.mode == Mode::Smaa ? "smoothing" : "sharpening", width,
+            const char* verb = g_state.mode == Mode::Smaa ? "smoothing"
+                : g_state.mode == Mode::Xbrz ? "xbrz blending" : "sharpening";
+            ARMBAT_LOG_INFO("Armbat", "image: %s the presented java frame %dx%d", verb, width,
                             height);
         }
         adopt();
@@ -1774,6 +2070,7 @@ void PresentNow() {
 }
 
 void Forget() {
+    g_context_generation.fetch_add(1, std::memory_order_relaxed);
     // No GL calls: the context these objects lived in is gone, and a delete
     // without a current context is undefined.
     g_state.target = Target{};
@@ -1785,12 +2082,14 @@ void Forget() {
 }
 
 void JavaContextCreated() {
+    g_context_generation.fetch_add(1, std::memory_order_relaxed);
     if (EglTable().GetCurrentContext != nullptr) {
         DropJavaWindow(EglTable().GetCurrentContext());
     }
 }
 
 void ContextCreated(void* context, int client_version) {
+    g_context_generation.fetch_add(1, std::memory_order_relaxed);
     // What the guest asked for is worth recording even when the pass is off:
     // the library shows it before the user decides whether to turn it on.
     NoteApi(client_version);
@@ -1808,6 +2107,7 @@ void ContextCreated(void* context, int client_version) {
 }
 
 void ContextDestroyed(void* context) {
+    g_context_generation.fetch_add(1, std::memory_order_relaxed);
     DropJavaWindow(context);
     const std::lock_guard<std::mutex> lock(g_context_mutex);
     for (ContextEntry& entry : g_context_versions) {
@@ -1825,6 +2125,14 @@ void ContextDestroyed(void* context) {
     if (g_contexts == 0) {
         Forget();
     }
+}
+
+void JavaContextChanged() {
+    g_context_generation.fetch_add(1, std::memory_order_relaxed);
+}
+
+std::uint64_t ContextGeneration() {
+    return g_context_generation.load(std::memory_order_relaxed);
 }
 
 void CurrentContext(void* context) {

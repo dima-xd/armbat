@@ -37,6 +37,7 @@
 #include "armbat/guest_memory.h"
 #include "armbat/guest_modules.h"
 #include "armbat/guest_properties.h"
+#include "armbat/frame_diagnostics.h"
 #include "armbat/handles.h"
 #include "armbat/hle.h"
 #include "armbat/image_enhance.h"
@@ -2270,6 +2271,7 @@ void RegisterAndroidFunctions(HleRegistry& registry) {
         // The frame is finished: what the guest drew into the offscreen target
         // is sharpened into the real backbuffer now, before it is handed over.
         image::Present(display, surface);
+        frame::ProbeFrame("native");
         const int result = function != nullptr ? function(display, surface) : 0;
         if (result != 0) {
             perf::RecordFrame();
@@ -2318,6 +2320,11 @@ void RegisterAndroidFunctions(HleRegistry& registry) {
     });
     registry.Add("eglGetError", [](HleCall& call) {
         using Function = int (*)(void);
+        const unsigned int held = frame::TakeEglError();
+        if (held != 0) {
+            call.Return(held);
+            return;
+        }
         const auto function = reinterpret_cast<Function>(EglSymbol("eglGetError"));
         call.Return(static_cast<std::uint32_t>(function != nullptr ? function() : 0));
     });

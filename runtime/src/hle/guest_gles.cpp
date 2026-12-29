@@ -21,11 +21,13 @@
 #include "armbat/guest_arena.h"
 #include "armbat/guest_container.h"
 #include "armbat/guest_modules.h"
+#include "armbat/frame_diagnostics.h"
 #include "armbat/hle.h"
 #include "armbat/handles.h"
 #include "armbat/image_enhance.h"
 #include "armbat/pvrtc.h"
 #include "armbat/s3tc.h"
+#include "armbat/trace.h"
 
 // GLES is forwarded to the host driver. The guest address space is the
 // arena and the arena is ordinary host memory, so a guest pointer is already a
@@ -51,6 +53,18 @@
 namespace armbat {
 namespace {
 
+// Extension entry points are not guaranteed to be exported by the GLES libraries;
+// Android resolves them through the driver's eglGetProcAddress.
+using EglProc = void (*)(void);
+
+EglProc HostEglProcAddress(const char* name) {
+    using GetProcAddress = EglProc (*)(const char*);
+    static void* library = dlopen("libEGL.so", RTLD_NOW | RTLD_LOCAL);
+    static const auto get_proc_address = reinterpret_cast<GetProcAddress>(
+        library != nullptr ? ::dlsym(library, "eglGetProcAddress") : nullptr);
+    return get_proc_address != nullptr ? get_proc_address(name) : nullptr;
+}
+
 // The ES 3.0 entry points are exported by libGLESv3.so; libGLESv2.so carries the
 // ES 2.0 set and, depending on the platform build, an incomplete copy of the 3.0
 // one. Resolving through the ES 2.0 library alone left every 3.0 call null --
@@ -59,30 +73,51 @@ namespace {
 // the 3.0 path then draws from textures that never received storage and presents
 // a black frame with no error anywhere in the log. Both libraries are asked, the
 // 3.0 one first.
-void* GlSymbol(const char* name) {
+EglProc FindEsSymbol(const char* name) {
     static void* es3 = dlopen("libGLESv3.so", RTLD_NOW | RTLD_LOCAL);
     static void* es2 = dlopen("libGLESv2.so", RTLD_NOW | RTLD_LOCAL);
     if (es3 != nullptr) {
         if (void* symbol = ::dlsym(es3, name)) {
-            return symbol;
+            return reinterpret_cast<EglProc>(symbol);
         }
     }
     if (es2 != nullptr) {
         if (void* symbol = ::dlsym(es2, name)) {
-            return symbol;
+            return reinterpret_cast<EglProc>(symbol);
         }
     }
-    // A missing entry point used to be indistinguishable from a call that did
-    // nothing, which is how the entire ES 3.0 surface stayed dead without a line
-    // in the log. Say it once per name.
+    return nullptr;
+}
+
+void ReportMissingSymbol(const char* name, bool es1) {
     static std::mutex reported_mutex;
     static std::set<std::string> reported;
-    {
-        const std::lock_guard lock(reported_mutex);
-        if (reported.insert(name).second) {
-            ARMBAT_LOG_WARN("Armbat", "gles: entry point %s is not on this driver", name);
-        }
+    const std::lock_guard lock(reported_mutex);
+    const std::string key = (es1 ? "es1:" : "es:") + std::string(name);
+    if (reported.insert(key).second) {
+        ARMBAT_LOG_WARN("Armbat", "gles: %sentry point %s is not on this driver",
+                        es1 ? "ES1 " : "", name);
     }
+}
+
+EglProc GlSymbol(const char* name) {
+    if (EglProc symbol = FindEsSymbol(name)) {
+        return symbol;
+    }
+    ReportMissingSymbol(name, false);
+    return nullptr;
+}
+
+// Extension entry points may exist only through the driver's EGL resolver, and
+// a non-null result still requires the extension to be supported by the context.
+EglProc GlExtensionSymbol(const char* name) {
+    if (EglProc symbol = FindEsSymbol(name)) {
+        return symbol;
+    }
+    if (EglProc symbol = HostEglProcAddress(name)) {
+        return symbol;
+    }
+    ReportMissingSymbol(name, false);
     return nullptr;
 }
 
@@ -91,33 +126,74 @@ Function Gl(const char* name) {
     return reinterpret_cast<Function>(GlSymbol(name));
 }
 
+template <typename Function>
+Function GlExtension(const char* name) {
+    return reinterpret_cast<Function>(GlExtensionSymbol(name));
+}
+
+int CurrentContextVersion();
+
+bool DriverHasExtension(const char* name);
+
+// GLES 2.0 exposes program binaries only through OES when the extension is present;
+// core entry points are valid in an ES 3 context alone.
+template <typename Function>
+Function GlProgramBinaryEntry(const char* extension, const char* core) {
+    const bool es3 = CurrentContextVersion() >= 3;
+    if (!es3 && !DriverHasExtension("GL_OES_get_program_binary")) {
+        return nullptr;
+    }
+    if (es3) {
+        if (Function function = Gl<Function>(core)) {
+            return function;
+        }
+    }
+    if (!DriverHasExtension("GL_OES_get_program_binary")) {
+        return nullptr;
+    }
+    return GlExtension<Function>(extension);
+}
+
 // GLES 1.x entry points live in a different host library than the ES2 ones, and
 // the fixed-function calls below exist only there. The guest asks EGL for a 1.0
 // context, so the driver state those calls touch is the state its draw uses.
-void* Gl1Symbol(const char* name) {
+EglProc FindEs1Symbol(const char* name) {
     static void* library = dlopen("libGLESv1_CM.so", RTLD_NOW | RTLD_LOCAL);
     if (library != nullptr) {
         if (void* symbol = ::dlsym(library, name)) {
-            return symbol;
+            return reinterpret_cast<EglProc>(symbol);
         }
     }
-    // Same reasoning as above: an ES1 entry point the host library does not
-    // export silently turns the call into a no-op, and the guest state that call
-    // would have set never appears.
-    static std::mutex reported_mutex;
-    static std::set<std::string> reported;
-    {
-        const std::lock_guard lock(reported_mutex);
-        if (reported.insert(name).second) {
-            ARMBAT_LOG_WARN("Armbat", "gles: ES1 entry point %s is not on this driver", name);
-        }
+    return nullptr;
+}
+
+EglProc Gl1Symbol(const char* name) {
+    if (EglProc symbol = FindEs1Symbol(name)) {
+        return symbol;
     }
+    ReportMissingSymbol(name, true);
+    return nullptr;
+}
+
+EglProc Gl1ExtensionSymbol(const char* name) {
+    if (EglProc symbol = FindEs1Symbol(name)) {
+        return symbol;
+    }
+    if (EglProc symbol = HostEglProcAddress(name)) {
+        return symbol;
+    }
+    ReportMissingSymbol(name, true);
     return nullptr;
 }
 
 template <typename Function>
 Function Gl1(const char* name) {
     return reinterpret_cast<Function>(Gl1Symbol(name));
+}
+
+template <typename Function>
+Function Gl1Extension(const char* name) {
+    return reinterpret_cast<Function>(Gl1ExtensionSymbol(name));
 }
 
 // Client version of the EGL context that is current on this thread, or 0 when
@@ -153,17 +229,37 @@ int CurrentContextVersion() {
     return version;
 }
 
-// Major version of the current context by the driver's own words: "OpenGL ES 3.2
-// ..." where CurrentContextVersion says 2, and 1 for "OpenGL ES-CM 1.1 ...". 0
-// without a context. Cheap enough for every draw, which asking EGL is not.
+// Major version of the current context by the driver's own words. glGetString
+// costs microseconds, so the answer is cached per EGL context and thread.
+void* CurrentEglContext();
+
 int DriverContextVersion() {
+    ARMBAT_ZONE("gles.driver_version");
+    void* const context = CurrentEglContext();
+    thread_local void* cached_context = nullptr;
+    thread_local int cached_version = -1;
+    thread_local std::uint64_t cached_generation = 0;
+    if (context == nullptr) {
+        cached_context = nullptr;
+        cached_version = -1;
+        cached_generation = 0;
+        return 0;
+    }
+    const std::uint64_t generation = image::ContextGeneration();
+    if (context == cached_context && generation == cached_generation && cached_version >= 0) {
+        return cached_version;
+    }
     static const auto get_string =
         Gl<const unsigned char* (*)(unsigned int)>("glGetString");
     const char* const text =
         get_string != nullptr ? reinterpret_cast<const char*>(get_string(0x1f02 /* GL_VERSION */))
                               : nullptr;
     const char* const digit = text != nullptr ? std::strpbrk(text, "0123456789") : nullptr;
-    return digit != nullptr ? *digit - '0' : 0;
+    const int version = digit != nullptr ? *digit - '0' : 0;
+    cached_context = context;
+    cached_version = version;
+    cached_generation = generation;
+    return version;
 }
 
 // Whether the current context has an extension.
@@ -607,19 +703,66 @@ constexpr int kMaxDriverFormats = 1024;
 struct ExtensionCall {
     const char* oes;
     const char* core;
+    const char* extension;
 };
-constexpr ExtensionCall kGenerateMipmap = {"glGenerateMipmapOES", "glGenerateMipmap"};
-constexpr ExtensionCall kBlendFuncSeparate = {"glBlendFuncSeparateOES", "glBlendFuncSeparate"};
-constexpr ExtensionCall kBlendEquation = {"glBlendEquationOES", "glBlendEquation"};
+constexpr ExtensionCall kGenerateMipmap = {"glGenerateMipmapOES", "glGenerateMipmap",
+                                           "GL_OES_framebuffer_object"};
+constexpr ExtensionCall kBlendFuncSeparate = {"glBlendFuncSeparateOES", "glBlendFuncSeparate",
+                                              "GL_OES_blend_func_separate"};
+constexpr ExtensionCall kBlendEquation = {"glBlendEquationOES", "glBlendEquation",
+                                          "GL_OES_blend_subtract"};
 constexpr ExtensionCall kBlendEquationSeparate = {"glBlendEquationSeparateOES",
-                                                  "glBlendEquationSeparate"};
+                                                  "glBlendEquationSeparate",
+                                                  "GL_OES_blend_equation_separate"};
 
 // A driver error the container caused itself, held until the guest asks. Objects
 // of this live in GlesState, one per context, because the host error state is per
 // context as well.
 struct PendingGlError {
-    std::atomic<unsigned int> value{0};
+    // Four 16-bit errors in arrival order; a slot holds zero when empty.
+    std::atomic<std::uint64_t> values{0};
 };
+
+void PushGlError(PendingGlError& pending, unsigned int error) {
+    if (error == 0) {
+        return;
+    }
+    const std::uint64_t slot = static_cast<std::uint16_t>(error);
+    std::uint64_t current = pending.values.load(std::memory_order_relaxed);
+    for (;;) {
+        std::uint64_t desired = 0;
+        bool placed = false;
+        for (int shift = 0; shift < 64; shift += 16) {
+            if (((current >> shift) & 0xffffu) == 0) {
+                desired = current | (slot << shift);
+                placed = true;
+                break;
+            }
+        }
+        if (!placed) {
+            return;
+        }
+        if (pending.values.compare_exchange_weak(current, desired, std::memory_order_acq_rel,
+                                                 std::memory_order_relaxed)) {
+            return;
+        }
+    }
+}
+
+unsigned int TakeGlError(PendingGlError& pending) {
+    std::uint64_t current = pending.values.load(std::memory_order_acquire);
+    for (;;) {
+        if ((current & 0xffffu) == 0) {
+            return 0;
+        }
+        const unsigned int error = static_cast<unsigned int>(current & 0xffffu);
+        if (pending.values.compare_exchange_weak(current, current >> 16,
+                                                 std::memory_order_acq_rel,
+                                                 std::memory_order_relaxed)) {
+            return error;
+        }
+    }
+}
 
 // These two queries are the container's own. Whatever the driver reports for one
 // of them must not be picked up by the guest: a query that fails without a
@@ -637,37 +780,41 @@ void StashHostError(PendingGlError& pending) {
     if (take_error == nullptr) {
         return;
     }
-    const unsigned int error = take_error();
-    if (error == 0) {
-        return;
-    }
-    unsigned int expected = 0;
-    pending.value.compare_exchange_strong(expected, error);
+    PushGlError(pending, take_error());
 }
 
 // The host's entry point for `call` in the current context. When the driver has
 // none, the guest gets the GL error of a call that is not supported.
+bool DriverHasExtension(const char* name);
+
 template <typename Function>
 class HostExtension {
 public:
     explicit HostExtension(const ExtensionCall& call)
-        : legacy_(Gl1<Function>(call.oes)), core_(Gl<Function>(call.core)) {}
+        : legacy_(Gl1Extension<Function>(call.oes)), core_(Gl<Function>(call.core)),
+          extension_(call.extension) {}
 
     template <typename... Arguments>
     void operator()(PendingGlError& pending, Arguments... arguments) const {
-        const Function function = CurrentContextVersion() == 1 ? legacy_ : core_;
+        const bool legacy = CurrentContextVersion() == 1;
+        if (legacy && !DriverHasExtension(extension_)) {
+            StashHostError(pending);
+            PushGlError(pending, 0x0502u /* GL_INVALID_OPERATION */);
+            return;
+        }
+        const Function function = legacy ? legacy_ : core_;
         if (function != nullptr) {
             function(arguments...);
             return;
         }
         StashHostError(pending);
-        unsigned int expected = 0;
-        pending.value.compare_exchange_strong(expected, 0x0502u /* GL_INVALID_OPERATION */);
+        PushGlError(pending, 0x0502u /* GL_INVALID_OPERATION */);
     }
 
 private:
     Function legacy_;
     Function core_;
+    const char* extension_;
 };
 
 // The driver's own count, left exactly as the driver reports it: the list below
@@ -856,6 +1003,8 @@ struct GlesState {
     std::unordered_map<void*, std::uint32_t> share_groups;
 };
 
+std::shared_ptr<GlesState> g_gles_state;
+
 // Pixel store state, copied out under the state lock so a call site can compute
 // a buffer layout without holding it.
 struct PixelStore {
@@ -914,6 +1063,7 @@ unsigned int BufferBindingQuery(unsigned int target) {
 // once either is switched: an offset passes for a guest address, or a guest
 // address for an offset.
 std::uint32_t BoundBuffer(unsigned int target) {
+    ARMBAT_ZONE("gles.bound_buffer");
     static const auto get_integer = Gl<void (*)(unsigned int, int*)>("glGetIntegerv");
     const unsigned int query = BufferBindingQuery(target);
     int bound = 0;
@@ -1298,26 +1448,53 @@ std::vector<ClientArray> FixedClientArrays() {
     return arrays;
 }
 
+// GL_MAX_VERTEX_ATTRIBS belongs to the current context; the query is cached per
+// thread and EGL context because it costs more than the attribute queries.
+int MaxVertexAttribs() {
+    static const auto get_integer = Gl<void (*)(unsigned int, int*)>("glGetIntegerv");
+    void* const context = CurrentEglContext();
+    thread_local void* cached_context = nullptr;
+    thread_local int cached_limit = -1;
+    thread_local std::uint64_t cached_generation = 0;
+    if (context == nullptr) {
+        cached_context = nullptr;
+        cached_limit = -1;
+        cached_generation = 0;
+        return 0;
+    }
+    if (get_integer == nullptr) {
+        return 0;
+    }
+    const std::uint64_t generation = image::ContextGeneration();
+    if (context == cached_context && generation == cached_generation && cached_limit >= 0) {
+        return cached_limit;
+    }
+    int limit = 0;
+    get_integer(0x8869 /* GL_MAX_VERTEX_ATTRIBS */, &limit);
+    cached_context = context;
+    cached_limit = limit;
+    cached_generation = generation;
+    return limit;
+}
+
 // The client arrays of the next draw, asked of the driver: they belong to the
 // current context and its vertex array object, and a record of the guest's calls
 // can miss one after either is switched.
 std::vector<ClientArray> ClientArrays() {
+    ARMBAT_ZONE("gles.client_arrays");
     static const auto get_attrib =
         Gl<void (*)(unsigned int, unsigned int, int*)>("glGetVertexAttribiv");
     static const auto get_pointer =
         Gl<void (*)(unsigned int, unsigned int, void**)>("glGetVertexAttribPointerv");
-    static const auto get_integer = Gl<void (*)(unsigned int, int*)>("glGetIntegerv");
     std::vector<ClientArray> arrays;
     const int version = DriverContextVersion();
     if (version == 1) {
         return FixedClientArrays();
     }
-    if (version == 0 || get_attrib == nullptr || get_pointer == nullptr ||
-        get_integer == nullptr) {
+    if (version == 0 || get_attrib == nullptr || get_pointer == nullptr) {
         return arrays;
     }
-    int count = 0;
-    get_integer(0x8869 /* GL_MAX_VERTEX_ATTRIBS */, &count);
+    const int count = MaxVertexAttribs();
     for (int i = 0; i < count; ++i) {
         const auto index = static_cast<unsigned int>(i);
         int enabled = 0;
@@ -1343,8 +1520,14 @@ std::vector<ClientArray> ClientArrays() {
     return arrays;
 }
 
-// Whether the program in use has an attribute at `index`.
-bool ProgramReadsAttribute(int index) {
+// Active attribute slots of the current program, read fresh for one refused draw.
+struct ActiveAttributes {
+    bool known = false;
+    std::vector<unsigned char> slots;
+};
+
+// Host reflection of the current program; no program state is kept between draws.
+ActiveAttributes ProgramActiveAttributes() {
     static const auto get_integer = Gl<void (*)(unsigned int, int*)>("glGetIntegerv");
     static const auto get_program =
         Gl<void (*)(unsigned int, unsigned int, int*)>("glGetProgramiv");
@@ -1352,39 +1535,74 @@ bool ProgramReadsAttribute(int index) {
         Gl<void (*)(unsigned int, unsigned int, int, int*, int*, unsigned int*, char*)>(
             "glGetActiveAttrib");
     static const auto get_location = Gl<int (*)(unsigned int, const char*)>("glGetAttribLocation");
+    ActiveAttributes result;
     if (get_integer == nullptr || get_program == nullptr || get_active == nullptr ||
         get_location == nullptr) {
-        return true;
+        return result;
+    }
+    const int max_slots = MaxVertexAttribs();
+    if (max_slots <= 0) {
+        return result;
     }
     int current = 0;
     get_integer(0x8b8d /* GL_CURRENT_PROGRAM */, &current);
     if (current == 0) {
-        return true;  // a program pipeline, which is not worth taking apart here
+        return result;  // a program pipeline cannot be reduced to one active list
     }
     const auto program = static_cast<unsigned int>(current);
+    int linked = 0;
+    get_program(program, 0x8b82 /* GL_LINK_STATUS */, &linked);
+    if (linked == 0) {
+        return result;  // failed link or binary load leaves no trustworthy list
+    }
     int count = 0;
     int longest = 0;  // with the terminating zero
     get_program(program, 0x8b89 /* GL_ACTIVE_ATTRIBUTES */, &count);
     get_program(program, 0x8b8a /* GL_ACTIVE_ATTRIBUTE_MAX_LENGTH */, &longest);
-    std::vector<char> name(static_cast<std::size_t>(std::max(longest, 1)));
-    for (int i = 0; i < count; ++i) {
-        int size = 0;
-        unsigned int type = 0;
-        get_active(program, static_cast<unsigned int>(i), static_cast<int>(name.size()), nullptr,
-                   &size, &type, name.data());
-        int columns = 1;  // a matrix takes one attribute per column
-        switch (type) {
-            case 0x8b5a: case 0x8b65: case 0x8b66: columns = 2; break;  // GL_FLOAT_MAT2*
-            case 0x8b5b: case 0x8b67: case 0x8b68: columns = 3; break;  // GL_FLOAT_MAT3*
-            case 0x8b5c: case 0x8b69: case 0x8b6a: columns = 4; break;  // GL_FLOAT_MAT4*
-            default: break;
-        }
-        const int first = get_location(program, name.data());
-        if (first >= 0 && index >= first && index < first + columns * size) {
-            return true;
+    if (count < 0 || count > 4096 || longest < 0 || longest > (1 << 20) ||
+        (count > 0 && longest == 0)) {
+        return result;
+    }
+    std::vector<unsigned char> slots(static_cast<std::size_t>(max_slots), 0);
+    if (count > 0) {
+        std::vector<char> name(static_cast<std::size_t>(longest), '\0');
+        for (int i = 0; i < count; ++i) {
+            int size = 0;
+            unsigned int type = 0;
+            get_active(program, static_cast<unsigned int>(i), longest, nullptr, &size, &type,
+                       name.data());
+            int columns = 1;  // a matrix takes one attribute per column
+            switch (type) {
+                case 0x1406:  // GL_FLOAT
+                case 0x1404:  // GL_INT
+                case 0x1405:  // GL_UNSIGNED_INT
+                case 0x8b50: case 0x8b51: case 0x8b52:  // GL_FLOAT_VEC2..4
+                case 0x8b53: case 0x8b54: case 0x8b55:  // GL_INT_VEC2..4
+                case 0x8dc6: case 0x8dc7: case 0x8dc8:  // GL_UNSIGNED_INT_VEC2..4
+                    break;
+                case 0x8b5a: case 0x8b65: case 0x8b66: columns = 2; break;  // GL_FLOAT_MAT2*
+                case 0x8b5b: case 0x8b67: case 0x8b68: columns = 3; break;  // GL_FLOAT_MAT3*
+                case 0x8b5c: case 0x8b69: case 0x8b6a: columns = 4; break;  // GL_FLOAT_MAT4*
+                default:
+                    return result;  // unknown type: check every enabled array
+            }
+            if (name.size() >= 3 && std::strncmp(name.data(), "gl_", 3) == 0) {
+                continue;  // built-in inputs such as gl_VertexID take no generic slot
+            }
+            const int first = get_location(program, name.data());
+            if (first < 0 || first >= max_slots || size <= 0 ||
+                size > (max_slots - first) / columns) {
+                return result;  // incomplete reflection: check every enabled array
+            }
+            const int span = columns * size;
+            for (int offset = 0; offset < span; ++offset) {
+                slots[static_cast<std::size_t>(first + offset)] = 1;
+            }
         }
     }
-    return false;
+    result.known = true;
+    result.slots = std::move(slots);
+    return result;
 }
 
 // Whether a GLES 1.x draw samples a texture on `unit`.
@@ -1412,18 +1630,12 @@ bool UnitSamplesTexture(int unit) {
 }
 
 // A guest can leave an array enabled that the draw never reads, with a pointer
-// that is long gone: a device draws it. Asked only before a draw is refused.
-bool DrawReads(const ClientArray& array) {
-    if (array.attribute >= 0) {
-        return ProgramReadsAttribute(array.attribute);
-    }
-    return array.unit < 0 || UnitSamplesTexture(array.unit);
-}
-
-// The driver dereferences a client-side array only when the draw runs, so the
-// check belongs here, with the largest vertex index the draw can reach.
+// that is long gone: a device draws it. Reflection runs only for a refused range.
 bool ValidateDrawArrays(HleCall& call, GuestArena& arena, const std::vector<ClientArray>& arrays,
                         const char* name, std::uint64_t max_index) {
+    ARMBAT_ZONE("gles.validate_draw");
+    ActiveAttributes program;
+    bool program_ready = false;
     for (const ClientArray& array : arrays) {
         const std::size_t element = AttributeElementSize(static_cast<unsigned int>(array.type));
         if (element == 0 || array.size <= 0) {
@@ -1441,7 +1653,22 @@ bool ValidateDrawArrays(HleCall& call, GuestArena& arena, const std::vector<Clie
         const bool mapped =
             address + length <= 0xffffffffull &&
             call.Mapped(address, static_cast<std::size_t>(length)) != nullptr;
-        if (!mapped && DrawReads(array)) {
+        if (mapped) {
+            continue;
+        }
+        bool reads = true;
+        if (array.attribute < 0) {
+            reads = array.unit < 0 || UnitSamplesTexture(array.unit);
+        } else {
+            if (!program_ready) {
+                program = ProgramActiveAttributes();
+                program_ready = true;
+            }
+            reads = !program.known ||
+                    static_cast<std::size_t>(array.attribute) >= program.slots.size() ||
+                    program.slots[static_cast<std::size_t>(array.attribute)] != 0;
+        }
+        if (reads) {
             RejectBuffer(name, address, static_cast<std::size_t>(length));
             return false;
         }
@@ -1814,6 +2041,37 @@ unsigned StorageFormat(unsigned format) {
     return decoded ? 0x8058 /* GL_RGBA8 */ : format;
 }
 
+bool IsCoreStorageTarget2D(unsigned target) {
+    return target == 0x0de1 /* GL_TEXTURE_2D */ || target == 0x8513 /* GL_TEXTURE_CUBE_MAP */;
+}
+
+bool IsCoreStorageTarget3D(unsigned target) {
+    return target == 0x806f /* GL_TEXTURE_3D */ || target == 0x8c1a /* GL_TEXTURE_2D_ARRAY */;
+}
+
+// Sized formats ES 3 accepts from glTexStorage; EXT-only alpha/luminance stay out.
+bool IsCoreStorageFormat(unsigned format) {
+    switch (format) {
+        case 0x8051: case 0x8c41: case 0x8d62: case 0x8f96:  // RGB8, SRGB8, RGB565
+        case 0x8c3a: case 0x8c3d: case 0x881b: case 0x8815:  // RGB floats
+        case 0x8d7d: case 0x8d8f: case 0x8d77: case 0x8d89:
+        case 0x8d71: case 0x8d83: case 0x8058: case 0x8c43:  // RGBA8, SRGB8_ALPHA8
+        case 0x8f97: case 0x8057: case 0x8056: case 0x8059:  // RGBA snorm/packed/10_2
+        case 0x881a: case 0x8814: case 0x8d7c: case 0x8d8e:  // RGBA floats/integers
+        case 0x906f: case 0x8d76: case 0x8d88: case 0x8d70:
+        case 0x8d82: case 0x8229: case 0x8f94: case 0x822d:  // R8, R floats
+        case 0x822e: case 0x8232: case 0x8231: case 0x8234:
+        case 0x8233: case 0x8236: case 0x8235: case 0x822b:  // RG8, RG floats
+        case 0x8f95: case 0x822f: case 0x8230: case 0x8238:
+        case 0x8237: case 0x823a: case 0x8239: case 0x823c:
+        case 0x823b: case 0x81a5: case 0x81a6: case 0x8cac:  // depth formats
+        case 0x88f0: case 0x8cad:                            // packed depth/stencil
+            return true;
+        default:
+            return format >= 0x9270 && format <= 0x9279;  // ETC2/EAC core formats
+    }
+}
+
 // Four modifiers per table: the two index bits are magnitude and sign, so each
 // table holds +small, +large, -small, -large. A two-value table was both short
 // by half and had no negative arm at all, which turned every block into a
@@ -2085,6 +2343,42 @@ std::vector<std::string> DriverExtensions() {
         }
     }
     return out;
+}
+
+// Whether the current host context really supports an extension.
+bool DriverHasExtension(const char* name) {
+    const int version = CurrentContextVersion();
+    void* const context = CurrentEglContext();
+    const std::uint64_t generation = image::ContextGeneration();
+    static std::mutex cache_mutex;
+    static void* cached_context = nullptr;
+    static int cached_version = -1;
+    static std::uint64_t cached_generation = 0;
+    static std::vector<std::string> cached;
+    {
+        const std::lock_guard lock(cache_mutex);
+        if (context != nullptr && context == cached_context && version == cached_version &&
+            generation == cached_generation) {
+            return std::find(cached.begin(), cached.end(), name) != cached.end();
+        }
+    }
+    std::vector<std::string> driver = DriverExtensions();
+    const bool found = std::find(driver.begin(), driver.end(), name) != driver.end();
+    if (context != nullptr) {
+        const std::lock_guard lock(cache_mutex);
+        cached_context = context;
+        cached_version = version;
+        cached_generation = generation;
+        cached = std::move(driver);
+    }
+    return found;
+}
+
+bool HasTextureStorage3DExtension() {
+    if (!DriverHasExtension("GL_EXT_texture_storage")) {
+        return false;
+    }
+    return DriverContextVersion() >= 3 || DriverHasExtension("GL_OES_texture_3D");
 }
 
 // What the container tells the guest it supports: the core capabilities of the
@@ -2383,6 +2677,13 @@ std::string MatchPrecision(std::string source, const std::vector<UniformDecl>& d
 
 }  // namespace
 
+void QueueHostGlError(unsigned error) {
+    if (g_gles_state == nullptr) {
+        return;
+    }
+    PushGlError(g_gles_state->pending_error, error);
+}
+
 void SetGuestS3tcTextures(bool declared) {
     g_s3tc_textures.store(declared, std::memory_order_relaxed);
 }
@@ -2555,7 +2856,7 @@ std::string MissingHostExtensionCalls() {
     std::string missing;
     for (const ExtensionCall& call :
          {kGenerateMipmap, kBlendFuncSeparate, kBlendEquation, kBlendEquationSeparate}) {
-        if (Gl1Symbol(call.oes) == nullptr) {
+        if (Gl1ExtensionSymbol(call.oes) == nullptr) {
             missing += std::string(missing.empty() ? "" : ", ") + call.oes;
         }
         if (GlSymbol(call.core) == nullptr) {
@@ -2567,6 +2868,7 @@ std::string MissingHostExtensionCalls() {
 
 void RegisterGlesFunctions(HleRegistry& registry) {
     auto state = std::make_shared<GlesState>();
+    g_gles_state = state;
 
     // The mechanical entry points first. HleRegistry::Add replaces an existing
     // name, so the hand-written handlers below -- the ones whose pointers, 64-bit
@@ -2687,10 +2989,9 @@ void RegisterGlesFunctions(HleRegistry& registry) {
         // GL keeps the first error, so the older of the two is the answer.
         const unsigned int fresh = function();
         if (fresh != 0) {
-            unsigned int expected = 0;
-            state->pending_error.value.compare_exchange_strong(expected, fresh);
+            PushGlError(state->pending_error, fresh);
         }
-        call.Return(state->pending_error.value.exchange(0));
+        call.Return(TakeGlError(state->pending_error));
     });
     registry.Add("glGetIntegerv", [state](HleCall& call) {
         static const auto function = Gl<void (*)(unsigned int, int*)>("glGetIntegerv");
@@ -3713,7 +4014,8 @@ void RegisterGlesFunctions(HleRegistry& registry) {
         }
         const Buffer binary = GuestBuffer(call, call.Arg(2), static_cast<std::size_t>(length));
         if (!CheckBuffer("glProgramBinary", call.Arg(2), binary,
-                         static_cast<std::size_t>(length))) {
+                         static_cast<std::size_t>(length)) ||
+            (length > 0 && binary.bytes == nullptr)) {
             return;
         }
         function(call.Arg(0), call.Arg(1), binary.bytes, length);
@@ -3736,9 +4038,60 @@ void RegisterGlesFunctions(HleRegistry& registry) {
                 ? reinterpret_cast<unsigned int*>(call.Mapped(call.Arg(3), sizeof(unsigned int)))
                 : nullptr;
         const Buffer binary = GuestBuffer(call, call.Arg(4), static_cast<std::size_t>(size));
-        if ((call.Arg(2) != 0 && length == nullptr) || (call.Arg(3) != 0 && format == nullptr) ||
+        if (call.Arg(3) == 0 || format == nullptr ||
+            (call.Arg(2) != 0 && length == nullptr) ||
             !CheckBuffer("glGetProgramBinary", call.Arg(4), binary,
-                         static_cast<std::size_t>(size))) {
+                         static_cast<std::size_t>(size)) ||
+            (size > 0 && binary.bytes == nullptr)) {
+            return;
+        }
+        function(call.Arg(0), size, length, format, binary.bytes);
+    });
+    // GLES2 engines store and reload programs through the OES aliases; leaving
+    // them as zero-return stubs makes every cached program read as a link failure.
+    registry.Add("glProgramBinaryOES", [](HleCall& call) {
+        const auto function =
+            GlProgramBinaryEntry<void (*)(unsigned int, unsigned int, const void*, int)>(
+                "glProgramBinaryOES", "glProgramBinary");
+        if (function == nullptr) {
+            return;
+        }
+        const int length = static_cast<int>(call.Arg(3));
+        if (length < 0) {
+            return;
+        }
+        const Buffer binary = GuestBuffer(call, call.Arg(2), static_cast<std::size_t>(length));
+        if (!CheckBuffer("glProgramBinaryOES", call.Arg(2), binary,
+                         static_cast<std::size_t>(length)) ||
+            (length > 0 && binary.bytes == nullptr)) {
+            return;
+        }
+        function(call.Arg(0), call.Arg(1), binary.bytes, length);
+    });
+    registry.Add("glGetProgramBinaryOES", [](HleCall& call) {
+        const auto function =
+            GlProgramBinaryEntry<void (*)(unsigned int, int, int*, unsigned int*, void*)>(
+                "glGetProgramBinaryOES", "glGetProgramBinary");
+        if (function == nullptr) {
+            return;
+        }
+        const int size = static_cast<int>(call.Arg(1));
+        if (size < 0) {
+            return;
+        }
+        int* length = call.Arg(2) != 0
+                          ? reinterpret_cast<int*>(call.Mapped(call.Arg(2), sizeof(int)))
+                          : nullptr;
+        unsigned int* format =
+            call.Arg(3) != 0
+                ? reinterpret_cast<unsigned int*>(call.Mapped(call.Arg(3), sizeof(unsigned int)))
+                : nullptr;
+        const Buffer binary = GuestBuffer(call, call.Arg(4), static_cast<std::size_t>(size));
+        if (call.Arg(3) == 0 || format == nullptr ||
+            (call.Arg(2) != 0 && length == nullptr) ||
+            !CheckBuffer("glGetProgramBinaryOES", call.Arg(4), binary,
+                         static_cast<std::size_t>(size)) ||
+            (size > 0 && binary.bytes == nullptr)) {
             return;
         }
         function(call.Arg(0), size, length, format, binary.bytes);
@@ -4413,8 +4766,8 @@ void RegisterGlesFunctions(HleRegistry& registry) {
         if (count > 0) {
             const std::uint64_t max_index = static_cast<std::uint64_t>(first) +
                                             static_cast<std::uint64_t>(count - 1);
-            if (!ValidateDrawArrays(call, registry.Arena(), ClientArrays(), "glDrawArrays",
-                                    max_index)) {
+            const std::vector<ClientArray> arrays = ClientArrays();
+            if (!ValidateDrawArrays(call, registry.Arena(), arrays, "glDrawArrays", max_index)) {
                 return;
             }
         }
@@ -4478,8 +4831,8 @@ void RegisterGlesFunctions(HleRegistry& registry) {
             } else {
                 bounded = ScanClientIndices(call, call.Arg(3), count, call.Arg(2), &max_index);
             }
-            if (bounded && !ValidateDrawArrays(call, registry.Arena(), arrays, "glDrawElements",
-                                               max_index)) {
+            if (bounded &&
+                !ValidateDrawArrays(call, registry.Arena(), arrays, "glDrawElements", max_index)) {
                 return;
             }
         }
@@ -5394,25 +5747,76 @@ void RegisterGlesFunctions(HleRegistry& registry) {
     // guest asks for. Engines read the version string and therefore reach these
     // calls; forward them so the renderer sees the same surface as on a device.
     registry.Add("glTexStorage2D", [](HleCall& call) {
-        static const auto function =
-            Gl<void (*)(unsigned int, int, unsigned int, int, int)>("glTexStorage2D");
+        using Function = void (*)(unsigned int, int, unsigned int, int, int);
+        const unsigned target = call.Arg(0);
+        const unsigned format = StorageFormat(call.Arg(2));
+        Function function = nullptr;
+        if (DriverContextVersion() >= 3) {
+            static const auto core = Gl<Function>("glTexStorage2D");
+            function = core;
+        }
+        if (function == nullptr && DriverHasExtension("GL_EXT_texture_storage") &&
+            IsCoreStorageTarget2D(target) && IsCoreStorageFormat(format)) {
+            static const auto ext = GlExtension<Function>("glTexStorage2DEXT");
+            function = ext;
+        }
         if (function == nullptr) return;
-        function(call.Arg(0), static_cast<int>(call.Arg(1)), StorageFormat(call.Arg(2)),
+        function(target, static_cast<int>(call.Arg(1)), format,
                  static_cast<int>(call.Arg(3)), static_cast<int>(call.Arg(4)));
     });
     registry.Add("glTexStorage2DEXT", [](HleCall& call) {
-        static const auto function =
-            Gl<void (*)(unsigned int, int, unsigned int, int, int)>("glTexStorage2DEXT");
+        using Function = void (*)(unsigned int, int, unsigned int, int, int);
+        const unsigned target = call.Arg(0);
+        const unsigned format = StorageFormat(call.Arg(2));
+        Function function = nullptr;
+        if (DriverHasExtension("GL_EXT_texture_storage")) {
+            static const auto ext = GlExtension<Function>("glTexStorage2DEXT");
+            function = ext;
+        }
+        if (function == nullptr && DriverContextVersion() >= 3 &&
+            IsCoreStorageTarget2D(target) && IsCoreStorageFormat(format)) {
+            static const auto core = Gl<Function>("glTexStorage2D");
+            function = core;
+        }
         if (function == nullptr) return;
-        function(call.Arg(0), static_cast<int>(call.Arg(1)), StorageFormat(call.Arg(2)),
+        function(target, static_cast<int>(call.Arg(1)), format,
                  static_cast<int>(call.Arg(3)), static_cast<int>(call.Arg(4)));
     });
     registry.Add("glTexStorage3D", [](HleCall& call) {
-        static const auto function =
-            Gl<void (*)(unsigned int, int, unsigned int, int, int, int)>(
-                "glTexStorage3D");
+        using Function = void (*)(unsigned int, int, unsigned int, int, int, int);
+        const unsigned target = call.Arg(0);
+        const unsigned format = call.Arg(2);
+        Function function = nullptr;
+        if (DriverContextVersion() >= 3) {
+            static const auto core = Gl<Function>("glTexStorage3D");
+            function = core;
+        }
+        if (function == nullptr && IsCoreStorageTarget3D(target) &&
+            IsCoreStorageFormat(format) && HasTextureStorage3DExtension()) {
+            static const auto ext = GlExtension<Function>("glTexStorage3DEXT");
+            function = ext;
+        }
         if (function == nullptr) return;
-        function(call.Arg(0), static_cast<int>(call.Arg(1)), call.Arg(2),
+        function(target, static_cast<int>(call.Arg(1)), format,
+                 static_cast<int>(call.Arg(3)), static_cast<int>(call.Arg(4)),
+                 static_cast<int>(call.Arg(5)));
+    });
+    registry.Add("glTexStorage3DEXT", [](HleCall& call) {
+        using Function = void (*)(unsigned int, int, unsigned int, int, int, int);
+        const unsigned target = call.Arg(0);
+        const unsigned format = call.Arg(2);
+        Function function = nullptr;
+        if (HasTextureStorage3DExtension()) {
+            static const auto ext = GlExtension<Function>("glTexStorage3DEXT");
+            function = ext;
+        }
+        if (function == nullptr && DriverContextVersion() >= 3 &&
+            IsCoreStorageTarget3D(target) && IsCoreStorageFormat(format)) {
+            static const auto core = Gl<Function>("glTexStorage3D");
+            function = core;
+        }
+        if (function == nullptr) return;
+        function(target, static_cast<int>(call.Arg(1)), format,
                  static_cast<int>(call.Arg(3)), static_cast<int>(call.Arg(4)),
                  static_cast<int>(call.Arg(5)));
     });
@@ -6213,9 +6617,13 @@ void RegisterGlesFunctions(HleRegistry& registry) {
     // pointer over. Without these the shim exports the entry point, the call
     // succeeds, and the engine binds object zero because no name was written.
     {
-        const auto add_name_array = [&registry](const char* gen_name, const char* del_name) {
-            const auto gen = Gl<void (*)(int, unsigned int*)>(gen_name);
-            const auto del = Gl<void (*)(int, const unsigned int*)>(del_name);
+        const auto add_name_array = [&registry](const char* gen_name, const char* del_name,
+                                                 const char* host_gen = nullptr,
+                                                 const char* host_del = nullptr) {
+            const auto gen = Gl<void (*)(int, unsigned int*)>(host_gen != nullptr ? host_gen
+                                                                                   : gen_name);
+            const auto del = Gl<void (*)(int, const unsigned int*)>(host_del != nullptr ? host_del
+                                                                                         : del_name);
             const std::string gen_id = gen_name;
             const std::string del_id = del_name;
             registry.Add(gen_name, [gen, gen_id](HleCall& call) {
@@ -6250,10 +6658,17 @@ void RegisterGlesFunctions(HleRegistry& registry) {
             });
         };
         add_name_array("glGenVertexArrays", "glDeleteVertexArrays");
+        // OES/EXT aliases are what ES 2 engines call; left stubbed they never
+        // write a name and every object collapses onto zero.
+        add_name_array("glGenVertexArraysOES", "glDeleteVertexArraysOES",
+                       "glGenVertexArrays", "glDeleteVertexArrays");
         add_name_array("glGenSamplers", "glDeleteSamplers");
         add_name_array("glGenQueries", "glDeleteQueries");
+        add_name_array("glGenQueriesEXT", "glDeleteQueriesEXT", "glGenQueries", "glDeleteQueries");
         add_name_array("glGenTransformFeedbacks", "glDeleteTransformFeedbacks");
         add_name_array("glGenProgramPipelines", "glDeleteProgramPipelines");
+        add_name_array("glGenProgramPipelinesEXT", "glDeleteProgramPipelinesEXT",
+                       "glGenProgramPipelines", "glDeleteProgramPipelines");
     }
 
     // Unity 5 skins on ES 3 with transform feedback: a vertex pass writes the

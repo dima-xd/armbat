@@ -447,9 +447,13 @@ internal object GuestNatives {
      */
     external fun s3tcTextures(declared: Boolean)
 
+    /** Enables glFrame diagnostics; opt-in, debug only, and may affect performance. */
+    external fun frameDiagnostics(enabled: Boolean)
+
     /**
      * How the finished frame reaches the panel: zero leaves it exactly as the
-     * guest drew it, one sharpens it, two runs SMAA over it (see GuestImage).
+     * guest drew it, one sharpens it, two runs SMAA over it, three runs the
+     * xBRZ corner blend (see GuestImage).
      * Called before the guest starts, because the native side reads it when the
      * guest's context is created.
      *

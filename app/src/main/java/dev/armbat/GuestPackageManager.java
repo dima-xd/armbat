@@ -56,14 +56,17 @@ final class GuestPackageManager extends PackageManager {
     private volatile ArchiveComponents archiveComponents;
     /** Whether this archive is shown the phone's Google Services Framework. */
     private final boolean servicesFrameworkShown;
+    /** Downloaded microG packages, or null while microG is not installed. */
+    private final MicroGPackages microG;
 
     @SuppressWarnings("deprecation")
     GuestPackageManager(PackageManager base, ApplicationInfo archive, String archivePath,
                         android.content.res.Resources archiveResources, String nativeLibraryDir,
                         Supplier<String> dataDir, String hostPackage,
-                        boolean servicesFrameworkShown) {
+                        boolean servicesFrameworkShown, MicroGPackages microG) {
         this.base = base;
         this.servicesFrameworkShown = servicesFrameworkShown;
+        this.microG = microG;
         this.archive = archive;
         this.archivePath = archivePath;
         this.archiveResources = archiveResources;
@@ -161,7 +164,14 @@ final class GuestPackageManager extends PackageManager {
             "com.google.android.gsf.login",
     };
 
-    boolean isAbsentPackage(String packageName) {
+    private boolean isMicroG(String packageName) {
+        return microG != null && microG.has(packageName);
+    }
+
+    public boolean isAbsentPackage(String packageName) {
+        if (isMicroG(packageName)) {
+            return false;
+        }
         // The one exception is the user's, per archive: see GuestServicesFramework.
         if (servicesFrameworkShown && GuestServicesFramework.PACKAGE.equals(packageName)) {
             return false;
@@ -319,6 +329,9 @@ final class GuestPackageManager extends PackageManager {
         if (isAbsentPackage(packageName)) {
             throw new NameNotFoundException(packageName + " is not installed");
         }
+        if (isMicroG(packageName)) {
+            return microG.applicationInfo(packageName, flags);
+        }
         if (isArchivePackage(packageName)) {
             return archiveApplicationInfo(flags);
         }
@@ -330,6 +343,9 @@ final class GuestPackageManager extends PackageManager {
             throws NameNotFoundException {
         if (isAbsentPackage(packageName)) {
             throw new NameNotFoundException(packageName + " is not installed");
+        }
+        if (isMicroG(packageName)) {
+            return microG.packageInfo(packageName, flags);
         }
         if (isArchivePackage(packageName)) {
             // The answer is parsed out of the archive, never taken from the
@@ -475,6 +491,11 @@ final class GuestPackageManager extends PackageManager {
         if (holdsLegacyStorage(arg0, arg1)) {
             return PackageManager.PERMISSION_GRANTED;
         }
+        if (isMicroG(arg1)) {
+            return microG.requestsPermission(arg1, arg0)
+                    ? PackageManager.PERMISSION_GRANTED
+                    : base.checkPermission(arg0, hostPackage);
+        }
         return isArchivePackage(arg1)
                 ? archivedPermission(arg0)
                 : base.checkPermission(arg0, arg1);
@@ -569,6 +590,17 @@ final class GuestPackageManager extends PackageManager {
      */
     @Override
     public int checkSignatures(java.lang.String arg0, java.lang.String arg1) {
+        if (isMicroG(arg0) || isMicroG(arg1)) {
+            if (arg0 != null && arg0.equals(arg1)) {
+                return SIGNATURE_MATCH;
+            }
+            final android.content.pm.Signature[] first = packageSignatures(arg0);
+            final android.content.pm.Signature[] second = packageSignatures(arg1);
+            if (first == null || second == null) {
+                return SIGNATURE_UNKNOWN_PACKAGE;
+            }
+            return sameSignatures(first, second) ? SIGNATURE_MATCH : SIGNATURE_NO_MATCH;
+        }
         final boolean first = isArchivePackage(arg0);
         final boolean second = isArchivePackage(arg1);
         if (!first && !second) {
@@ -615,6 +647,41 @@ final class GuestPackageManager extends PackageManager {
      * question about the guest's own package needs them, and a check that runs
      * in a loop would otherwise parse the archive each time.
      */
+    private android.content.pm.Signature[] packageSignatures(String packageName) {
+        if (isArchivePackage(packageName)) {
+            return archiveSignatures();
+        }
+        if (isMicroG(packageName)) {
+            return microG.signatures(packageName);
+        }
+        try {
+            PackageInfo info = base.getPackageInfo(packageName, PackageManager.GET_SIGNATURES);
+            return info == null ? null : info.signatures;
+        } catch (NameNotFoundException error) {
+            return null;
+        }
+    }
+
+    private static boolean sameSignatures(android.content.pm.Signature[] first,
+                                          android.content.pm.Signature[] second) {
+        if (first.length != second.length) {
+            return false;
+        }
+        for (android.content.pm.Signature one : first) {
+            boolean found = false;
+            for (android.content.pm.Signature two : second) {
+                if (one.equals(two)) {
+                    found = true;
+                    break;
+                }
+            }
+            if (!found) {
+                return false;
+            }
+        }
+        return true;
+    }
+
     private android.content.pm.Signature[] archiveSignatures() {
         if (archiveSignatureCache != null) {
             return archiveSignatureCache;
@@ -719,6 +786,11 @@ final class GuestPackageManager extends PackageManager {
 
     @Override
     public android.content.pm.ActivityInfo getActivityInfo(android.content.ComponentName arg0, int arg1) throws android.content.pm.PackageManager.NameNotFoundException {
+        if (arg0 != null && isMicroG(arg0.getPackageName())) {
+            android.content.pm.ActivityInfo found = microG.findActivity(arg0, arg1);
+            if (found != null) return found;
+            throw new NameNotFoundException(arg0.toString());
+        }
         android.content.pm.ActivityInfo declared =
                 components().find(components().getActivities(), arg0, arg1);
         if (declared != null) {
@@ -827,6 +899,9 @@ final class GuestPackageManager extends PackageManager {
 
     @Override
     public java.lang.CharSequence getApplicationLabel(android.content.pm.ApplicationInfo arg0) {
+        if (arg0 != null && isMicroG(arg0.packageName)) {
+            return microG.label(arg0.packageName);
+        }
         return base.getApplicationLabel(arg0);
     }
 
@@ -865,12 +940,43 @@ final class GuestPackageManager extends PackageManager {
 
     @Override
     public java.util.List<android.content.pm.ApplicationInfo> getInstalledApplications(int arg0) {
-        return base.getInstalledApplications(arg0);
+        java.util.List<android.content.pm.ApplicationInfo> platform =
+                base.getInstalledApplications(arg0);
+        if (microG == null) {
+            return platform;
+        }
+        java.util.List<android.content.pm.ApplicationInfo> found = new java.util.ArrayList<>();
+        if (platform != null) {
+            for (android.content.pm.ApplicationInfo info : platform) {
+                if (!isMicroG(info.packageName)) {
+                    found.add(info);
+                }
+            }
+        }
+        for (String name : microG.getPackageNames()) {
+            found.add(microG.applicationInfo(name, arg0));
+        }
+        return found;
     }
 
     @Override
     public java.util.List<android.content.pm.PackageInfo> getInstalledPackages(int arg0) {
-        return base.getInstalledPackages(arg0);
+        java.util.List<android.content.pm.PackageInfo> platform = base.getInstalledPackages(arg0);
+        if (microG == null) {
+            return platform;
+        }
+        java.util.List<android.content.pm.PackageInfo> found = new java.util.ArrayList<>();
+        if (platform != null) {
+            for (android.content.pm.PackageInfo info : platform) {
+                if (!isMicroG(info.packageName)) {
+                    found.add(info);
+                }
+            }
+        }
+        for (String name : microG.getPackageNames()) {
+            found.add(microG.packageInfo(name, arg0));
+        }
+        return found;
     }
 
     @Override
@@ -882,7 +988,7 @@ final class GuestPackageManager extends PackageManager {
         // down from onStart. A package installed from outside a store has no
         // installer, which is the answer the platform itself gives, and the one
         // every caller already handles.
-        if (isArchivePackage(arg0)) {
+        if (isArchivePackage(arg0) || isMicroG(arg0)) {
             return null;
         }
         return base.getInstallerPackageName(arg0);
@@ -938,11 +1044,17 @@ final class GuestPackageManager extends PackageManager {
 
     @Override
     public int[] getPackageGids(java.lang.String arg0) throws android.content.pm.PackageManager.NameNotFoundException {
+        if (isMicroG(arg0)) {
+            return base.getPackageGids(hostPackage);
+        }
         return base.getPackageGids(isArchivePackage(arg0) ? hostPackage : arg0);
     }
 
     @Override
     public int[] getPackageGids(java.lang.String arg0, int arg1) throws android.content.pm.PackageManager.NameNotFoundException {
+        if (isMicroG(arg0)) {
+            return base.getPackageGids(hostPackage, arg1);
+        }
         return base.getPackageGids(isArchivePackage(arg0) ? hostPackage : arg0, arg1);
     }
 
@@ -958,15 +1070,29 @@ final class GuestPackageManager extends PackageManager {
 
     @Override
     public int getPackageUid(java.lang.String arg0, int arg1) throws android.content.pm.PackageManager.NameNotFoundException {
+        if (isMicroG(arg0)) {
+            return base.getPackageUid(hostPackage, arg1);
+        }
         return base.getPackageUid(isArchivePackage(arg0) ? hostPackage : arg0, arg1);
     }
 
     @Override
     public java.lang.String[] getPackagesForUid(int arg0) {
-        if (isArchiveUid(arg0)) {
-            return new String[] {archive.packageName};
+        java.lang.String[] platform = base.getPackagesForUid(arg0);
+        if (!isArchiveUid(arg0)) {
+            return platform;
         }
-        return base.getPackagesForUid(arg0);
+        java.util.LinkedHashSet<String> names = new java.util.LinkedHashSet<>();
+        if (archive != null && archive.packageName != null) {
+            names.add(archive.packageName);
+        }
+        if (microG != null) {
+            names.addAll(microG.getPackageNames());
+        }
+        if (platform != null) {
+            java.util.Collections.addAll(names, platform);
+        }
+        return names.isEmpty() ? platform : names.toArray(new String[0]);
     }
 
     @Override
@@ -993,6 +1119,12 @@ final class GuestPackageManager extends PackageManager {
                     }
                 }
             }
+            if (microG != null) {
+                android.content.pm.PermissionInfo hosted = microG.declaredPermission(arg0);
+                if (hosted != null) {
+                    return permissionInfo(hosted, arg1);
+                }
+            }
             throw missing;
         }
     }
@@ -1009,6 +1141,11 @@ final class GuestPackageManager extends PackageManager {
 
     @Override
     public android.content.pm.ProviderInfo getProviderInfo(android.content.ComponentName arg0, int arg1) throws android.content.pm.PackageManager.NameNotFoundException {
+        if (arg0 != null && isMicroG(arg0.getPackageName())) {
+            android.content.pm.ProviderInfo found = microG.findProvider(arg0, arg1);
+            if (found != null) return found;
+            throw new NameNotFoundException(arg0.toString());
+        }
         android.content.pm.ProviderInfo declared =
                 components().find(components().getProviders(), arg0, arg1);
         if (declared != null) {
@@ -1019,6 +1156,11 @@ final class GuestPackageManager extends PackageManager {
 
     @Override
     public android.content.pm.ActivityInfo getReceiverInfo(android.content.ComponentName arg0, int arg1) throws android.content.pm.PackageManager.NameNotFoundException {
+        if (arg0 != null && isMicroG(arg0.getPackageName())) {
+            android.content.pm.ActivityInfo found = microG.findReceiver(arg0, arg1);
+            if (found != null) return found;
+            throw new NameNotFoundException(arg0.toString());
+        }
         android.content.pm.ActivityInfo declared =
                 components().find(components().getReceivers(), arg0, arg1);
         if (declared != null) {
@@ -1037,6 +1179,11 @@ final class GuestPackageManager extends PackageManager {
      */
     @Override
     public android.content.res.Resources getResourcesForActivity(android.content.ComponentName arg0) throws android.content.pm.PackageManager.NameNotFoundException {
+        if (arg0 != null && isMicroG(arg0.getPackageName())) {
+            android.content.res.Resources found = microG.resources(arg0.getPackageName());
+            if (found != null) return found;
+            throw new NameNotFoundException(arg0.getPackageName());
+        }
         if (archiveResources != null && arg0 != null && isArchivePackage(arg0.getPackageName())) {
             return archiveResources;
         }
@@ -1045,6 +1192,11 @@ final class GuestPackageManager extends PackageManager {
 
     @Override
     public android.content.res.Resources getResourcesForApplication(android.content.pm.ApplicationInfo arg0) throws android.content.pm.PackageManager.NameNotFoundException {
+        if (arg0 != null && isMicroG(arg0.packageName)) {
+            android.content.res.Resources found = microG.resources(arg0.packageName);
+            if (found != null) return found;
+            throw new NameNotFoundException(arg0.packageName);
+        }
         if (archiveResources != null && arg0 != null && (isArchivePackage(arg0.packageName)
                 || (archivePath != null && (archivePath.equals(arg0.sourceDir)
                 || archivePath.equals(arg0.publicSourceDir))))) {
@@ -1055,6 +1207,11 @@ final class GuestPackageManager extends PackageManager {
 
     @Override
     public android.content.res.Resources getResourcesForApplication(java.lang.String arg0) throws android.content.pm.PackageManager.NameNotFoundException {
+        if (isMicroG(arg0)) {
+            android.content.res.Resources found = microG.resources(arg0);
+            if (found != null) return found;
+            throw new NameNotFoundException(arg0);
+        }
         if (archiveResources != null && isArchivePackage(arg0)) {
             return archiveResources;
         }
@@ -1063,6 +1220,11 @@ final class GuestPackageManager extends PackageManager {
 
     @Override
     public android.content.pm.ServiceInfo getServiceInfo(android.content.ComponentName arg0, int arg1) throws android.content.pm.PackageManager.NameNotFoundException {
+        if (arg0 != null && isMicroG(arg0.getPackageName())) {
+            android.content.pm.ServiceInfo found = microG.findService(arg0, arg1);
+            if (found != null) return found;
+            throw new NameNotFoundException(arg0.toString());
+        }
         android.content.pm.ServiceInfo declared =
                 components().find(components().getServices(), arg0, arg1);
         if (declared != null) {
@@ -1141,28 +1303,62 @@ final class GuestPackageManager extends PackageManager {
         return base.isSafeMode();
     }
 
+    private static String resolvePackage(android.content.pm.ResolveInfo info) {
+        if (info == null) return null;
+        if (info.serviceInfo != null) return info.serviceInfo.packageName;
+        if (info.activityInfo != null) return info.activityInfo.packageName;
+        if (info.providerInfo != null) return info.providerInfo.packageName;
+        return null;
+    }
+
+    private java.util.List<android.content.pm.ResolveInfo> withoutMicroG(
+            java.util.List<android.content.pm.ResolveInfo> platform) {
+        if (microG == null || platform == null) return platform;
+        java.util.List<android.content.pm.ResolveInfo> kept = new java.util.ArrayList<>();
+        for (android.content.pm.ResolveInfo info : platform) {
+            if (!isMicroG(resolvePackage(info))) kept.add(info);
+        }
+        return kept;
+    }
+
     @Override
     public java.util.List<android.content.pm.ResolveInfo> queryBroadcastReceivers(android.content.Intent arg0, int arg1) {
         // Nothing delivers a broadcast to these receivers; getPackageInfo has
         // always listed them, and the queries agree with it.
+        if (microG != null && microG.targets(arg0)) {
+            return microG.queryReceivers(arg0, arg1);
+        }
         if (targetsArchive(arg0)) {
             return components().query(components().getReceivers(), arg0, arg1);
         }
         java.util.List<android.content.pm.ResolveInfo> platform =
-                base.queryBroadcastReceivers(arg0, arg1);
-        return namesNoPackage(arg0)
-                ? withArchive(platform, components().query(components().getReceivers(), arg0, arg1))
-                : platform;
+                withoutMicroG(base.queryBroadcastReceivers(arg0, arg1));
+        if (namesNoPackage(arg0)) {
+            java.util.List<android.content.pm.ResolveInfo> extra = new java.util.ArrayList<>(
+                    components().query(components().getReceivers(), arg0, arg1));
+            if (microG != null) extra.addAll(microG.queryReceivers(arg0, arg1));
+            return withArchive(platform, extra);
+        }
+        return platform;
     }
 
     @Override
     public java.util.List<android.content.pm.ProviderInfo> queryContentProviders(java.lang.String arg0, int arg1, int arg2) {
         java.util.List<android.content.pm.ProviderInfo> platform = base.queryContentProviders(arg0, arg1, arg2);
+        if (microG != null && platform != null) {
+            java.util.List<android.content.pm.ProviderInfo> kept = new java.util.ArrayList<>();
+            for (android.content.pm.ProviderInfo info : platform) {
+                if (!isMicroG(info.packageName)) kept.add(info);
+            }
+            platform = kept;
+        }
         // The uid counts only next to a process name; null asks for every provider.
         if (arg0 != null && arg1 != android.os.Process.myUid()) {
             return platform;
         }
-        java.util.List<android.content.pm.ProviderInfo> archived = components().providers(arg0, arg2);
+        java.util.List<android.content.pm.ProviderInfo> archived = new java.util.ArrayList<>(
+                components().providers(arg0, arg2));
+        if (microG != null) archived.addAll(microG.queryContentProviders(arg0, arg2));
         if (archived.isEmpty()) {
             return platform;
         }
@@ -1183,6 +1379,9 @@ final class GuestPackageManager extends PackageManager {
     @Override
     public java.util.List<android.content.pm.ResolveInfo> queryIntentActivities(android.content.Intent arg0, int arg1) {
         // The container hosts the archive's activities (GuestLauncher.startGuestActivity).
+        if (microG != null && microG.targets(arg0)) {
+            return microG.queryActivities(arg0, arg1);
+        }
         if (targetsArchive(arg0)) {
             return components().query(components().getActivities(), arg0, arg1);
         }
@@ -1190,12 +1389,12 @@ final class GuestPackageManager extends PackageManager {
                 ? components().query(components().getActivities(), arg0, arg1)
                 : java.util.Collections.emptyList();
         if (archived.isEmpty()) {
-            return base.queryIntentActivities(arg0, arg1);
+            return withoutMicroG(base.queryIntentActivities(arg0, arg1));
         }
         // isDefault counts in the order, but the platform leaves it out of the
         // answer it parcels: the filter that matched still tells.
-        java.util.List<android.content.pm.ResolveInfo> platform =
-                base.queryIntentActivities(arg0, arg1 | GET_RESOLVED_FILTER);
+        java.util.List<android.content.pm.ResolveInfo> platform = withoutMicroG(
+                base.queryIntentActivities(arg0, arg1 | GET_RESOLVED_FILTER));
         for (android.content.pm.ResolveInfo info : platform) {
             info.isDefault = info.filter != null
                     && info.filter.hasCategory(android.content.Intent.CATEGORY_DEFAULT);
@@ -1213,27 +1412,42 @@ final class GuestPackageManager extends PackageManager {
 
     @Override
     public java.util.List<android.content.pm.ResolveInfo> queryIntentContentProviders(android.content.Intent arg0, int arg1) {
+        if (microG != null && microG.targets(arg0)) {
+            return microG.queryProviders(arg0, arg1);
+        }
         if (targetsArchive(arg0)) {
             return components().query(components().getProviders(), arg0, arg1);
         }
         java.util.List<android.content.pm.ResolveInfo> platform =
-                base.queryIntentContentProviders(arg0, arg1);
-        return namesNoPackage(arg0)
-                ? withArchive(platform, components().query(components().getProviders(), arg0, arg1))
-                : platform;
+                withoutMicroG(base.queryIntentContentProviders(arg0, arg1));
+        if (namesNoPackage(arg0)) {
+            java.util.List<android.content.pm.ResolveInfo> extra = new java.util.ArrayList<>(
+                    components().query(components().getProviders(), arg0, arg1));
+            if (microG != null) extra.addAll(microG.queryProviders(arg0, arg1));
+            return withArchive(platform, extra);
+        }
+        return platform;
     }
 
     @Override
     public java.util.List<android.content.pm.ResolveInfo> queryIntentServices(android.content.Intent arg0, int arg1) {
         // The container starts no service of the archive's (see GuestLauncher's
         // refuseService); getPackageInfo has always listed them all the same.
+        if (microG != null && microG.targets(arg0)) {
+            return microG.queryServices(arg0, arg1);
+        }
         if (targetsArchive(arg0)) {
             return components().query(components().getServices(), arg0, arg1);
         }
-        java.util.List<android.content.pm.ResolveInfo> platform = base.queryIntentServices(arg0, arg1);
-        return namesNoPackage(arg0)
-                ? withArchive(platform, components().query(components().getServices(), arg0, arg1))
-                : platform;
+        java.util.List<android.content.pm.ResolveInfo> platform =
+                withoutMicroG(base.queryIntentServices(arg0, arg1));
+        if (namesNoPackage(arg0)) {
+            java.util.List<android.content.pm.ResolveInfo> extra = new java.util.ArrayList<>(
+                    components().query(components().getServices(), arg0, arg1));
+            if (microG != null) extra.addAll(microG.queryServices(arg0, arg1));
+            return withArchive(platform, extra);
+        }
+        return platform;
     }
 
     @Override
@@ -1277,6 +1491,15 @@ final class GuestPackageManager extends PackageManager {
 
     @Override
     public android.content.pm.ResolveInfo resolveActivity(android.content.Intent arg0, int arg1) {
+        if (microG != null && microG.targets(arg0)) {
+            java.util.List<android.content.pm.ResolveInfo> found = microG.queryActivities(arg0, arg1);
+            if (found.size() == 1 || (found.size() > 1
+                    && (found.get(0).priority != found.get(1).priority
+                    || found.get(0).isDefault != found.get(1).isDefault))) {
+                return found.get(0);
+            }
+            return null;
+        }
         android.content.pm.ActivityInfo declared = explicitArchiveActivity(arg0, arg1);
         if (declared != null) {
             android.content.pm.ResolveInfo info = new android.content.pm.ResolveInfo();
@@ -1305,22 +1528,35 @@ final class GuestPackageManager extends PackageManager {
         // The archive's providers are hosted in this process (GuestContentProviders)
         // and its resolver answers their authorities first; so does this.
         android.content.pm.ProviderInfo declared = components().provider(arg0, arg1);
-        return declared != null ? declared : base.resolveContentProvider(arg0, arg1);
+        if (declared != null) {
+            return declared;
+        }
+        if (microG != null) {
+            android.content.pm.ProviderInfo hosted = microG.provider(arg0, arg1);
+            if (hosted != null) return hosted;
+        }
+        return base.resolveContentProvider(arg0, arg1);
     }
 
     @Override
     public android.content.pm.ResolveInfo resolveService(android.content.Intent arg0, int arg1) {
         // The platform answers the first service its query finds.
+        if (microG != null && microG.targets(arg0)) {
+            java.util.List<android.content.pm.ResolveInfo> found = microG.queryServices(arg0, arg1);
+            return found.isEmpty() ? null : found.get(0);
+        }
         if (targetsArchive(arg0)) {
             java.util.List<android.content.pm.ResolveInfo> found =
                     components().query(components().getServices(), arg0, arg1);
             return found.isEmpty() ? null : found.get(0);
         }
         if (namesNoPackage(arg0)) {
-            java.util.List<android.content.pm.ResolveInfo> archived =
-                    components().query(components().getServices(), arg0, arg1);
-            if (!archived.isEmpty()) {
-                return withArchive(base.queryIntentServices(arg0, arg1), archived).get(0);
+            java.util.List<android.content.pm.ResolveInfo> extra = new java.util.ArrayList<>(
+                    components().query(components().getServices(), arg0, arg1));
+            if (microG != null) extra.addAll(microG.queryServices(arg0, arg1));
+            if (!extra.isEmpty()) {
+                return withArchive(
+                        withoutMicroG(base.queryIntentServices(arg0, arg1)), extra).get(0);
             }
         }
         return base.resolveService(arg0, arg1);

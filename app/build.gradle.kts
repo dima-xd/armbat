@@ -33,8 +33,8 @@ android {
         applicationId = "dev.armbat"
         minSdk = 31
         targetSdk = 36
-        versionCode = 9
-        versionName = "0.2.2"
+        versionCode = 10
+        versionName = "0.3.0"
         ndk {
             abiFilters += "arm64-v8a"
         }
@@ -89,6 +89,10 @@ android {
         // The update channel and the commit a nightly was built from reach the
         // application through BuildConfig.
         buildConfig = true
+    }
+
+    testOptions {
+        unitTests.isReturnDefaultValues = true
     }
 
     // The container's android.app.NativeActivity is compiled and dexed on its own
@@ -185,6 +189,8 @@ dependencies {
     // debuggable (anti-cheat kills debuggable processes), so the hidden API
     // policy has to be lifted from inside the process instead.
     implementation("org.lsposed.hiddenapibypass:hiddenapibypass:6.2")
+    implementation("androidx.work:work-runtime-ktx:2.12.0")
+    implementation("com.squareup.okhttp3:okhttp:4.12.0")
     testImplementation("junit:junit:4.13.2")
 }
 

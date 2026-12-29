@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <atomic>
 #include <climits>
+#include <condition_variable>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -15,6 +16,7 @@
 #include <unordered_map>
 
 #include "armbat/a32_machine.h"
+#include "armbat/frame_diagnostics.h"
 #include "armbat/guest_arena.h"
 #include "armbat/guest_memory.h"
 #include "armbat/log.h"
@@ -217,8 +219,52 @@ std::byte* HleCall::Mapped(std::uint32_t address, std::size_t length) {
     return reinterpret_cast<std::byte*>(arena_.Ptr(address));
 }
 
+struct HleRegistry::DispatchGate {
+    std::mutex mutex;
+    std::condition_variable idle;
+    unsigned active = 0;
+    bool closed = false;
+
+    bool Enter() {
+        const std::lock_guard lock(mutex);
+        if (closed) {
+            return false;
+        }
+        ++active;
+        return true;
+    }
+
+    void Leave() {
+        {
+            const std::lock_guard lock(mutex);
+            --active;
+        }
+        idle.notify_all();
+    }
+
+    void CloseAndWait() {
+        std::unique_lock lock(mutex);
+        closed = true;
+        idle.wait(lock, [this] { return active == 0; });
+    }
+};
+
 HleRegistry::HleRegistry(A32Machine& machine, GuestArena& arena, std::uint32_t stub_base)
-    : machine_(machine), arena_(arena), stub_base_(stub_base) {}
+    : machine_(machine),
+      arena_(arena),
+      stub_base_(stub_base),
+      dispatch_gate_(std::make_shared<DispatchGate>()) {}
+
+HleRegistry::~HleRegistry() {
+    CloseDispatch();
+    ShutdownOpensles(*this);
+}
+
+void HleRegistry::CloseDispatch() {
+    if (dispatch_gate_ != nullptr) {
+        dispatch_gate_->CloseAndWait();
+    }
+}
 
 void HleRegistry::Add(std::string name, HleFunction function) {
     const auto existing = by_name_.find(name);
@@ -403,7 +449,15 @@ bool HleRegistry::Prepare(std::string* error) {
     }
 
     if (!handler_installed_) {
-        machine_.AddSvcHandler([this](std::uint32_t svc, A32Machine& machine) {
+        const std::shared_ptr<DispatchGate> gate = dispatch_gate_;
+        machine_.AddSvcHandler([this, gate](std::uint32_t svc, A32Machine& machine) {
+            if (!gate->Enter()) {
+                return false;
+            }
+            struct Depart {
+                DispatchGate* gate;
+                ~Depart() { gate->Leave(); }
+            } depart{gate.get()};
             return Dispatch(svc, machine);
         });
         handler_installed_ = true;
@@ -603,16 +657,13 @@ bool HleRegistry::Dispatch(std::uint32_t svc, A32Machine& machine) {
 }
 
 bool HleRegistry::DispatchIndex(std::uint32_t index, A32Machine& machine) {
-#if defined(ARMBAT_TRACY)
-    // One zone per platform call, named after the import. Graphics entry points
-    // run thousands of times per frame and the call census already covers them
-    // by name, so they are left out: a zone each would bury the timeline.
     const std::string& hle_name = names_[index];
     const bool graphics = hle_name.rfind("gl", 0) == 0 || hle_name.rfind("egl", 0) == 0;
-    ARMBAT_ZONE_IF("hle", !graphics);
-    if (!graphics) {
-        ARMBAT_ZONE_RENAME_IF(armbat_zone, hle_name.c_str(), hle_name.size());
-    }
+#if defined(ARMBAT_TRACY)
+    // One zone per platform call, named after the import; graphics calls are
+    // included so the GL/EGL stream appears on the timeline.
+    ARMBAT_ZONE_IF("hle", true);
+    ARMBAT_ZONE_RENAME_IF(armbat_zone, hle_name.c_str(), hle_name.size());
 #endif
     HleCall call(machine, arena_);
     last_index_.store(index, std::memory_order_relaxed);
@@ -622,8 +673,19 @@ bool HleRegistry::DispatchIndex(std::uint32_t index, A32Machine& machine) {
     Record(index, machine.Reg(14), false);
     machine.SetHleCall(names_[index].c_str());
     CensusCall(index);
+    const bool watch = graphics && frame::HleTraceEnabled() &&
+                       hle_name != "glGetError" && hle_name != "eglGetError";
+    std::uint32_t watched[8] = {};
+    if (watch) {
+        for (std::size_t i = 0; i < 8; ++i) {
+            watched[i] = call.Arg(i);
+        }
+    }
     functions_[index](call);
     machine.SetHleCall(nullptr);
+    if (watch) {
+        frame::ObserveGraphicsCall(hle_name.c_str(), watched, 8, call.Arg(0));
+    }
     return true;
 }
 
