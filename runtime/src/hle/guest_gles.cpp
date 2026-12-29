@@ -3001,7 +3001,7 @@ void RioPadFrame(std::byte* raw) {
 // ---- revival: how full the streets are -------------------------------------
 // files/rio_budget: no file or 0 = 100, 1 to 150 = that much, nothing changes by itself any more (his wish, 28 Dec) (50 = middle, 100 = full, 150 = crowded), below 0 = the game's own limits.
 RioBudget rio_budget;
-std::atomic<int> rio_budget_fixed{0};
+std::atomic<int> rio_budget_fixed{0}, rio_budget_cars{0};     // a second number in the file = the cars, else they go by the first; 1 = nobody
 std::atomic<float> rio_budget_level{0.5f};
 std::string RioClockPath();
 std::string RioFile(const char* name);
@@ -3033,12 +3033,14 @@ void RioBudgetFrame(float target) {     // the frame thread, once a frame
         checked = 0;
         std::string path = RioClockPath();
         path.replace(path.rfind('/') + 1, std::string::npos, "rio_budget");
-        int value = 0;
+        int value = 0, cars = 0;
         if (std::FILE* f = std::fopen(path.c_str(), "r")) {
-            if (std::fscanf(f, "%d", &value) != 1) value = 0;
+            const int got = std::fscanf(f, "%d %d", &value, &cars);
+            if (got < 1) value = 0;
+            if (got < 2) cars = value;
             std::fclose(f);
         }
-        rio_budget_fixed = value;
+        rio_budget_fixed = value; rio_budget_cars = cars;
         { std::FILE* f = std::fopen(RioFile("rio_grain").c_str(), "r"); float g = 1; if (f != nullptr) { if (std::fscanf(f, "%f", &g) != 1) g = 1; std::fclose(f); } rio_grain = std::clamp(g, 0.0f, 2.0f); f = std::fopen(RioFile("rio_static").c_str(), "r"); int keep = 1; if (f != nullptr) { if (std::fscanf(f, "%d", &keep) != 1) keep = 1; std::fclose(f); } rio_static_on = keep != 0; }
         { std::FILE* f = std::fopen(RioFile("rio_posts").c_str(), "r"); int on = 1; if (f != nullptr) { if (std::fscanf(f, "%d", &on) != 1) on = 1; std::fclose(f); } rio_posts_on = on != 0; }
         { std::FILE* f = std::fopen(RioFile("rio_clean").c_str(), "r"); rio_clean = f != nullptr; if (f != nullptr) std::fclose(f); }
@@ -3076,8 +3078,11 @@ void RioBudgetApply(std::byte* perf) {  // gPhonePerf, every frame of play: tota
     const int fixed = rio_budget_fixed;
     int now[4] = {own[0], own[1], own[2], own[3]};
     if (fixed >= 0) {
-        const auto l = RioBudget::For(fixed > 0 ? fixed / 100.0f : 1.0f, rio_vehicle.load(std::memory_order_relaxed) != 0);
-        now[0] = l.total; now[1] = l.people; now[2] = l.parked; now[3] = l.driving;
+        const bool driving = rio_vehicle.load(std::memory_order_relaxed) != 0;
+        const int cars = rio_budget_cars;
+        const auto a = RioBudget::For(fixed > 0 ? fixed / 100.0f : 1.0f, driving), b = RioBudget::For(cars > 0 ? cars / 100.0f : 1.0f, driving);
+        now[1] = fixed == 1 ? 0 : a.people; now[2] = cars == 1 ? 0 : b.parked; now[3] = cars == 1 ? 0 : b.driving;
+        now[0] = now[1] + now[2] + now[3] + 2;
     }
     std::memcpy(perf + 0x8c, now, sizeof(now));
 }

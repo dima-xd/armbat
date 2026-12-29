@@ -369,16 +369,10 @@ class ModMenu(private val activity: Activity, private val host: Host) {
     private val skies = listOf("Dynamic" to null, "Sunny" to "0.12 0 0 0.2", "Cloudy" to "0.55 0 0 0.5", "Rain" to "1 0.6 0.2 0.4", "Storm" to "1 1 0.3 1", "Fog" to "0.6 0 1 0.05", "Off" to "off")
     private val turns = listOf("50 %" to "0.5", "70 %" to "0.7", "80 %" to "0.8", "90 %" to "0.9", "100 %" to "0", "110 %" to "1.1", "120 %" to "1.2", "135 %" to "1.35", "150 %" to "1.5", "200 %" to "2")
     private fun of(name: String, now: () -> String, vararg all: Pair<String, String>, set: (String) -> Unit) = Choice(name, { all.map { it.first } }, { maxOf(0, all.indexOfFirst { same(it.second, now()) }) }) { set(all[it].second) }
-    /** Several of our changes as one row: "new" when all of them are on. */
-    private fun both(name: String, old: String, new: String, vararg names: String): Choice {
-        val which = parts.flatMap { it.second }.filter { it.name in names }.also { check(it.size == names.size) { "part missing: ${names.toList()}" } }
-        return Choice(name, { listOf(old, new) }, { if (which.all { it.isNew() }) 1 else 0 }) { n -> which.forEach { it.set(n == 1) } }
-    }
     private fun named(name: String) = parts.flatMap { it.second }.first { it.name == name }
     private val page by lazy { listOf(
         Choice("Graphics", ::lookNames, ::lookNow) { n -> if (n in LOOKS.indices) { lookNext = n; ui.removeCallbacks(lookDone); ui.postDelayed(lookDone, 1000) } },
         Choice("Weather", { skies.map { it.first } }, { maxOf(0, skies.indexOfFirst { it.second == text("rio_weather") }) }) { put("rio_weather", skies[it].second) },
-        Choice("Camera speed", { turns.map { it.first } }, { turns.indexOfFirst { same(it.second, tuned("4102")) }.let { if (it < 0) (if (same(tuned("4102"), "0.72")) 1 else 4) else it } }) { tune(mapOf("4102" to turns[it].second)) },
         Choice("Show fps", { listOf("Off", "On") }, { if (prefs.getBoolean("meter_fps", false)) 1 else 0 }) { prefs.edit().putBoolean("meter_fps", it == 1).apply(); meter() },
     ) }
     /** By hand, five rows and no more ("customize your graphics with render distance, shadows ... but simpler", 29 Dec 15:46). The row Graphics says Custom afterwards; choosing a preset there sets all of it again. */
@@ -393,13 +387,18 @@ class ModMenu(private val activity: Activity, private val host: Host) {
             of("Colours", { looks()[0] }, "Original" to "0", "Rich" to "1", "Vivid" to "1.8") { looks(0, it) },
         )
     }
-    private val gameplay by lazy { listOf(
-        of("People and cars", { text("rio_budget") ?: "100" }, "Original" to "-1", "Few" to "50", "Normal" to "100", "Many" to "150") { put("rio_budget", it) },
-        both("Cars", "Original", "New models", "Rounder tyres and cars", "Sharper car pictures", "Lights and grilles in 3D"),
-        both("Traffic", "Original", "Smarter", "Cars, people appear", "Drivers choose their roads", "Cars go round what stands", "Lanes"),
-        both("Police", "Original", "Smarter", "Police rules"),
-        both("Driving", "Original", "Realistic", "Weight, brakes and jumps", "Suspension"),
-        both("Movement", "Original", "New", "Walking, running, turning", "Climb while running", "Aim and mark", "Camera stays where you look"),
+    /** Only what is a matter of taste: how much is going on and how it feels. What we mended is not for choosing ("we don't care about that ... it's only for like traffic density, more npcs", 29 Dec 16:05). */
+    private val crowds = listOf("None" to 1, "Low" to 40, "Normal" to 75, "High" to 100, "Max" to 150)
+    /** files/rio_budget: people, then cars; one number = both; below 0 = as in 2011, about as many as Normal. */
+    private fun streets(): List<Int> { val w = (text("rio_budget") ?: "100").split(' ').mapNotNull { it.toIntOrNull() }; val a = w.getOrElse(0) { 100 }; return listOf(a, w.getOrElse(1) { a }).map { if (it < 0) 75 else if (it == 0) 100 else it } }
+    private fun crowd(name: String, which: Int) = Choice(name, { crowds.map { it.first } }, { val v = streets()[which]; crowds.indices.minByOrNull { kotlin.math.abs(crowds[it].second - v) } ?: 2 }) { n ->
+        val v = streets().mapIndexed { i, old -> if (i == which) crowds[n].second else old }; put("rio_budget", if (v[0] == v[1]) "${v[0]}" else "${v[0]} ${v[1]}")
+    }
+    private val gameplay by lazy { val weight = named("Weight, brakes and jumps"); listOf(
+        crowd("Traffic", 1),
+        crowd("People", 0),
+        Choice("Driving", { listOf("Arcade", "Realistic") }, { if (weight.isNew()) 1 else 0 }) { weight.set(it == 1) },
+        Choice("Camera speed", { turns.map { it.first } }, { turns.indexOfFirst { same(it.second, tuned("4102")) }.let { if (it < 0) (if (same(tuned("4102"), "0.72")) 1 else 4) else it } }) { tune(mapOf("4102" to turns[it].second)) },
     ) }
     /** Stands there only when something waits for it. */
     private val again = Choice("Restart the game", { listOf("Press here") }, { 0 }) { host.restart() }
