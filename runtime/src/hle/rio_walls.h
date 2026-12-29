@@ -9,6 +9,9 @@
 #include <cstdio>
 #include <cstring>
 #include <vector>
+#if defined(__ARM_NEON) && defined(__aarch64__)
+#include <arm_neon.h>
+#endif
 namespace armbat::rio_walls {
 struct Walls {
     static constexpr int kW = 120, kH = 76, kCell = 6400, kSide = 32;       // the city reaches from -76 000 to 83 000
@@ -110,20 +113,33 @@ struct Walls {
     bool Hidden(const unsigned char* frustum, const float* box) {
         ++now_asked;
         if (few) return false;
-        float now[35];
-        std::memcpy(now, frustum, 12); std::memcpy(now + 3, frustum + 200, 64); std::memcpy(now + 19, frustum + 268, 64);
-        if (std::memcmp(now, seen_from, sizeof now) != 0) { const auto t = std::chrono::steady_clock::now(); Look(now, now + 3, now + 19); spent += std::chrono::duration<double>(std::chrono::steady_clock::now() - t).count(); }
+        if (std::memcmp(frustum, seen_from, 12) != 0 || std::memcmp(frustum + 200, seen_from + 3, 64) != 0 || std::memcmp(frustum + 268, seen_from + 19, 64) != 0) {
+            float now[35]; std::memcpy(now, frustum, 12); std::memcpy(now + 3, frustum + 200, 64); std::memcpy(now + 19, frustum + 268, 64);
+            const auto t = std::chrono::steady_clock::now(); Look(now, now + 3, now + 19); spent += std::chrono::duration<double>(std::chrono::steady_clock::now() - t).count(); }
         ++asked;
         if (!good) return false;
         float x0 = 1e9f, x1 = -1e9f, y0 = 1e9f, y1 = -1e9f, w0 = 1e9f;
         const float dx = box[3] - box[0], dy = box[4] - box[1], dz = box[5] - box[2];
         const float px = box[0] * m[0] + box[1] * m[4] + box[2] * m[8] + m[12], py = box[0] * m[1] + box[1] * m[5] + box[2] * m[9] + m[13], pw = box[0] * m[3] + box[1] * m[7] + box[2] * m[11] + m[15];
+#if defined(__ARM_NEON) && defined(__aarch64__)
+        // the eight corners, four at a time (29 Dec: this was 4 % of a picture in the high street)
+        static const float kI[4] = {0, 1, 0, 1}, kJ[4] = {0, 0, 1, 1};
+        const float32x4_t i = vmulq_n_f32(vld1q_f32(kI), dx), j = vmulq_n_f32(vld1q_f32(kJ), dy);
+        const auto base = [&](float p, float a, float b) { return vmlaq_n_f32(vmlaq_n_f32(vdupq_n_f32(p), i, a), j, b); };
+        const float32x4_t wa = base(pw, m[3], m[7]), wb = vaddq_f32(wa, vdupq_n_f32(dz * m[11])), w = vminq_f32(wa, wb);
+        w0 = vminvq_f32(w);
+        if (!(w0 > 100)) return false;
+        const float32x4_t one = vdupq_n_f32(1), ka = vdivq_f32(one, wa), kb = vdivq_f32(one, wb), ax = base(px, m[0], m[4]), ay = base(py, m[1], m[5]);
+        const float32x4_t xa = vmulq_f32(ax, ka), xb = vmulq_f32(vaddq_f32(ax, vdupq_n_f32(dz * m[8])), kb), ya = vmulq_f32(ay, ka), yb = vmulq_f32(vaddq_f32(ay, vdupq_n_f32(dz * m[9])), kb);
+        x0 = vminvq_f32(vminq_f32(xa, xb)); x1 = vmaxvq_f32(vmaxq_f32(xa, xb)); y0 = vminvq_f32(vminq_f32(ya, yb)); y1 = vmaxvq_f32(vmaxq_f32(ya, yb));
+#else
         for (int c = 0; c < 8; ++c) {
             const float i = c & 1 ? dx : 0, j = c & 2 ? dy : 0, l = c & 4 ? dz : 0, w = pw + i * m[3] + j * m[7] + l * m[11];
             if (!(w > 100)) return false;
             const float k = 1 / w, a = (px + i * m[0] + j * m[4] + l * m[8]) * k, b = (py + i * m[1] + j * m[5] + l * m[9]) * k;
             x0 = std::min(x0, a); x1 = std::max(x1, a); y0 = std::min(y0, b); y1 = std::max(y1, b); w0 = std::min(w0, w);
         }
+#endif
         if (!(x1 > -1 && x0 < 1 && y1 > -1 && y0 < 1)) return false;        // at the very edge: that is for the game to say
         const float nearest = 1 / (w0 - 40);
         const int l = std::clamp(static_cast<int>((x0 + 1) * (kW / 2)), 0, kW - 1), r = std::clamp(static_cast<int>((x1 + 1) * (kW / 2)), 0, kW - 1);
