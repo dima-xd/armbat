@@ -46,6 +46,7 @@
 #include "armbat/handles.h"
 #include "armbat/guest_kernel.h"
 #include "armbat/guest_modules.h"
+#include "armbat/guest_paths.h"
 #include "armbat/guest_pthread.h"
 #include "armbat/guest_signal.h"
 #include "armbat/crash_handler.h"
@@ -1267,11 +1268,10 @@ struct GuestContainer::Impl {
         // its private /data/data/<package>: the platform keeps them apart and
         // applications rely on it.
         const std::string guest_external_root = external_root.empty() ? data_root : external_root;
-        // The folder the guest's own /sdcard names, and the same path with the
-        // separator the prefix tests need.
+        // The folder the guest's own /sdcard names.
         const std::string guest_shared_root = shared_root;
-        const std::string host_shared_dir =
-            guest_shared_root.empty() ? std::string() : guest_shared_root + "/";
+        const SharedStorageMap shared_storage{guest_shared_root, guest_external_root,
+                                              guest_obb_root, guest_package};
         // <data dir>/lib in every spelling, built once: the mapper runs for
         // every path the guest names. The first two are the container's, the
         // next two the archive's own, and the last is what GuestDex turns the
@@ -1281,8 +1281,7 @@ struct GuestContainer::Impl {
             "/data/user/0/" + guest_package + "/lib", data_root + "/lib"};
         kernel->SetPathMapper([this, host_data_dir, data_alias, lib_links, cache_dir,
                                cpu_info_path, proc_stat_path, cpu_topology_path, guest_package,
-                               guest_obb_root, guest_external_root, guest_shared_root,
-                               host_shared_dir](const std::string& path) -> std::string {
+                               shared_storage](const std::string& path) -> std::string {
             // A library name resolved through the guest's class loader lands in
             // the container's stand-in directory, whose files are 64-bit: a
             // guest that resolves a name itself and hands the path to its own
@@ -1396,36 +1395,7 @@ struct GuestContainer::Impl {
             // A path that already points inside the tree is left alone: the
             // framework hands its Java half absolute host paths, and mapping
             // those again would nest the guest's tree inside itself.
-            if (!guest_shared_root.empty()) {
-                if (path == guest_shared_root ||
-                    path.compare(0, host_shared_dir.size(), host_shared_dir) == 0) {
-                    return path;
-                }
-                if (path == "/sdcard") {
-                    return guest_shared_root;
-                }
-                for (const std::string_view shared :
-                     {"/sdcard/", "/storage/emulated/0/", "/storage/self/primary/"}) {
-                    if (path.compare(0, shared.size(), shared) != 0) {
-                        continue;
-                    }
-                    const std::string rest = path.substr(shared.size());
-                    if (!guest_package.empty()) {
-                        for (const auto& [prefix, root] :
-                             {std::pair{"Android/data/" + guest_package, guest_external_root},
-                              std::pair{"Android/obb/" + guest_package, guest_obb_root}}) {
-                            if (root.empty() || rest.compare(0, prefix.size(), prefix) != 0) {
-                                continue;
-                            }
-                            if (rest.size() == prefix.size() || rest[prefix.size()] == '/') {
-                                return root + rest.substr(prefix.size());
-                            }
-                        }
-                    }
-                    return guest_shared_root + "/" + rest;
-                }
-            }
-            return path;
+            return MapSharedStoragePath(path, shared_storage);
         });
         if (apk != nullptr && !apk->Path().empty() && arena.Map(kApkMapAddr, kApkMapSize)) {
             void* const page = arena.Ptr(kApkMapAddr);

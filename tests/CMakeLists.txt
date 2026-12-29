@@ -23,6 +23,12 @@ add_executable(read_window_test read_window_test.cpp ../runtime/src/kernel/read_
 target_include_directories(read_window_test PRIVATE ../runtime/include)
 target_compile_features(read_window_test PRIVATE cxx_std_20)
 
+# Shared-storage aliases and the app-private Android/data and Android/obb roots,
+# without a guest container.
+add_executable(shared_storage_path_test shared_storage_path_test.cpp)
+target_include_directories(shared_storage_path_test PRIVATE ../runtime/include)
+target_compile_features(shared_storage_path_test PRIVATE cxx_std_20)
+
 # Which library a Java_* name binds to when two loaded libraries export it, in
 # either load order: the lookup rule GuestContainer follows, without a guest.
 add_executable(native_lookup_test native_lookup_test.cpp)
