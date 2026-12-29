@@ -13,6 +13,7 @@
 #include <deque>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <thread>
 #include <unordered_map>
@@ -309,6 +310,8 @@ struct GuestObject {
     Kind kind = Kind::Engine;
     std::uint64_t serial = 0;
     std::uint64_t registry_generation = 0;
+    // Guest calls that are using the host object. Guarded by g_mutex.
+    unsigned calls = 0;
     std::mutex host_mutex;
     // An interface is handed out once: the platform returns the same pointer for
     // a repeated GetInterface, and an engine that compares them expects that.
@@ -324,9 +327,8 @@ struct GuestObject {
         (*object)->Destroy(object);
     }
 
-    // The host object stays alive while any guest call still holds a shared_ptr.
+    // The host object is gone by now: ObjectDestroy or ShutdownOpensles ended it.
     ~GuestObject() {
-        DestroyHost();
         const std::lock_guard lock(g_mutex);
         if (g_registry != nullptr && registry_generation == g_registry_generation) {
             g_registry->ReleaseData(address);
@@ -350,6 +352,8 @@ std::unordered_map<std::uint32_t, std::shared_ptr<Block>>& g_blocks =
 std::unordered_map<std::string, std::uint32_t>& g_vtables =
     *new std::unordered_map<std::string, std::uint32_t>();
 std::uint64_t g_generation = 0;
+// Signalled when a GuestObject has one call less.
+std::condition_variable& g_object_idle = *new std::condition_variable();
 
 class HleCallScope {
 public:
@@ -707,8 +711,8 @@ std::shared_ptr<Block> Lookup(std::uint32_t self) {
 
 // The object a call was made on: the object block itself, or the object an
 // interface block belongs to.
-std::shared_ptr<GuestObject> ResolveObject(std::uint32_t self) {
-    const std::lock_guard lock(g_mutex);
+// Called with g_mutex held.
+std::shared_ptr<GuestObject> FindObject(std::uint32_t self) {
     const auto direct = g_objects.find(self);
     if (direct != g_objects.end()) {
         return direct->second;
@@ -720,6 +724,39 @@ std::shared_ptr<GuestObject> ResolveObject(std::uint32_t self) {
     const auto object = g_objects.find(block->second->object);
     return object != g_objects.end() ? object->second : nullptr;
 }
+
+std::shared_ptr<GuestObject> ResolveObject(std::uint32_t self) {
+    const std::lock_guard lock(g_mutex);
+    return FindObject(self);
+}
+
+// A guest call that uses an object: ObjectDestroy waits for it to end.
+class ObjectCall {
+public:
+    explicit ObjectCall(std::uint32_t self) {
+        const std::lock_guard lock(g_mutex);
+        object_ = FindObject(self);
+        if (object_ != nullptr) {
+            ++object_->calls;
+        }
+    }
+    ObjectCall(const ObjectCall&) = delete;
+    ObjectCall& operator=(const ObjectCall&) = delete;
+    ~ObjectCall() {
+        if (object_ == nullptr) {
+            return;
+        }
+        {
+            const std::lock_guard lock(g_mutex);
+            --object_->calls;
+        }
+        g_object_idle.notify_all();
+    }
+    const std::shared_ptr<GuestObject>& Object() const { return object_; }
+
+private:
+    std::shared_ptr<GuestObject> object_;
+};
 
 template <typename Interface>
 Interface InterfaceOf(std::uint32_t self, const char* key) {
@@ -917,7 +954,7 @@ void ObjectAbortAsyncOperation(HleCall& call) {
 void ObjectDestroy(HleCall& call) {
     std::shared_ptr<GuestObject> object;
     {
-        const std::lock_guard lock(g_mutex);
+        std::unique_lock lock(g_mutex);
         const auto found = g_objects.find(call.Arg(0));
         if (found == g_objects.end()) {
             call.Return(SL_RESULT_SUCCESS);
@@ -933,7 +970,13 @@ void ObjectDestroy(HleCall& call) {
         for (const auto& entry : object->interfaces) {
             g_blocks.erase(entry.second->address);
         }
+        // One is this call.
+        g_object_idle.wait(lock, [&object] { return object->calls <= 1; });
     }
+    // On this thread, and not with the last reference: that can be the one of a
+    // buffer queue callback, and the platform's Destroy waits for the callback to
+    // return. The guest relies on that wait too, it frees its buffers next.
+    object->DestroyHost();
     call.Return(SL_RESULT_SUCCESS);
 }
 
@@ -1048,7 +1091,7 @@ bool TranslateInterfaces(HleCall& call, std::uint32_t count, std::uint32_t ids_a
 // is rebuilt here, and an object reference (the output mix) is translated from a
 // guest block into the platform object it stands for.
 struct TranslatedData {
-    std::shared_ptr<GuestObject> mix_owner;
+    std::optional<ObjectCall> mix_call;
     SLDataLocator_AndroidSimpleBufferQueue simple{};
     SLDataLocator_AndroidBufferQueue android{};
     SLDataLocator_BufferQueue plain{};
@@ -1198,11 +1241,10 @@ bool TranslateData(HleCall& call, std::uint32_t guest, bool is_sink, TranslatedD
             if (!call.CopyIn(locator_address + 4, &handle, sizeof(handle))) {
                 return false;
             }
-            const std::shared_ptr<GuestObject> mix = ResolveObject(handle);
+            const std::shared_ptr<GuestObject>& mix = data->mix_call.emplace(handle).Object();
             if (mix == nullptr || mix->kind != Kind::OutputMix || mix->host == nullptr) {
                 return false;
             }
-            data->mix_owner = mix;
             data->mix.locatorType = type;
             data->mix.outputMix = mix->host;
             *locator = &data->mix;
@@ -2387,7 +2429,7 @@ void SlCreateEngine(HleCall& call) {
 }  // namespace
 
 // Destroys host objects in dependency order while the registry and arena live;
-// stragglers releasing later see a null or newer registry and only destroy host.
+// stragglers releasing later see a null or newer registry and leave it alone.
 void ShutdownOpensles(HleRegistry& registry) {
     const std::lock_guard lifecycle(g_lifecycle_mutex);
     {
@@ -2560,11 +2602,9 @@ void RegisterOpenslesFunctions(HleRegistry& registry) {
                 call.Return(static_cast<std::uint32_t>(SL_RESULT_PRECONDITIONS_VIOLATED));
                 return;
             }
-            // Keep the host object alive for the whole platform call; Destroy
-            // erases the maps and lets the last reference release it.
-            std::shared_ptr<GuestObject> keep;
+            std::optional<ObjectCall> object;
             if (!engine_create) {
-                keep = ResolveObject(call.Arg(0));
+                object.emplace(call.Arg(0));
             }
             function(call);
         });

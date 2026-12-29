@@ -54,6 +54,12 @@ add_executable(s3tc_test s3tc_test.cpp)
 target_link_libraries(s3tc_test PRIVATE armbat_core armbat_warnings EGL GLESv3)
 target_compile_features(s3tc_test PRIVATE cxx_std_20)
 
+# A guest that destroys an audio player while its buffer queue callback runs,
+# against the device's own OpenSL ES.
+add_executable(opensles_destroy_test opensles_destroy_test.cpp)
+target_link_libraries(opensles_destroy_test PRIVATE armbat_core armbat_warnings OpenSLES)
+target_compile_features(opensles_destroy_test PRIVATE cxx_std_20)
+
 # How many references a guest deleted inside one native call the JNI bridge
 # keeps alive until the call returns: bounded, oldest released first, each once.
 add_executable(deferred_releases_test deferred_releases_test.cpp)
