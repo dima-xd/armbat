@@ -2631,8 +2631,8 @@ fun AboutScreen(appCount: Int, version: String, onBack: () -> Unit = {}) {
             }
 
             SectionLabel(stringResource(R.string.section_links))
-            AboutLinkRow(stringResource(R.string.link_website), "armbat.arcueid.space") {
-                openLink("https://armbat.arcueid.space")
+            AboutLinkRow(stringResource(R.string.link_website), "armbat.dev") {
+                openLink("https://armbat.dev")
             }
             HoloDivider()
             AboutLinkRow(stringResource(R.string.link_github), "github.com/dima-xd/armbat") {
