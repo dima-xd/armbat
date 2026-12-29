@@ -76,6 +76,7 @@ namespace armbat {
 
 std::atomic<bool> g_rio_draw_notes{false};
 std::atomic<bool> g_rio_compact{true};
+bool g_rio_city_now = false;                        // the program in use draws streets and houses (render thread only)
 std::atomic<bool> g_rio_ring{true};                 // files/rio_noring: gathered draws go through the driver's copy as before
 std::atomic<std::uint32_t> g_rio_pictures{0};       // counted up after every picture
 std::atomic<std::uint64_t> g_rio_compact_before{0};
@@ -1638,10 +1639,9 @@ bool Draw(HleCall& call, const std::shared_ptr<GlesState>& state, unsigned int m
 }
 }  // namespace rio_vehicles
 
-namespace rio_sea { extern bool city_now; }
 /** A draw of the city whose corners are in the buffer already: only its indices are sent. */
 bool DrawStatic(HleCall& call, const std::shared_ptr<GlesState>& state, unsigned int mode, int count, unsigned int type, const void* indices, std::uint64_t max_index) {
-    if (!rio_static_on || !rio_sea::city_now || type != 0x1403 || count < 3 || max_index > 0xffff || (reinterpret_cast<std::uintptr_t>(indices) & 1) != 0 || !g_rio_ring.load(std::memory_order_relaxed)) return false;
+    if (!rio_static_on || !g_rio_city_now || type != 0x1403 || count < 3 || max_index > 0xffff || (reinterpret_cast<std::uintptr_t>(indices) & 1) != 0 || !g_rio_ring.load(std::memory_order_relaxed)) return false;
     thread_local CityBuffer city;
     if (!city.Ready()) return false;
     static const auto attrib_pointer = Gl<void (*)(unsigned int, int, unsigned int, unsigned char, int, const void*)>("glVertexAttribPointer");
@@ -4122,7 +4122,6 @@ struct Program {
     bool city = false;         // streets and houses: the only shaders with a light map
 };
 std::vector<Program> programs;
-bool city_now = false;     // the program in use is one of those
 float light[4] = {1.0f, 1.0f, 1.0f, 0.0f};   // sea r g b, lamps
 constexpr const char* kLamp = "rioLamp";
 constexpr const char* kMark = "rioAir";
@@ -4462,7 +4461,7 @@ void Linked(unsigned int id) {
 void Used(unsigned int id) {
     if (programs.empty()) return;
     Program* program = Find(id);
-    city_now = program != nullptr && program->city;
+    g_rio_city_now = program != nullptr && program->city;
     if (program == nullptr || program->stamp == rio_weather::stamp) return;
     program->stamp = rio_weather::stamp;
     static const auto set = Gl<void (*)(int, int, const float*)>("glUniform4fv");
