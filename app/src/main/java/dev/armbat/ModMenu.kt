@@ -58,6 +58,9 @@ class ModMenu(private val activity: Activity, private val host: Host) {
         val KEEP = setOf("Max bodyguards", "They are", "Armed with", "How many", "Fly speed", "Formation")
         const val GREEN = 0xFF22C51E.toInt(); const val PANEL = 0xE6000000.toInt(); const val DARK = 0xFF101010.toInt()
         const val DIM = 0xFF9A9A9A.toInt(); const val RED = 0xFFFF3B30.toInt()
+        val LOOKS = listOf("Low", "Medium", "High", "Max", "Auto", "Vanilla HD", "Original 2011"); const val AUTO = 4; const val HD = 5
+        /** ModMenu.atStart() as the running game found it; belongs to the process, not to the activity. */
+        var startState: String? = null
     }
 
     /** One line. value: what stands at the right; null = an arrow (page) or nothing (does something). */
@@ -153,7 +156,7 @@ class ModMenu(private val activity: Activity, private val host: Host) {
     private val qualities = listOf(
         Quality("Low", "0.6 1 hand", normal + mapOf("4096" to "1.5", "76" to "18000000", "4127" to "-1", "4120" to "0.5", "92" to "30000"), "100"),
         Quality("Medium", "0.8 0 hand", normal + mapOf("4120" to "0.5"), "75"), Quality("High", "1.0 0 hand", normal, "100"),
-        Quality("Max", "1.0 0 max", normal + mapOf("4096" to "0.25", "88" to "30720", "212" to "50000", "228" to "58000"), "150"),   // GuestActivity brings older files up to this
+        Quality("Max", "1.0 0 max", normal + mapOf("4096" to "0.25", "88" to "30720", "212" to "50000", "228" to "58000", "92" to "160000", "96" to "320000"), "150"),   // GuestActivity brings older files up to this
     )
     private fun text(name: String) = runCatching { File(activity.filesDir, name).readText().trim() }.getOrNull()
     private fun put(name: String, text: String?) { val f = File(activity.filesDir, name); if (text == null) f.delete() else f.writeText(text + "\n") }
@@ -170,7 +173,7 @@ class ModMenu(private val activity: Activity, private val host: Host) {
     private fun quality(): Quality? = qualities.firstOrNull { q -> text("rio_quality") == q.file && q.tune.all { same(tuned(it.key), it.value) } && text("rio_budget") == q.streets }
     private fun quality(to: Quality) {
         val done = runCatching { tune(to.tune); put("rio_quality", to.file); put("rio_budget", to.streets); put("rio_models", if (to.name == "Low") "0" else null); put("rio_carpics", if (to.name == "Low" || to.name == "Medium") "0" else null); put("rio_parts", if (to.name == "Low" || to.name == "Medium") "0" else null); put("rio_posts", if (to.name == "Low") "0" else null); put("rio_grain", if (to.name == "Low" || to.name == "Medium") "0" else null) }.isSuccess
-        host.toast(if (done) "${to.name}: restart the game to see all of it" else "Could not save the quality")
+        if (!done) host.toast("Could not save the quality")
     }
 
     /** One graphics setting: every tap takes the next value. now = seen at once, else at the next start. */
@@ -252,32 +255,18 @@ class ModMenu(private val activity: Activity, private val host: Host) {
     /** The menus stay new in every style: the old ones have no page to switch back on (29 Dec). */
     private val switched get() = parts.flatMap { it.second }.filter { it.name != "New game menus" }
     private val vanilla get() = switched.none { runCatching(it.isNew).getOrDefault(true) }
-    private fun vanilla(on: Boolean) {
-        val all = switched
-        val done = runCatching {
-            if (on) {
-                if (prefs.getInt("style", 0) == 0) prefs.edit().putString("new_parts", all.filter { it.isNew() }.joinToString("|") { it.name }).putString("new_look", text("rio_look")).putString("new_weather", text("rio_weather")).putString("new_streets", text("rio_budget")).putString("new_feel", tuned("4099")).apply()
-                all.forEach { it.set(false) }
-            } else {
-                val before = prefs.getString("new_parts", null)?.split('|')
-                all.forEach { it.set(before == null || it.name in before) }
-                if (before != null) { put("rio_look", prefs.getString("new_look", null)); if ("Weather" in before) put("rio_weather", prefs.getString("new_weather", null)); put("rio_budget", prefs.getString("new_streets", null)); prefs.getString("new_feel", null)?.let { v -> tune(mapOf("4099" to v)) } }
-            }
-        }.isSuccess
-        host.toast(if (!done) "Could not change it" else if (on) "Vanilla: the game of 2011" else "The revival is back, as you had it")
-    }
     private fun part(p: Part) = Item(p.icon, p.name, value = { if (p.isNew()) "New" else "Original" }) {
         val new = !p.isNew(); val done = runCatching { p.set(new) }.isSuccess
         host.toast(if (!done) "Could not change it" else "${p.name}: ${if (new) "new" else "original"}${if (p.later) ", after a restart" else ""}"); reopen()
     }
-    private fun vanillaItem() = Item("🕹", "Vanilla", value = { if (vanilla) "ON" else "OFF" }) { style(if (styleNow() == 0) 1 else 0); reopen() }
+    private fun vanillaItem() = Item("🕹", "Vanilla", value = { if (vanilla) "ON" else "OFF" }) { val to = if (vanilla) prefs.getInt("look_new", AUTO) else HD; if (!vanilla) prefs.edit().putInt("look_new", prefs.getInt("look", AUTO).takeIf { it < HD } ?: AUTO).apply(); runCatching { look(to) }.onFailure { host.toast("Could not change it") }; reopen() }
 
     /** Clouds, rain, fog and wind, 0 to 1 (rio_weather.inc). Auto mixes them by itself. */
     private val weathers = listOf("Auto" to null, "Clear" to "0.12 0 0 0.2", "Sun and clouds" to "0.55 0 0 0.5", "Sun and showers" to "0.6 0.35 0 0.4", "Drizzle and mist" to "0.92 0.2 0.4 0.15",
         "Rain" to "1 0.6 0.2 0.4", "Storm" to "1 1 0.3 1", "Fog" to "0.6 0 1 0.05", "Fog and rain" to "1 0.4 0.8 0.2", "Original" to "off")
     private val rates = listOf("Full" to 0f, "60 on battery" to -60f, "60" to 60f, "45" to 45f, "30" to 30f)
     private fun graphics(): List<Item> = listOf(
-        Item("🖥", "Preset", value = { quality()?.name ?: "Custom" }) { quality(qualities[(qualities.indexOf(quality()) + 1) % qualities.size]); reopen() },
+        Item("🖥", "Graphics", value = { lookNames()[lookNow()] }) { runCatching { look((lookNow() + 1) % LOOKS.size) }.onFailure { host.toast("Could not save it") }; reopen() },
         head("Picture"),
         Item("🖥", "Resolution", value = { "${((picture()[0].toFloatOrNull() ?: 1f) * 100).roundToInt()} %" }) {
             val steps = listOf("0.4", "0.5", "0.6", "0.7", "0.8", "0.9", "1.0"); val (scale, mip) = picture(); picture(steps[(steps.indexOfFirst { same(it, scale) } + 1) % steps.size], mip)
@@ -321,21 +310,12 @@ class ModMenu(private val activity: Activity, private val host: Host) {
         Item("↻", "Restart game", ask = true) { host.restart() },
     )
 
-    // ---- the same settings inside the game's own Options menu (29 Dec: "move it from mod menu to there", "more easy to understand"); its page asks through rio_options.h ----
+    // ---- the game's own Options menu, page GRAPHICS ----
+    // Eight sections with 44 rows were far too many ("way too complicated ... if I click max it should do max for all the options", 29 Dec 15:18). Now one row decides everything,
+    // and below it stands only what a preset cannot know. The single settings stay in the hidden mod menu.
 
-    /** One row of that page. set gets the place in the list. */
-    private class Choice(val name: String, val list: List<String>, val now: () -> Int, val set: (Int) -> Unit)
-    private fun of(name: String, now: () -> String, vararg all: Pair<String, String>, set: (String) -> Unit) = Choice(name, all.map { it.first }, { maxOf(0, all.indexOfFirst { same(it.second, now()) }) }) { set(all[it].second) }
-    private fun keyed(name: String, key: String, vararg all: Pair<String, String>) = of(name, { tuned(key) }, *all) { tune(mapOf(key to it)) }
-    private fun looked(name: String, which: Int, vararg all: Pair<String, String>) = of(name, { looks()[which] }, *all) { looks(which, it) }
-    private fun news(name: String, which: List<Part>, off: String = "Original", on: String = "New") = Choice(name, listOf(on, off), { if (which.all { it.isNew() }) 0 else 1 }) { n -> which.forEach { it.set(n == 0) }; if (which.any { it.later }) host.toast("$name: after a restart") }
-    private fun named(vararg names: String) = parts.flatMap { it.second }.filter { it.name in names }.also { check(it.size == names.size) { "part missing: ${names.toList()}" } }
-    private fun onOff(name: String, now: () -> Boolean, set: (Boolean) -> Unit) = Choice(name, listOf("On", "Off"), { if (now()) 0 else 1 }) { set(it == 0) }
-    /** Does something, and only when pressed a second time within five seconds. */
-    private var sure = ""; private var sureAt = 0L
-    private fun act(name: String, does: String, run: () -> Unit) = Choice(name, listOf(does, "Press again"), { if (sure == name && System.nanoTime() - sureAt < 5_000_000_000L) 1 else 0 }) { n ->
-        if (n == 1) { sure = name; sureAt = System.nanoTime() } else { val yes = sure == name && System.nanoTime() - sureAt < 5_000_000_000L; sure = ""; if (yes) run() }
-    }
+    /** One row. set gets the place in the list. */
+    private class Choice(val name: String, val list: () -> List<String>, val now: () -> Int, val set: (Int) -> Unit)
 
     /** Which preset suits this device: memory and the fastest core, looked at once when Auto is chosen. Nothing changes by itself afterwards. */
     private fun fitting(): Quality {
@@ -344,111 +324,70 @@ class ModMenu(private val activity: Activity, private val host: Host) {
         val ghz = fastest / 1e6
         return qualities[when { memory < 4.5 || (fastest > 0 && ghz < 2.25) -> 0; memory < 6.5 || (fastest > 0 && ghz < 2.7) -> 1; memory < 11 || (fastest > 0 && ghz < 3.2) -> 2; else -> 3 }]
     }
-    private fun preset(n: Int) { val auto = n == qualities.size; prefs.edit().putBoolean("auto", auto).apply(); quality(if (auto) fitting() else qualities[n % qualities.size]) }
-    private fun presetNow(): Int { val q = qualities.indexOf(quality()); return if (q < 0) qualities.size + 1 else if (prefs.getBoolean("auto", false) && qualities[q] == fitting()) qualities.size else q }
 
-    private val chapters: List<Pair<String, List<Choice>>> by lazy { listOf(
-        "Graphics" to listOf(
-            Choice("Quality", qualities.map { it.name } + "Auto" + "My own", ::presetNow) { n -> if (n <= qualities.size) preset(n) else preset(0) },
-            of("Sharpness", { picture()[0] }, "40 %" to "0.4", "50 %" to "0.5", "60 %" to "0.6", "70 %" to "0.7", "80 %" to "0.8", "90 %" to "0.9", "100 %" to "1.0") { picture(it, picture()[1]) },
-            Choice("Frame rate", rates.map { it.first }, { maxOf(0, rates.indexOfFirst { it.second == (text("rio_fps")?.toFloatOrNull() ?: 0f) }) }) { n -> rates[n].second.let { host.frameRate(if (it == 0f) null else it.toInt()) } },
-            of("View distance", { tuned("92") }, "120 m" to "12000", "220 m" to "22000", "300 m" to "30000", "450 m" to "45000", "600 m" to "60000", "900 m" to "90000", "1600 m" to "160000") { tune(mapOf("92" to it, "96" to "${maxOf(120000, it.toInt() * 2)}")) },
-            news("Shadows", named("City shadows that move", "People and car shadows", "Lamppost shadows"), "Simple", "Full"),
-            onOff("Show fps", { prefs.getBoolean("meter_fps", false) }) { prefs.edit().putBoolean("meter_fps", it).apply(); meter() },
-        ),
-        "Colours" to listOf(
-            looked("Colours", 0, "Original" to "0", "Rich" to "1", "Vivid" to "1.8"),
-            looked("Brightness", 2, "70 %" to "0.7", "80 %" to "0.8", "90 %" to "0.9", "100 %" to "1", "110 %" to "1.1", "120 %" to "1.2", "130 %" to "1.3"),
-            looked("Contrast", 3, "80 %" to "0.8", "90 %" to "0.9", "100 %" to "1", "110 %" to "1.1", "120 %" to "1.2", "130 %" to "1.3"),
-            looked("Warmth", 5, "Cold" to "-1", "Cool" to "-0.5", "Normal" to "0", "Warm" to "0.5", "Hot" to "1"),
-            looked("Dark shadows", 6, "Light" to "0.6", "Normal" to "1", "Dark" to "1.35"),
-            looked("Haze far away", 7, "Thick" to "0", "Light" to "0.5", "None" to "1"),
-        ),
-        "People and cars" to listOf(
-            of("How many", { text("rio_budget") ?: "100" }, "25 %" to "25", "50 %" to "50", "75 %" to "75", "100 %" to "100", "125 %" to "125", "150 %" to "150", "Original" to "-1") { put("rio_budget", it) },
-            news("Car models", named("Rounder tyres and cars", "Sharper car pictures", "Lights and grilles in 3D")),
-            looked("Car paint", 1, "Original" to "0", "Shiny" to "1", "Showroom" to "2"),
-            news("People", named("More variety", "People who stand and lie", "People turn smoothly", "Street scenes")),
-            news("Traffic", named("Cars, people appear", "Drivers choose their roads", "Cars go round what stands", "Lanes")),
-            news("Police", named("Police rules")),
-        ),
-        "World" to listOf(
-            Choice("Weather", weathers.map { if (it.second == "off") "Off" else it.first }, { maxOf(0, weathers.indexOfFirst { it.second == text("rio_weather") }) }) { put("rio_weather", weathers[it].second) },
-            news("Day and night", named("Light of the day and night")),
-            news("Trees", named("Trees further away"), "Near", "Far"),
-            news("Lampposts", named("Lampposts tip over"), "Fixed", "Can fall over"),
-            news("Buses, planes", named("Buses, planes, helicopters")),
-            of("Sound quality", { text("rio_sound") ?: "1" }, "Original" to "0", "Clear" to "1", "More bass" to "2") { put("rio_sound", it) },
-        ),
-        "Controls" to listOf(
-            keyed("Camera speed", "4102", "50 %" to "0.5", "70 %" to "0.7", "80 %" to "0.8", "90 %" to "0.9", "100 %" to "0", "110 %" to "1.1", "120 %" to "1.2", "135 %" to "1.35", "150 %" to "1.5", "200 %" to "2"),
-            news("Aim", named("Aim and mark")),
-            news("Camera", named("Camera stays where you look"), "Original", "Stays where you look"),
-            news("Walking", named("Walking, running, turning", "Climb while running")),
-            keyed("Driving", "4099", "Weight" to "0", "A little weight" to "0.5", "Original" to "-1"),
-            of("Joystick", { text("rio_stick") ?: "0" }, "Original" to "0", "Plain" to "1") { put("rio_stick", if (it == "1") "1" else null); StickOverlay.choose() },
-        ),
-        "Details" to listOf(
-            of("Textures", { picture()[1] }, "Full" to "0", "Half" to "1", "Quarter" to "2") { picture(picture()[0], it) },
-            keyed("Near detail", "4096", "Very short" to "2.0", "Short" to "1.5", "Normal" to "1.0", "Far" to "0.75", "Very far" to "0.6", "Extreme" to "0.4", "Everything" to "0.25"),
-            keyed("Small things", "76", "Near" to "18000000", "Middle" to "45000000", "Normal" to "81000000"),
-            of("City around you", { tuned("212") }, "200 m" to "20000", "340 m" to "34000", "500 m" to "50000", "600 m" to "60000") { tune(mapOf("212" to it, "228" to "${it.toInt() + 8000}")) },
-            news("Streets up close", named("Sharper streets up close"), "Original", "Sharp"),
-            looked("Colour strength", 4, "60 %" to "0.6", "80 %" to "0.8", "100 %" to "1", "120 %" to "1.2", "140 %" to "1.4"),
-        ),
-        "Extras" to listOf(
-            news("Map", named("Larger map"), "Small", "Large"),
-            news("Street sounds", named("Sound of the streets")),
-            news("Suspension", named("Suspension")),
-            onOff("Show heat", { prefs.getBoolean("meter_heat", false) }) { prefs.edit().putBoolean("meter_heat", it).apply(); meter() },
-            Choice("Mod button", listOf("Shown", "Hidden"), { if (buttonShown) 0 else 1 }) { prefs.edit().putBoolean("mod_button", it == 0).apply(); (activity as? GuestActivity)?.modButton(); badge() },
-        ),
-        "Reset" to listOf(
-            Choice("Style", listOf("Revival", "Vanilla HD", "Vanilla 2011", "My own mix"), ::styleNow, ::style),
-            act("Default settings", "Press") { defaults() },
-            act("Restart the game", "Press") { host.restart() },
-        ),
-    ) }
-    /** As it was made: every change of ours on, the preset that suits the device, plain colours, normal controls. */
-    private fun defaults() {
-        runCatching {
-            prefs.edit().remove("old_quality").remove("old_tune").remove("old_camera").putInt("style", 0).apply()
-            parts.flatMap { it.second }.filter { !it.isNew() }.forEach { it.set(true) }
-            put("rio_look", null); put("rio_weather", null); put("rio_sound", null); put("rio_stick", null); StickOverlay.choose(); tune(mapOf("4102" to "0", "4099" to "0")); host.frameRate(null); preset(qualities.size)
-        }
-        host.toast("Everything as it was made. Restart to see all of it")
-    }
-    /** Revival; the game of 2011 in our sharpness; the game of 2011 with its own picture as well (60 %, half textures, its distances; seen after a restart). What was set before comes back with Revival. */
     private val pictureKeys = listOf("4096", "88", "76", "4127", "92", "96", "212", "228")
-    /** 0 Revival, 1 Vanilla HD, 2 Vanilla 2011, 3 = one of those two with something of ours switched back on ("new cars and vanilla hd and weather etc"). */
-    private fun styleNow(): Int { val base = prefs.getInt("style", 0); return if (base == 0) (if (vanilla) 1 else 0) else if (vanilla) base else 3 }
-    private fun style(to: Int) {
-        val n = to % 3; val base = prefs.getInt("style", 0)
-        if (n == styleNow()) return
-        if (base == 0 && !vanilla) prefs.edit().putString("old_camera", tuned("4102")).apply()
-        if (prefs.contains("old_quality") && n != 2) {
-            put("rio_quality", prefs.getString("old_quality", null)); prefs.getString("old_tune", null)?.split('|')?.associate { it.substringBefore(' ') to it.substringAfter(' ') }?.let { tune(it) }
-            prefs.edit().remove("old_quality").remove("old_tune").apply(); host.toast("Restart the game to see all of it")
+    /**
+     * Sets everything there is, so no choice before it shines through. 0-3 the presets with all that is new, 4 the one that suits the device, 5 the game of 2011 in full sharpness, 6 the game of 2011
+     * with its own picture as well. Only the person's own weather, sound and camera speed are kept, and come back after a visit to 2011. The menus stay new: the old ones have no page to go back with.
+     */
+    private fun look(n: Int) {
+        val old = vanilla || prefs.getInt("look", -1) >= HD || prefs.getInt("style", 0) > 0; val to = n >= HD
+        if (to && !old) prefs.edit().putString("my_camera", tuned("4102")).putString("my_weather", text("rio_weather")).putString("my_sound", text("rio_sound")).apply()
+        // what was changed by hand while in 2011 stays, the rest comes back as it was before
+        val weather = if (old && text("rio_weather") == "off") prefs.getString("my_weather", null) else text("rio_weather")
+        val quiet = prefs.getString("new_parts", null)?.split('|')?.contains("Clearer sound") == false                // up to b134 this was the note of what was on
+        val sound = if (old && text("rio_sound") == "0") (if (prefs.contains("my_camera")) prefs.getString("my_sound", null) else if (quiet) "0" else null) else text("rio_sound")
+        val camera = if (old && same(tuned("4102"), "0.72")) prefs.getString("my_camera", null) ?: prefs.getString("old_camera", null) ?: "0" else tuned("4102")
+        put("rio_look", null)
+        switched.forEach { it.set(!to) }
+        if (to) {
+            tune(qualities[3].tune.filterKeys { it in pictureKeys }); put("rio_quality", "1.0 0 max")
+            if (n > HD) { tune(normal.filterKeys { it in pictureKeys }); put("rio_quality", "0.6 1 hand") }
+            tune(mapOf("4127" to "-1", "4102" to "0.72"))                                                         // 100 of 139: the drag of 2011
+        } else {
+            quality(if (n == AUTO) fitting() else qualities[n])
+            put("rio_weather", weather); put("rio_sound", sound); tune(mapOf("4102" to camera))
         }
-        if (n == 0) { vanilla(false); tune(mapOf("4102" to (prefs.getString("old_camera", null) ?: "0"))) }
-        else { if (!vanilla) vanilla(true); tune(mapOf("4102" to "0.72")) }                                        // 100 of 139: the drag of 2011
-        if (n == 2 && !prefs.contains("old_quality")) {
-            prefs.edit().putString("old_quality", text("rio_quality") ?: "1.0 0 hand").putString("old_tune", pictureKeys.joinToString("|") { "$it ${tuned(it)}" }).apply()
-            put("rio_quality", "0.6 1 hand"); tune(normal.filterKeys { it in pictureKeys } + ("4127" to "-1")); host.toast("Restart the game to see all of it")
-        }
-        prefs.edit().putInt("style", n).apply()
+        prefs.edit().putInt("look", n).putString("look_is", state()).remove("style").remove("old_quality").remove("old_tune").remove("old_camera").apply()
+        host.toast("${LOOKS[n]} is on" + if (startState != null && startState != atStart()) ". Save your game, then restart it to see everything" else "")
     }
+    /** What the list decides, as one text: as long as it is the same, the choice still holds. */
+    private fun state() = (listOf(text("rio_quality"), text("rio_budget"), text("rio_look")) + pictureKeys.map(::tuned) + switched.filter { it.name != "Weather" && it.name != "Clearer sound" }.map { "${it.isNew()}" }).joinToString("|")
+    private fun lookNow(): Int {
+        if (lookNext >= 0) return lookNext
+        val n = prefs.getInt("look", -1); if (n in LOOKS.indices && prefs.getString("look_is", null) == state()) return n
+        val q = qualities.indexOf(quality()); return if (q >= 0 && !vanilla && switched.all { it.isNew() || it.name == "Weather" || it.name == "Clearer sound" }) q else LOOKS.size
+    }
+    /** "My own" stands there only while single things were changed in the mod menu. */
+    private fun lookNames() = if (lookNext < 0 && lookNow() == LOOKS.size) LOOKS + "My own" else LOOKS
+    /** Going through the list is free: the one that is left standing for a second is done. */
+    private var lookNext = -1
+    private val lookDone = Runnable { val n = lookNext; lookNext = -1; if (n >= 0) { ArmbatLog.i("RioMenu", "look: ${LOOKS[n]}"); runCatching { look(n) }.onFailure { ArmbatLog.w("RioMenu", "look: $it"); host.toast("Could not save it") } } }
+
+    /** What the game reads only when it starts. */
+    private fun atStart() = listOf("rio_quality", "rio_models", "rio_carpics", "rio_parts").joinToString("|") { text(it) ?: "" } + "|" + tuned("88")
+    private val skies = listOf("Changing" to null, "Sunny" to "0.12 0 0 0.2", "Cloudy" to "0.55 0 0 0.5", "Rain" to "1 0.6 0.2 0.4", "Storm" to "1 1 0.3 1", "Fog" to "0.6 0 1 0.05", "Off" to "off")
+    private val turns = listOf("50 %" to "0.5", "70 %" to "0.7", "80 %" to "0.8", "90 %" to "0.9", "100 %" to "0", "110 %" to "1.1", "120 %" to "1.2", "135 %" to "1.35", "150 %" to "1.5", "200 %" to "2")
+    private val page by lazy { listOf(
+        Choice("Graphics", ::lookNames, ::lookNow) { n -> if (n in LOOKS.indices) { lookNext = n; ui.removeCallbacks(lookDone); ui.postDelayed(lookDone, 1000) } },
+        Choice("Weather", { skies.map { it.first } }, { maxOf(0, skies.indexOfFirst { it.second == text("rio_weather") }) }) { put("rio_weather", skies[it].second) },
+        Choice("Camera speed", { turns.map { it.first } }, { turns.indexOfFirst { same(it.second, tuned("4102")) }.let { if (it < 0) (if (same(tuned("4102"), "0.72")) 1 else 4) else it } }) { tune(mapOf("4102" to turns[it].second)) },
+        Choice("Show fps", { listOf("Off", "On") }, { if (prefs.getBoolean("meter_fps", false)) 1 else 0 }) { prefs.edit().putBoolean("meter_fps", it == 1).apply(); meter() },
+    ) }
+    /** Stands there only when something waits for it. */
+    private val again = Choice("Restart the game", { listOf("Press here") }, { 0 }) { host.restart() }
+    private fun pageNow() = if (lookNext < 0 && startState != null && startState != atStart()) page + again else page
     private var optionsSent = ""
     private val optionsBeat = object : Runnable { override fun run() { if (activity.isFinishing || activity.isDestroyed) return; options(); ui.postDelayed(this, 350) } }
     fun watch(on: Boolean) { ui.removeCallbacks(optionsBeat); if (on) ui.postDelayed(optionsBeat, 350) }
     /** Called about three times a second while the game is on the screen: does what was chosen in the game's menu and tells it how things are now. */
     fun options() {
         val table = runCatching {
-            var said: Int
-            while (true) { said = GuestNatives.rioOptionsTake(); if (said < 0) break
-                val one = chapters.getOrNull(said shr 16)?.second?.getOrNull(said shr 8 and 255) ?: continue
-                ArmbatLog.i("RioMenu", "options: ${one.name} -> ${one.list.getOrNull(said and 255)}"); runCatching { one.set(said and 255) }.onFailure { host.toast("Could not save it") } }
-            chapters.joinToString("") { (name, all) -> "P\t$name\n" + all.joinToString("") { "R\t${it.name}\t${it.now()}\t${it.list.joinToString("|")}\n" } }
+            if (startState == null) startState = atStart()
+            while (true) { val said = GuestNatives.rioOptionsTake(); if (said < 0) break
+                val one = (page + again).getOrNull(said shr 8 and 255) ?: continue
+                ArmbatLog.i("RioMenu", "options: ${one.name} -> ${one.list().getOrNull(said and 255)}"); runCatching { one.set(said and 255) }.onFailure { host.toast("Could not save it") } }
+            "P\tGraphics\n" + pageNow().joinToString("") { "R\t${it.name}\t${it.now()}\t${it.list().joinToString("|")}\n" }
         }.getOrElse { ArmbatLog.w("RioMenu", "options: $it"); return }
         if (table != optionsSent) { optionsSent = table; runCatching { GuestNatives.rioOptions(table) } }
     }
