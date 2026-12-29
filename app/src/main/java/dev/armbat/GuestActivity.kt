@@ -402,8 +402,12 @@ class GuestActivity : ComponentActivity() {
         }
     }
 
+    /** "1" while the game is on the screen, "0" while it waits behind another app: Android may end it there to free memory, and that is no crash. */
+    private fun mark(seen: Boolean) { runCatching { java.io.File(filesDir, "game_running").let { if (it.exists()) it.writeText(if (seen) "1" else "0") } } }
+
     override fun onStart() {
         super.onStart()
+        mark(true)
         if (GameBundle.present(this)) {
             val filter = android.content.IntentFilter(Intent.ACTION_BATTERY_CHANGED)
             filter.addAction(android.os.PowerManager.ACTION_POWER_SAVE_MODE_CHANGED)
@@ -413,6 +417,7 @@ class GuestActivity : ComponentActivity() {
 
     override fun onStop() {
         runCatching { unregisterReceiver(powerReceiver) }
+        mark(false)
         super.onStop()
     }
 

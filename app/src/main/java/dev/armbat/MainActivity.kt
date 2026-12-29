@@ -168,7 +168,7 @@ class MainActivity : ComponentActivity() {
                 return
             }
             val marker = java.io.File(filesDir, "game_running")
-            crashedLastTime = marker.exists()
+            crashedLastTime = runCatching { marker.exists() && marker.readText().trim() != "0" }.getOrDefault(false)
             marker.delete()
         }
         launchRequest = intent?.getStringExtra(EXTRA_LAUNCH)
@@ -1020,13 +1020,13 @@ class MainActivity : ComponentActivity() {
 
         if (bundleMode && crashedLastTime) {
             BundleScreen(
-                text = "Gangstar Rio closed unexpectedly last time.\n\nTap to share the log.\nLong-press to start the game.",
+                text = "Gangstar Rio closed unexpectedly last time.\n\nTap to start the game.\nLong-press to share the log.",
                 error = false,
-                onTap = { LogShare.share(this@MainActivity) },
-                onLongPress = {
+                onTap = {
                     crashedLastTime = false
                     pendingBundleLaunch?.let { launchRequest = it }
                 },
+                onLongPress = { LogShare.share(this@MainActivity) },
             )
             return
         }

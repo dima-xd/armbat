@@ -165,6 +165,7 @@ void Report(A32Machine* machine, int frames) {
     };
     std::map<std::string, int> self;
     std::map<std::string, int> kinds;
+    std::map<std::string, int> own;   // our own library by address, whole, to be named from the unstripped build (tools/bot/own.py)
     for (std::size_t i = 0; i < count; ++i) {
         const Sample& sample = g_samples[i];
         const std::uint64_t location = machine->LocationOfHostPc(sample.pc);
@@ -179,6 +180,9 @@ void Report(A32Machine* machine, int frames) {
             const std::string call = sample.hle != nullptr ? sample.hle : "-";
             ++self["[host] " + call + " in " + host];
             ++kinds["host: " + host.substr(0, host.find('!'))];
+            if (const auto at = host.find("armbat_jni.so!0x"); at != std::string::npos) {
+                ++own[host.substr(at + 16)];
+            }
         }
     }
     // Hidden functions have no name, and the nearest name before them is somebody else's ("isInDeepWater" 7 %, 29 Dec: a few lines that cost nothing).
@@ -233,6 +237,15 @@ void Report(A32Machine* machine, int frames) {
     ARMBAT_LOG_INFO("RioProf", "%zu samples over %d frames: %.2f ms of %s a frame", count, frames,
                     static_cast<double>(count) / frames, g_wall ? "time" : "CPU");
     Log("kind", kinds, static_cast<double>(count), 12);
+    std::string line;
+    for (const auto& [offset, hits] : own) {
+        line += " " + offset + ":" + std::to_string(hits);
+        if (line.size() > 180) {
+            ARMBAT_LOG_INFO("RioProf", "own%s", line.c_str());
+            line.clear();
+        }
+    }
+    ARMBAT_LOG_INFO("RioProf", "own%s", line.c_str());
     Log("self", self, static_cast<double>(count), 160);
     Log("incl", inclusive, static_cast<double>(std::max<std::size_t>(stacks, 1)), 40);
     Log("from", from, static_cast<double>(std::max<std::size_t>(stacks, 1)), 220);
