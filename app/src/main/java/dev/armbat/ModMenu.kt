@@ -352,31 +352,62 @@ class ModMenu(private val activity: Activity, private val host: Host) {
         host.toast("${LOOKS[n]} is on" + if (startState != null && startState != atStart()) ". Save your game, then restart it to see everything" else "")
     }
     /** What the list decides, as one text: as long as it is the same, the choice still holds. */
-    private fun state() = (listOf(text("rio_quality"), text("rio_budget"), text("rio_look")) + pictureKeys.map(::tuned) + switched.filter { it.name != "Weather" && it.name != "Clearer sound" }.map { "${it.isNew()}" }).joinToString("|")
+    private fun state() = (listOf(text("rio_quality"), text("rio_look")) + pictureKeys.map(::tuned) + parts[0].second.filter { it.name != "Weather" }.map { "${it.isNew()}" }).joinToString("|")
     private fun lookNow(): Int {
         if (lookNext >= 0) return lookNext
         val n = prefs.getInt("look", -1); if (n in LOOKS.indices && prefs.getString("look_is", null) == state()) return n
         val q = qualities.indexOf(quality()); return if (q >= 0 && !vanilla && switched.all { it.isNew() || it.name == "Weather" || it.name == "Clearer sound" }) q else LOOKS.size
     }
-    /** "My own" stands there only while single things were changed in the mod menu. */
-    private fun lookNames() = if (lookNext < 0 && lookNow() == LOOKS.size) LOOKS + "My own" else LOOKS
+    /** "Custom" stands there only while single things were changed in the mod menu. */
+    private fun lookNames() = if (lookNext < 0 && lookNow() == LOOKS.size) LOOKS + "Custom" else LOOKS
     /** Going through the list is free: the one that is left standing for a second is done. */
     private var lookNext = -1
     private val lookDone = Runnable { val n = lookNext; lookNext = -1; if (n >= 0) { ArmbatLog.i("RioMenu", "look: ${LOOKS[n]}"); runCatching { look(n) }.onFailure { ArmbatLog.w("RioMenu", "look: $it"); host.toast("Could not save it") } } }
 
     /** What the game reads only when it starts. */
     private fun atStart() = listOf("rio_quality", "rio_models", "rio_carpics", "rio_parts").joinToString("|") { text(it) ?: "" } + "|" + tuned("88")
-    private val skies = listOf("Changing" to null, "Sunny" to "0.12 0 0 0.2", "Cloudy" to "0.55 0 0 0.5", "Rain" to "1 0.6 0.2 0.4", "Storm" to "1 1 0.3 1", "Fog" to "0.6 0 1 0.05", "Off" to "off")
+    private val skies = listOf("Dynamic" to null, "Sunny" to "0.12 0 0 0.2", "Cloudy" to "0.55 0 0 0.5", "Rain" to "1 0.6 0.2 0.4", "Storm" to "1 1 0.3 1", "Fog" to "0.6 0 1 0.05", "Off" to "off")
     private val turns = listOf("50 %" to "0.5", "70 %" to "0.7", "80 %" to "0.8", "90 %" to "0.9", "100 %" to "0", "110 %" to "1.1", "120 %" to "1.2", "135 %" to "1.35", "150 %" to "1.5", "200 %" to "2")
+    private fun of(name: String, now: () -> String, vararg all: Pair<String, String>, set: (String) -> Unit) = Choice(name, { all.map { it.first } }, { maxOf(0, all.indexOfFirst { same(it.second, now()) }) }) { set(all[it].second) }
+    /** Several of our changes as one row: "new" when all of them are on. */
+    private fun both(name: String, old: String, new: String, vararg names: String): Choice {
+        val which = parts.flatMap { it.second }.filter { it.name in names }.also { check(it.size == names.size) { "part missing: ${names.toList()}" } }
+        return Choice(name, { listOf(old, new) }, { if (which.all { it.isNew() }) 1 else 0 }) { n -> which.forEach { it.set(n == 1) } }
+    }
+    private fun named(name: String) = parts.flatMap { it.second }.first { it.name == name }
     private val page by lazy { listOf(
         Choice("Graphics", ::lookNames, ::lookNow) { n -> if (n in LOOKS.indices) { lookNext = n; ui.removeCallbacks(lookDone); ui.postDelayed(lookDone, 1000) } },
         Choice("Weather", { skies.map { it.first } }, { maxOf(0, skies.indexOfFirst { it.second == text("rio_weather") }) }) { put("rio_weather", skies[it].second) },
         Choice("Camera speed", { turns.map { it.first } }, { turns.indexOfFirst { same(it.second, tuned("4102")) }.let { if (it < 0) (if (same(tuned("4102"), "0.72")) 1 else 4) else it } }) { tune(mapOf("4102" to turns[it].second)) },
         Choice("Show fps", { listOf("Off", "On") }, { if (prefs.getBoolean("meter_fps", false)) 1 else 0 }) { prefs.edit().putBoolean("meter_fps", it == 1).apply(); meter() },
     ) }
+    /** By hand, five rows and no more ("customize your graphics with render distance, shadows ... but simpler", 29 Dec 15:46). The row Graphics says Custom afterwards; choosing a preset there sets all of it again. */
+    private val custom by lazy {
+        val sun = named("City shadows that move"); val people = named("People and car shadows"); val posts = named("Lamppost shadows")
+        listOf(
+            of("Render distance", { tuned("92") }, "Short" to "30000", "Medium" to "60000", "Far" to "90000", "Max" to "160000") { tune(mapOf("92" to it, "96" to "${maxOf(120000, it.toInt() * 2)}")) },
+            of("Detail", { tuned("4096") }, "Low" to "1.5", "Medium" to "1.0", "High" to "0.6", "Max" to "0.25") { v ->
+                tune(mapOf("4096" to v, "76" to if (v == "1.5") "18000000" else "81000000") + if (v == "0.25" || v == "0.6") mapOf("88" to "30720", "212" to "50000", "228" to "58000") else mapOf("88" to "7680", "212" to "34000", "228" to "42000")) },
+            Choice("Shadows", { listOf("Low", "Medium", "High") }, { if (!people.isNew()) 0 else if (!sun.isNew() || !posts.isNew()) 1 else 2 }) { n -> people.set(n > 0); sun.set(n > 1); posts.set(n > 1) },
+            of("Sharpness", { picture()[0] }, "50 %" to "0.5", "60 %" to "0.6", "70 %" to "0.7", "80 %" to "0.8", "90 %" to "0.9", "100 %" to "1.0") { put("rio_quality", "$it ${picture()[1]} " + if (picture()[2] == "max") "max" else "hand") },
+            of("Colours", { looks()[0] }, "Original" to "0", "Rich" to "1", "Vivid" to "1.8") { looks(0, it) },
+        )
+    }
+    private val gameplay by lazy { listOf(
+        of("People and cars", { text("rio_budget") ?: "100" }, "Original" to "-1", "Few" to "50", "Normal" to "100", "Many" to "150") { put("rio_budget", it) },
+        both("Cars", "Original", "New models", "Rounder tyres and cars", "Sharper car pictures", "Lights and grilles in 3D"),
+        both("Traffic", "Original", "Smarter", "Cars, people appear", "Drivers choose their roads", "Cars go round what stands", "Lanes"),
+        both("Police", "Original", "Smarter", "Police rules"),
+        both("Driving", "Original", "Realistic", "Weight, brakes and jumps", "Suspension"),
+        both("Moving and aiming", "Original", "New", "Walking, running, turning", "Climb while running", "Aim and mark", "Camera stays where you look"),
+    ) }
     /** Stands there only when something waits for it. */
     private val again = Choice("Restart the game", { listOf("Press here") }, { 0 }) { host.restart() }
-    private fun pageNow() = if (lookNext < 0 && startState != null && startState != atStart()) page + again else page
+    /** What the page shows, section by section. */
+    private fun sections(all: Boolean = false): List<Pair<String, List<Choice>>> {
+        val wait = if (all || (lookNext < 0 && startState != null && startState != atStart())) listOf(again) else emptyList()
+        return listOf("Graphics" to page + wait, "Custom graphics" to custom + wait, "Gameplay" to gameplay)
+    }
     private var optionsSent = ""
     private val optionsBeat = object : Runnable { override fun run() { if (activity.isFinishing || activity.isDestroyed) return; options(); ui.postDelayed(this, 350) } }
     fun watch(on: Boolean) { ui.removeCallbacks(optionsBeat); if (on) ui.postDelayed(optionsBeat, 350) }
@@ -390,9 +421,9 @@ class ModMenu(private val activity: Activity, private val host: Host) {
                 if (to >= 0) look(to) else prefs.edit().putInt("look", -1).apply()
             }
             while (true) { val said = GuestNatives.rioOptionsTake(); if (said < 0) break
-                val one = (page + again).getOrNull(said shr 8 and 255) ?: continue
+                val one = sections(true).getOrNull(said shr 16)?.second?.getOrNull(said shr 8 and 255) ?: continue
                 ArmbatLog.i("RioMenu", "options: ${one.name} -> ${one.list().getOrNull(said and 255)}"); runCatching { one.set(said and 255) }.onFailure { host.toast("Could not save it") } }
-            "P\tGraphics\n" + pageNow().joinToString("") { "R\t${it.name}\t${it.now()}\t${it.list().joinToString("|")}\n" }
+            sections().joinToString("") { (name, all) -> "P\t$name\n" + all.joinToString("") { "R\t${it.name}\t${it.now()}\t${it.list().joinToString("|")}\n" } }
         }.getOrElse { ArmbatLog.w("RioMenu", "options: $it"); return }
         if (table != optionsSent) { optionsSent = table; runCatching { GuestNatives.rioOptions(table) } }
     }
