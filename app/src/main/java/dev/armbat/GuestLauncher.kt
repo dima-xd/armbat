@@ -1690,6 +1690,9 @@ class GuestLauncher(
         var started = false
         var resumed = false
 
+        /** The orientation to give back to the host, while another activity covers this one. */
+        var coveredOrientation: Int? = null
+
         /**
          * The activity's one launch onPostCreate has been delivered.
          *
@@ -2737,6 +2740,7 @@ class GuestLauncher(
             session.stack.remove(top)
             destroyHosted(top)
         }
+        restoreOrientation(target)
         if (this.hosted !== target) {
             settle(target)
         }
@@ -3073,6 +3077,15 @@ class GuestLauncher(
         val frame = GuestFrame(host, session.virtualWidth, session.virtualHeight, activity)
         val hosted = Hosted(hostedInfo(archive), activity, window, frame, request.requestCode)
         session.stack.addLast(hosted)
+        // Before onCreate, so that what the archive asks for from there on wins.
+        // "behind" keeps what the activity below has: the host stands that way.
+        // One that names none keeps it too, so a dialog does not turn the game.
+        when (archive.screenOrientation) {
+            ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED,
+            ActivityInfo.SCREEN_ORIENTATION_BEHIND,
+            -> Unit
+            else -> orientHost(archive.screenOrientation)
+        }
         try {
             lifecycle(activity, "onCreate", null)
         } catch (error: Throwable) {
@@ -3091,6 +3104,7 @@ class GuestLauncher(
     }
 
     private fun startHosted(hosted: Hosted) {
+        restoreOrientation(hosted)
         lifecycle(hosted.activity, "onStart")
         hosted.started = true
         ArmbatLog.i(TAG, "lifecycle: onStart returned")
@@ -3108,18 +3122,37 @@ class GuestLauncher(
         lifecycle(hosted.activity, "onResume")
         hosted.resumed = true
         ArmbatLog.i(TAG, "lifecycle: onResume returned")
-        // The guest activity is a child of the host, so its orientation request
-        // reaches the host; repeat it after resume so the window keeps it.
-        if (hosted.info.screenOrientation != ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED) {
-            runCatching {
-                host.requestedOrientation = hosted.activity.requestedOrientation
-            }.onFailure { ArmbatLog.w(TAG, "guest orientation: $it") }
-        }
         // The platform reports the focus of the window to the activity right
         // after the resume, and an archive may drive its whole engine from
         // there: Unity's player only wakes up in onWindowFocusChanged. The
         // guest's decor never sees the host's focus, so the call is made here.
         windowFocus(hosted, true)
+    }
+
+    /**
+     * Turns the host's window for the activity in front.
+     *
+     * A device keeps an orientation per activity. The guest's activities share
+     * the host's one, where their own setRequestedOrientation() ends up too, so
+     * it is set when an activity is created and given back when it returns.
+     */
+    private fun orientHost(orientation: Int) {
+        runCatching { host.requestedOrientation = orientation }
+            .onFailure { ArmbatLog.w(TAG, "guest orientation: $it") }
+    }
+
+    /** Gives a covered activity its orientation back, before it gets any callback. */
+    private fun restoreOrientation(hosted: Hosted) {
+        val covered = hosted.coveredOrientation ?: return
+        hosted.coveredOrientation = null
+        orientHost(covered)
+        // It can have asked for another one while it was covered. Newer Android
+        // versions remember that per activity, and drop a repeated request.
+        // Otherwise the answer is what the host has.
+        val asked = runCatching { hosted.activity.requestedOrientation }.getOrDefault(covered)
+        if (asked != covered) {
+            orientHost(asked)
+        }
     }
 
     // A hosted view tree is not a device window, and a SurfaceView that renders
@@ -3251,6 +3284,7 @@ class GuestLauncher(
             lifecycle(hosted.activity, "onStop")
             hosted.started = false
         }
+        hosted.coveredOrientation = host.requestedOrientation
         if (this.hosted === hosted) {
             this.hosted = null
         }

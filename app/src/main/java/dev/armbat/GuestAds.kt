@@ -4,12 +4,14 @@ import java.io.ByteArrayInputStream
 import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
-import java.net.HttpURLConnection
 import java.net.InetAddress
 import java.net.URL
 import java.net.URLConnection
 import java.net.UnknownHostException
+import java.security.cert.Certificate
 import java.util.concurrent.ConcurrentHashMap
+import javax.net.ssl.HttpsURLConnection
+import javax.net.ssl.SSLPeerUnverifiedException
 
 /**
  * Answers the archive's ad requests with an empty response.
@@ -188,9 +190,9 @@ object GuestAds {
      * the behaviour wanted here.
      */
     @JvmStatic
-    fun getByName(host: String): InetAddress {
+    fun getByName(host: String?): InetAddress {
         refuseOfflineHost(host)
-        if (isAdHost(host)) {
+        if (host != null && isAdHost(host)) {
             report(host)
             return InetAddress.getLoopbackAddress()
         }
@@ -199,9 +201,9 @@ object GuestAds {
 
     /** The multi-address form used by OkHttp and other clients. */
     @JvmStatic
-    fun getAllByName(host: String): Array<InetAddress> {
+    fun getAllByName(host: String?): Array<InetAddress> {
         refuseOfflineHost(host)
-        if (isAdHost(host)) {
+        if (host != null && isAdHost(host)) {
             report(host)
             return arrayOf(InetAddress.getLoopbackAddress())
         }
@@ -228,8 +230,10 @@ object GuestAds {
         throw IOException("armbat: network disabled: $host")
     }
 
-    private fun refuseOfflineHost(host: String) {
-        if (!GuestNetwork.blocked || isLoopbackHost(host)) {
+    private fun refuseOfflineHost(host: String?) {
+        // A server socket is bound to one of these; no peer is behind them.
+        val local = host.isNullOrEmpty() || host == "0.0.0.0" || host == "::"
+        if (!GuestNetwork.blocked || local || isLoopbackHost(host)) {
             return
         }
         if (offlineReported.add(host)) {
@@ -249,8 +253,20 @@ object GuestAds {
             parts.all { part -> part.toIntOrNull() in 0..255 }
     }
 
-    /** A completed HTTP exchange with no headers and an empty body. */
-    private class EmptyHttpConnection(url: URL) : HttpURLConnection(url) {
+    /**
+     * A completed HTTP exchange with no headers and an empty body.
+     *
+     * An SDK casts what an https URL opens to HttpsURLConnection, and for an
+     * http URL this still is the HttpURLConnection it expects.
+     */
+    private class EmptyHttpConnection(url: URL) : HttpsURLConnection(url) {
+        override fun getCipherSuite(): String = "SSL_NULL_WITH_NULL_NULL"
+
+        override fun getLocalCertificates(): Array<Certificate>? = null
+
+        override fun getServerCertificates(): Array<Certificate> =
+            throw SSLPeerUnverifiedException("armbat: ad host blocked: ${url.host}")
+
         override fun connect() {
             connected = true
         }

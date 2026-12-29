@@ -4,6 +4,7 @@ import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
 import java.net.UnknownHostException
+import javax.net.ssl.HttpsURLConnection
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
@@ -24,6 +25,18 @@ class GuestAdsTest {
         assertTrue(connection.headerFields.isEmpty())
         connection.outputStream.use { it.write(byteArrayOf(1, 2, 3)) }
         connection.disconnect()
+    }
+
+    /** What an SDK does with an https URL; a plain HttpURLConnection fails the cast. */
+    @Test
+    fun blockedHttpsHostAnswersAsHttps() {
+        val connection = GuestAds.openConnection(
+            URL("https://googleads.g.doubleclick.net/pagead/ads"),
+        ) as HttpsURLConnection
+
+        connection.connect()
+        assertEquals(200, connection.responseCode)
+        assertThrows(IOException::class.java) { connection.serverCertificates }
     }
 
     @Test
@@ -79,6 +92,13 @@ class GuestAdsTest {
             }
             assertTrue(GuestAds.getByName("127.0.0.1").isLoopbackAddress)
             assertTrue(GuestAds.getAllByName("localhost").first().isLoopbackAddress)
+            assertTrue(GuestAds.getByName("0.0.0.0").isAnyLocalAddress)
+            assertTrue(GuestAds.getByName("::").isAnyLocalAddress)
+            assertTrue(GuestAds.getByName("").isLoopbackAddress)
+            assertTrue(GuestAds.getByName(null).isLoopbackAddress)
+            assertTrue(GuestAds.getAllByName(null).first().isLoopbackAddress)
+            // A client that resolves first connects to it next.
+            assertThrows(UnknownHostException::class.java) { GuestAds.getByName("54.227.247.235") }
             assertNotNull(GuestAds.openConnection(URL("file:/tmp/test")))
             assertNotNull(GuestAds.openConnection(URL("http://127.0.0.1:1/")))
         } finally {
