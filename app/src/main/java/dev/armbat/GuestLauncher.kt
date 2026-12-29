@@ -979,7 +979,7 @@ class GuestLauncher(
          */
         override fun getDatabasePath(name: String): File {
             if (name.startsWith(File.separatorChar)) {
-                return super.getDatabasePath(name)
+                return super.getDatabasePath(GuestPaths.current(name)!!)
             }
             require(!name.contains(File.separatorChar)) {
                 "File $name contains a path separator"
