@@ -91,8 +91,9 @@ object GuestPresent {
         config: android.opengl.EGLConfig,
         shareContext: android.opengl.EGLContext?,
         attribList: IntArray?,
+        offset: Int,
     ): android.opengl.EGLContext? {
-        val context = EGL14.eglCreateContext(display, config, shareContext, attribList, 0)
+        val context = EGL14.eglCreateContext(display, config, shareContext, attribList, offset)
         if (context != null) {
             nativeContextChanged()
         }
