@@ -97,10 +97,10 @@ struct Walls {
         }
         good = drawn > 0;
     }
-    // place, then the view 132 and the lens 200 bytes in: glitch's SViewFrustum
+    // place, then world 132, view 200 and lens 268 bytes in (seen on the tablet 29 Dec): glitch's SViewFrustum
     bool Hidden(const unsigned char* frustum, const float* box) {
         float now[35];
-        std::memcpy(now, frustum, 12); std::memcpy(now + 3, frustum + 132, 64); std::memcpy(now + 19, frustum + 200, 64);
+        std::memcpy(now, frustum, 12); std::memcpy(now + 3, frustum + 200, 64); std::memcpy(now + 19, frustum + 268, 64);
         if (std::memcmp(now, seen_from, sizeof now) != 0) { const auto t = std::chrono::steady_clock::now(); Look(now, now + 3, now + 19); spent += std::chrono::duration<double>(std::chrono::steady_clock::now() - t).count(); }
         ++asked;
         if (!good) return false;
