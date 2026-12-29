@@ -8,6 +8,8 @@
 #include "rio_umbrella.h"
 #include "rio_posts.h"
 #include "rio_parts.h"
+#include "rio_walls.h"
+#include <dynarmic/interface/A32/config.h>
 #include "rio_roofs.h"
 #include "rio_budget.h"
 #include "armbat/log.h"
@@ -2856,8 +2858,10 @@ bool rio_posts_on = true;                                         // files/rio_p
 float rio_grain = 1;                                              // files/rio_grain: 0 = the ground up close as the game has it
 bool RioPostsOn() { return rio_posts_on; }
 void RioSheetsFrame();
+void RioWallsFrame();
 void RioBudgetFrame(float target) {     // the frame thread, once a frame
     RioSheetsFrame();
+    RioWallsFrame();
     static auto last = std::chrono::steady_clock::now();
     static double cpu_last = 0;
     static float checked = 1e9f, logged = 0;
@@ -3262,6 +3266,26 @@ void RioSheetsFrame() {
         drop(1, &s.staging); s.staging = 0;
         s.ready[piece.entry] = true; ARMBAT_LOG_INFO("RioSheets", "sheet %d is there, %u x %u", piece.entry, e.side >> skip, e.side >> skip);
     }
+}
+// ---- revival: what stands behind big walls is not drawn (rio_walls.h) ------
+rio_walls::Walls& RioWalls() { static rio_walls::Walls* const one = new rio_walls::Walls; return *one; }
+void RioWallsFrame() {                                            // files/rio_hidden: 0 = everything is drawn
+    static bool read = false, there = false;
+    static std::chrono::steady_clock::time_point checked{};
+    static int pictures = 0;
+    ++pictures;
+    const auto now = std::chrono::steady_clock::now();
+    if (read && now - checked < std::chrono::seconds(2)) return;
+    checked = now;
+    rio_walls::Walls& w = RioWalls();
+    if (!read) { read = true; there = w.Read(RioFile("rio_walls.bin").c_str()); ARMBAT_LOG_INFO("RioWalls", "%zu walls", w.tri.size()); }
+    if (!there) return;
+    int on = 1;
+    if (std::FILE* f = std::fopen(RioFile("rio_hidden").c_str(), "r")) { if (std::fscanf(f, "%d", &on) != 1) on = 1; std::fclose(f); }
+    Dynarmic::A32::revival_hidden = on != 0 ? +[](const unsigned char* frustum, const float* box) { return RioWalls().Hidden(frustum, box); } : nullptr;
+    static int turn = 0;
+    if (++turn % 5 == 0 && pictures > 0) ARMBAT_LOG_INFO("RioWalls", "a picture: %d pieces, %d behind walls, %d walls drawn, %.2f ms", w.asked / pictures, w.left_out / pictures, w.drawn, w.spent * 1000 / pictures);
+    if (turn % 5 == 0) { w.asked = w.left_out = pictures = 0; w.spent = 0; }
 }
 void RioLightForget(unsigned int target, int level) {             // the game itself loads something into the texture that is bound
     if (target != 0x0de1 || level != 0 || !RioLights().Any()) return;

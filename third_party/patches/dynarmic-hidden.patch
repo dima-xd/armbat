@@ -1,0 +1,41 @@
+diff --git a/src/dynarmic/backend/arm64/emit_arm64_a32.cpp b/src/dynarmic/backend/arm64/emit_arm64_a32.cpp
+index 6ad0ed9..f7ad6c8 100644
+--- a/src/dynarmic/backend/arm64/emit_arm64_a32.cpp
++++ b/src/dynarmic/backend/arm64/emit_arm64_a32.cpp
+@@ -1200,6 +1200,22 @@ static bool RegisterPiece(u8* memory, u32* regs, u32 pc) {
+     }
+     const u32 info = info_node - 0x18;
+ 
++    if (A32::revival_hidden != nullptr) {
++        const u32 owner = g.Get(self + 0xF0);
++        const u32 manager = owner != 0 ? g.Get(owner + 0x2C) : 0;
++        const u32 camera = manager != 0 ? g.Get(manager + 0xD8) : 0;
++        const u32 box = g.Get(segment + 8);
++        if (camera != 0 && box != 0) {
++            std::array<float, 6> sides;
++            std::memcpy(sides.data(), memory + box, 24);
++            if (A32::revival_hidden(memory + camera + 320, sides.data())) {
++                g.Set<u16>(segment + 42, static_cast<u16>(frame));  // still counts as in use: it must be there at the next corner
++                regs[0] = 1;
++                return true;
++            }
++        }
++    }
++
+     // SBatch::isTransparent with CMaterial::getTechnique
+     const u32 material = g.Get(batch + 0x1C);
+     if (material == 0) {
+diff --git a/src/dynarmic/interface/A32/config.h b/src/dynarmic/interface/A32/config.h
+index a02ffd1..8b3b5a6 100644
+--- a/src/dynarmic/interface/A32/config.h
++++ b/src/dynarmic/interface/A32/config.h
+@@ -136,6 +136,9 @@ enum RevivalFast : std::uint32_t {
+     RevivalLongBlocks = 16, ///< ARM blocks run on past forward conditional branches and predicated instructions
+ };
+ 
++/// Revival: asked before a piece of the city is listed (RegisterPiece): the camera's SViewFrustum and the piece's box. True = it stands behind walls and is left out.
++inline bool (*revival_hidden)(const unsigned char* frustum, const float* box) = nullptr;
++
+ struct UserConfig {
+     UserCallbacks* callbacks;
+ 

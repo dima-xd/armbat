@@ -1,0 +1,126 @@
+#pragma once
+// Revival: city pieces that stand behind big walls are not listed for drawing. files/rio_walls.bin (tools/walls in the game's repository) holds the big solid triangles of the city, by cells.
+// For every new camera the ones within 150 m go into a small picture of distances, 240 x 152; a piece is hidden when its whole box lies behind everything in the part of the picture that
+// it covers. All of it leans to one side: walls count from their front only, the picture shrinks by a spot at every edge, and what is unclear counts as seen. files/rio_hidden = 0: off.
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+#include <vector>
+namespace armbat::rio_walls {
+struct Walls {
+    static constexpr int kW = 240, kH = 152, kCell = 6400, kSide = 32;       // the city reaches from -76 000 to 83 000
+    static constexpr float kReach = 15000, kNear = 20, kLow = -102400;
+    struct Tri { float p[9]; };                                              // not rounded: seen along its edge a wall 2 cm off counted as seen from the front
+    std::vector<Tri> tri;
+    std::uint32_t start[kSide * kSide + 1] = {};
+    float seen_from[35] = {};                                                // place, view and lens that the picture belongs to
+    float m[16] = {};
+    float raw[kH][kW], near[kH][kW], block[(kH + 3) / 4][kW / 4];            // 1 / distance: raw, shrunk by one, smallest of 4 x 4
+    bool good = false;
+    int drawn = 0, asked = 0, left_out = 0;
+    double spent = 0;
+
+    bool Read(const char* path) {                                            // "RIOW", n, 1025 starts, n triangles
+        std::FILE* const f = std::fopen(path, "rb");
+        if (f == nullptr) return false;
+        char head[4]; std::uint32_t n = 0;
+        bool ok = std::fread(head, 1, 4, f) == 4 && std::memcmp(head, "RIOW", 4) == 0 && std::fread(&n, 4, 1, f) == 1 && n < 400000 && std::fread(start, 4, kSide * kSide + 1, f) == kSide * kSide + 1;
+        if (ok) { tri.resize(n); ok = std::fread(tri.data(), sizeof(Tri), n, f) == n && start[kSide * kSide] == n; }
+        for (int i = 0; ok && i < kSide * kSide; ++i) ok = start[i] <= start[i + 1];
+        std::fclose(f);
+        if (!ok) tri.clear();
+        return ok;
+    }
+    struct P { float x, y, w; };
+    void Fill(const P& a, const P& b, const P& c) {                          // x, y in spots, w = 1 / distance: goes straight over the picture
+        const float x0 = std::min({a.x, b.x, c.x}), x1 = std::max({a.x, b.x, c.x}), y0 = std::min({a.y, b.y, c.y}), y1 = std::max({a.y, b.y, c.y});
+        if (!(x1 > 0 && x0 < kW && y1 > 0 && y0 < kH)) return;
+        const float area = (b.x - a.x) * (c.y - a.y) - (c.x - a.x) * (b.y - a.y);
+        if (!(std::fabs(area) > 1e-4f)) return;
+        const float k = 1 / area;
+        const int l = static_cast<int>(std::max(x0, 0.0f)), r = static_cast<int>(std::min(x1, kW - 1.0f)), t = static_cast<int>(std::max(y0, 0.0f)), e = static_cast<int>(std::min(y1, kH - 1.0f));
+        const float ux = (c.y - a.y) * k, uy = -(c.x - a.x) * k, vx = -(b.y - a.y) * k, vy = (b.x - a.x) * k, wx = ux * (b.w - a.w) + vx * (c.w - a.w);
+        for (int y = t; y <= e; ++y) {
+            const float dy = y + 0.5f - a.y, dx = l + 0.5f - a.x;
+            float u = ux * dx + uy * dy, v = vx * dx + vy * dy, w = a.w + u * (b.w - a.w) + v * (c.w - a.w);
+            float* const line = raw[y];
+            for (int x = l; x <= r; ++x, u += ux, v += vx, w += wx) if (u >= 0 && v >= 0 && u + v <= 1 && w > line[x]) line[x] = w;
+        }
+    }
+    void Look(const float* place, const float* view, const float* lens) {    // both 4 x 4, points as rows from the left, as glitch keeps them
+        std::memcpy(seen_from, place, 12); std::memcpy(seen_from + 3, view, 64); std::memcpy(seen_from + 19, lens, 64);
+        for (int i = 0; i < 4; ++i) for (int j = 0; j < 4; ++j) { float s = 0; for (int k = 0; k < 4; ++k) s += view[i * 4 + k] * lens[k * 4 + j]; m[i * 4 + j] = s; }
+        std::memset(raw, 0, sizeof raw);
+        drawn = 0; good = false;
+        for (int i = 0; i < 16; ++i) if (!std::isfinite(m[i])) return;
+        if (!(std::fabs(lens[11]) > 0.5f) || lens[15] != 0) return;          // not a picture with depth: nothing is hidden
+        const auto cell = [](float v) { return std::clamp(static_cast<int>(std::floor((v - kLow) / kCell)), 0, kSide - 1); };
+        const int x0 = cell(place[0] - kReach), x1 = cell(place[0] + kReach), y0 = cell(place[1] - kReach), y1 = cell(place[1] + kReach);
+        for (int cy = y0; cy <= y1; ++cy) for (int cx = x0; cx <= x1; ++cx) for (std::uint32_t i = start[cy * kSide + cx]; i < start[cy * kSide + cx + 1]; ++i) {
+            float p[3][3], q[3][3];
+            for (int c = 0; c < 3; ++c) { p[c][0] = tri[i].p[c * 3]; p[c][1] = tri[i].p[c * 3 + 1]; p[c][2] = tri[i].p[c * 3 + 2]; }
+            const float ax = p[1][0] - p[0][0], ay = p[1][1] - p[0][1], az = p[1][2] - p[0][2], bx = p[2][0] - p[0][0], by = p[2][1] - p[0][1], bz = p[2][2] - p[0][2];
+            const float nx = ay * bz - az * by, ny = az * bx - ax * bz, nz = ax * by - ay * bx, off = (place[0] - p[0][0]) * nx + (place[1] - p[0][1]) * ny + (place[2] - p[0][2]) * nz;
+            if (!(off > 0 && off * off > 9 * (nx * nx + ny * ny + nz * nz))) continue;                 // from behind it is not drawn; nearer than 3 cm to its plane it covers nothing
+            int out[4] = {0, 0, 0, 0};
+            for (int c = 0; c < 3; ++c) {
+                for (int j = 0, a = 0; j < 4; ++j) if (j != 2) q[c][a++] = p[c][0] * m[j] + p[c][1] * m[4 + j] + p[c][2] * m[8 + j] + m[12 + j];       // x, y, distance
+                out[0] += q[c][0] > q[c][2]; out[1] += q[c][0] < -q[c][2]; out[2] += q[c][1] > q[c][2]; out[3] += q[c][1] < -q[c][2];
+            }
+            if (out[0] == 3 || out[1] == 3 || out[2] == 3 || out[3] == 3) continue;
+            P s[4]; int n = 0;
+            for (int c = 0; c < 3; ++c) {
+                const float* const a = q[c]; const float* const b = q[(c + 1) % 3];
+                const auto put = [&](float x, float y, float w) { s[n++] = {(x / w + 1) * (kW / 2), (1 - y / w) * (kH / 2), 1 / w}; };
+                if (a[2] >= kNear) put(a[0], a[1], a[2]);
+                if ((a[2] >= kNear) != (b[2] >= kNear)) { const float t = (kNear - a[2]) / (b[2] - a[2]); put(a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, kNear); }
+            }
+            if (n < 3) continue;
+            ++drawn;
+            Fill(s[0], s[1], s[2]);
+            if (n == 4) Fill(s[0], s[2], s[3]);
+        }
+        for (int y = 0; y < kH; ++y) for (int x = 0; x < kW; ++x) {
+            float s = raw[y][x];
+            for (int b = std::max(y - 1, 0); b <= std::min(y + 1, kH - 1); ++b) for (int a = std::max(x - 1, 0); a <= std::min(x + 1, kW - 1); ++a) s = std::min(s, raw[b][a]);
+            near[y][x] = s;
+        }
+        for (int y = 0; y < kH; y += 4) for (int x = 0; x < kW; x += 4) {
+            float s = near[y][x];
+            for (int b = y; b < std::min(y + 4, kH); ++b) for (int a = x; a < x + 4; ++a) s = std::min(s, near[b][a]);
+            block[y / 4][x / 4] = s;
+        }
+        good = drawn > 0;
+    }
+    // place, then the view 132 and the lens 200 bytes in: glitch's SViewFrustum
+    bool Hidden(const unsigned char* frustum, const float* box) {
+        float now[35];
+        std::memcpy(now, frustum, 12); std::memcpy(now + 3, frustum + 132, 64); std::memcpy(now + 19, frustum + 200, 64);
+        if (std::memcmp(now, seen_from, sizeof now) != 0) { const auto t = std::chrono::steady_clock::now(); Look(now, now + 3, now + 19); spent += std::chrono::duration<double>(std::chrono::steady_clock::now() - t).count(); }
+        if (!good) return false;
+        ++asked;
+        float x0 = 1e9f, x1 = -1e9f, y0 = 1e9f, y1 = -1e9f, w0 = 1e9f;
+        for (int c = 0; c < 8; ++c) {
+            const float x = box[c & 1 ? 3 : 0], y = box[c & 2 ? 4 : 1], z = box[c & 4 ? 5 : 2];
+            const float w = x * m[3] + y * m[7] + z * m[11] + m[15];
+            if (!(w > 100)) return false;
+            const float k = 1 / w, a = (x * m[0] + y * m[4] + z * m[8] + m[12]) * k, b = (x * m[1] + y * m[5] + z * m[9] + m[13]) * k;
+            x0 = std::min(x0, a); x1 = std::max(x1, a); y0 = std::min(y0, b); y1 = std::max(y1, b); w0 = std::min(w0, w);
+        }
+        if (!(x1 > -1 && x0 < 1 && y1 > -1 && y0 < 1)) return false;        // at the very edge: that is for the game to say
+        const float nearest = 1 / (w0 - 40);
+        const int l = std::clamp(static_cast<int>((x0 + 1) * (kW / 2)), 0, kW - 1), r = std::clamp(static_cast<int>((x1 + 1) * (kW / 2)), 0, kW - 1);
+        const int t = std::clamp(static_cast<int>((1 - y1) * (kH / 2)), 0, kH - 1), e = std::clamp(static_cast<int>((1 - y0) * (kH / 2)), 0, kH - 1);
+        if (r - l > 9 && e - t > 9) {
+            for (int y = t / 4; y <= e / 4; ++y) for (int x = l / 4; x <= r / 4; ++x) if (block[y][x] <= nearest) return false;
+        } else {
+            for (int y = t; y <= e; ++y) for (int x = l; x <= r; ++x) if (near[y][x] <= nearest) return false;
+        }
+        ++left_out;
+        return true;
+    }
+};
+}  // namespace armbat::rio_walls
