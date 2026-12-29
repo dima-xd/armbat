@@ -132,4 +132,14 @@ bool ResolveGuestProperty(const std::string& name, std::string* value) {
     return false;
 }
 
+bool ResolveGuestPropertyAt(unsigned index, std::string* name, std::string* value) {
+    constexpr unsigned count = sizeof(kGuestProperties) / sizeof(kGuestProperties[0]);
+    if (index >= count) {
+        return false;
+    }
+    name->assign(kGuestProperties[index].name);
+    value->assign(kGuestProperties[index].value);
+    return true;
+}
+
 }  // namespace armbat

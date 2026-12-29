@@ -19,4 +19,7 @@ namespace armbat {
 // looks like to an integrity check.
 bool ResolveGuestProperty(const std::string& name, std::string* value);
 
+// Legacy property enumeration: returns the profile entry at index, if any.
+bool ResolveGuestPropertyAt(unsigned index, std::string* name, std::string* value);
+
 }  // namespace armbat

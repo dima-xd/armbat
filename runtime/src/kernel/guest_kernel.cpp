@@ -183,6 +183,8 @@ constexpr std::uint32_t kArmbatResolve = kArmNrBase + 0x101;
 // container does not map, so the guest's libarmbat_props.so carries the name out
 // and receives the answer for the device the container presents.
 constexpr std::uint32_t kArmbatProperty = kArmNrBase + 0x102;
+// Property enumeration by index for bionic's legacy __system_property_find_nth().
+constexpr std::uint32_t kArmbatPropertyNth = kArmNrBase + 0x103;
 
 // ARM uses the asm-generic syscall table, so these numbers are stable.
 enum SyscallNumber : std::uint32_t {
@@ -2261,6 +2263,28 @@ std::int32_t GuestKernel::DispatchPrivate(std::uint32_t number, const std::uint3
         if (!known) {
             return -ENOENT;
         }
+        return static_cast<std::int32_t>(value.size());
+    }
+    case kArmbatPropertyNth: {
+        constexpr std::uint32_t kPropNameMax = 32;
+        constexpr std::uint32_t kPropertyValueMax = 92;
+        if (!arena_.IsMapped(args[1], kPropNameMax) ||
+            !arena_.IsMapped(args[2], kPropertyValueMax)) {
+            return -EFAULT;
+        }
+        std::string name;
+        std::string value;
+        if (!ResolveGuestPropertyAt(args[0], &name, &value)) {
+            return -ENOENT;
+        }
+        if (name.size() >= kPropNameMax) {
+            return -EINVAL;
+        }
+        if (value.size() >= kPropertyValueMax) {
+            value.resize(kPropertyValueMax - 1);
+        }
+        std::memcpy(arena_.Ptr(args[1]), name.c_str(), name.size() + 1);
+        std::memcpy(arena_.Ptr(args[2]), value.c_str(), value.size() + 1);
         return static_cast<std::int32_t>(value.size());
     }
     default:

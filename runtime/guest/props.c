@@ -19,6 +19,7 @@
 #include <stdint.h>
 
 #define ARMBAT_SVC_PROPERTY (0x0f0000u + 0x102u)
+#define ARMBAT_SVC_PROPERTY_NTH (0x0f0000u + 0x103u)
 
 #define PROP_NAME_MAX 32
 #define PROP_VALUE_MAX 92
@@ -44,6 +45,15 @@ static long armbat_property(const char* name, char* value) {
     register long r1 __asm__("r1") = (long)value;
     register long r7 __asm__("r7") = (long)ARMBAT_SVC_PROPERTY;
     __asm__ volatile("svc #0" : "+r"(r0) : "r"(r1), "r"(r7) : "memory");
+    return r0;
+}
+
+static long armbat_property_nth(unsigned index, char* name, char* value) {
+    register long r0 __asm__("r0") = (long)index;
+    register long r1 __asm__("r1") = (long)name;
+    register long r2 __asm__("r2") = (long)value;
+    register long r7 __asm__("r7") = (long)ARMBAT_SVC_PROPERTY_NTH;
+    __asm__ volatile("svc #0" : "+r"(r0) : "r"(r1), "r"(r2), "r"(r7) : "memory");
     return r0;
 }
 
@@ -85,6 +95,18 @@ const struct prop_info* __system_property_find(const char* name) {
         ++index;
     }
     slot->name[index] = '\0';
+    slot->serial = PROP_SERIAL(length, 2 * prop_next_slot + 2);
+    return slot;
+}
+
+const struct prop_info* __system_property_find_nth(unsigned index) {
+    struct prop_info* slot = &prop_slots[prop_next_slot];
+    const long length = armbat_property_nth(index, slot->name, slot->value);
+    if (length < 0) {
+        slot->name[0] = '\0';
+        return 0;
+    }
+    prop_next_slot = (prop_next_slot + 1) % PROP_SLOTS;
     slot->serial = PROP_SERIAL(length, 2 * prop_next_slot + 2);
     return slot;
 }
