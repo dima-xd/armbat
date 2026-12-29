@@ -26,6 +26,9 @@ import javax.microedition.khronos.opengles.GL10
  */
 object GuestPresent {
 
+    private const val EGL_OPENGL_ES_BIT = 0x0001
+    private const val EGL_OPENGL_ES3_BIT = 0x0040
+
     /**
      * True on a thread that is inside a renderer the container wrapped. Set
      * only there, because a swap seen outside it has no framework swap behind
@@ -171,6 +174,81 @@ object GuestPresent {
     @JvmStatic
     fun setRenderer(view: Any, renderer: GLSurfaceView.Renderer) {
         setRenderer(view as GLSurfaceView, renderer)
+    }
+
+    /** Keeps the archive's color choice but adds depth when the driver offers it. */
+    @JvmStatic
+    fun setEGLConfigChooser(view: Any, chooser: GLSurfaceView.EGLConfigChooser) {
+        (view as GLSurfaceView).setEGLConfigChooser(DepthConfigChooser(chooser))
+    }
+
+    private class DepthConfigChooser(
+        private val target: GLSurfaceView.EGLConfigChooser,
+    ) : GLSurfaceView.EGLConfigChooser {
+        override fun chooseConfig(egl: EGL10, display: EGLDisplay): EGLConfig? {
+            val chosen = target.chooseConfig(egl, display) ?: return null
+            if (attribute(egl, display, chosen, EGL10.EGL_DEPTH_SIZE) >= 16) {
+                return chosen
+            }
+            return depthConfig(egl, display, chosen) ?: chosen
+        }
+    }
+
+    private fun attribute(
+        egl: EGL10,
+        display: EGLDisplay,
+        config: EGLConfig,
+        name: Int,
+    ): Int {
+        val value = IntArray(1)
+        return if (egl.eglGetConfigAttrib(display, config, name, value)) value[0] else -1
+    }
+
+    private fun depthConfig(
+        egl: EGL10,
+        display: EGLDisplay,
+        original: EGLConfig,
+    ): EGLConfig? {
+        val count = IntArray(1)
+        if (!egl.eglGetConfigs(display, null, 0, count) || count[0] <= 0) {
+            return null
+        }
+        val configs = arrayOfNulls<EGLConfig>(count[0])
+        if (!egl.eglGetConfigs(display, configs, count[0], count)) {
+            return null
+        }
+        val red = attribute(egl, display, original, EGL10.EGL_RED_SIZE)
+        val green = attribute(egl, display, original, EGL10.EGL_GREEN_SIZE)
+        val blue = attribute(egl, display, original, EGL10.EGL_BLUE_SIZE)
+        val alpha = attribute(egl, display, original, EGL10.EGL_ALPHA_SIZE)
+        val samples = attribute(egl, display, original, EGL10.EGL_SAMPLES)
+        val sampleBuffers = attribute(egl, display, original, EGL10.EGL_SAMPLE_BUFFERS)
+        val renderable = attribute(egl, display, original, EGL10.EGL_RENDERABLE_TYPE)
+        val esBits = EGL_OPENGL_ES_BIT or EGL14.EGL_OPENGL_ES2_BIT or EGL_OPENGL_ES3_BIT
+        val required = renderable and esBits
+        var shallow: EGLConfig? = null
+        for (config in configs) {
+            if (config == null) continue
+            if (attribute(egl, display, config, EGL10.EGL_SURFACE_TYPE) and
+                EGL10.EGL_WINDOW_BIT == 0
+            ) continue
+            if (attribute(egl, display, config, EGL10.EGL_RED_SIZE) != red ||
+                attribute(egl, display, config, EGL10.EGL_GREEN_SIZE) != green ||
+                attribute(egl, display, config, EGL10.EGL_BLUE_SIZE) != blue ||
+                attribute(egl, display, config, EGL10.EGL_ALPHA_SIZE) != alpha ||
+                attribute(egl, display, config, EGL10.EGL_SAMPLES) != samples ||
+                attribute(egl, display, config, EGL10.EGL_SAMPLE_BUFFERS) != sampleBuffers ||
+                attribute(egl, display, config, EGL10.EGL_RENDERABLE_TYPE) and required != required
+            ) continue
+            val depth = attribute(egl, display, config, EGL10.EGL_DEPTH_SIZE)
+            if (depth < 16) continue
+            val stencil = attribute(egl, display, config, EGL10.EGL_STENCIL_SIZE)
+            if (stencil >= 8) return config
+            if (shallow == null || depth > attribute(egl, display, shallow, EGL10.EGL_DEPTH_SIZE)) {
+                shallow = config
+            }
+        }
+        return shallow
     }
 
     /** The archive's renderer, with the presentation appended to each frame. */

@@ -91,7 +91,7 @@ import java.util.zip.ZipFile
 object GuestDex {
 
     /** Bump when the rewrite rules or the cache layout change. */
-    private const val CACHE_VERSION = 51
+    private const val CACHE_VERSION = 52
 
     private const val CACHE_MARKER = ".ok"
     private const val DEX_CLASS_LOADER_CLASS = "Ldalvik/system/DexClassLoader;"
@@ -255,6 +255,8 @@ object GuestDex {
     private const val BYTE_BUFFER_CLASS = "Ljava/nio/ByteBuffer;"
     private const val GL_SURFACE_VIEW_CLASS = "Landroid/opengl/GLSurfaceView;"
     private const val GL_SURFACE_VIEW_RENDERER = "Landroid/opengl/GLSurfaceView\$Renderer;"
+    private const val GL_SURFACE_VIEW_CONFIG_CHOOSER =
+        "Landroid/opengl/GLSurfaceView\$EGLConfigChooser;"
     private const val OBJECT_CLASS = "Ljava/lang/Object;"
     private const val GUEST_PRESENT = "Ldev/armbat/GuestPresent;"
 
@@ -1331,6 +1333,17 @@ object GuestDex {
             (reference.definingClass == GL_SURFACE_VIEW_CLASS ||
                 reference.definingClass in glSurfaceViewOwners) &&
             reference.parameterTypes == listOf(GL_SURFACE_VIEW_RENDERER) &&
+            reference.returnType.toString() == "V" ->
+            ImmutableMethodReference(
+                GUEST_PRESENT,
+                reference.name,
+                listOf(OBJECT_CLASS) + reference.parameterTypes,
+                reference.returnType,
+            )
+        reference.name == "setEGLConfigChooser" &&
+            (reference.definingClass == GL_SURFACE_VIEW_CLASS ||
+                reference.definingClass in glSurfaceViewOwners) &&
+            reference.parameterTypes == listOf(GL_SURFACE_VIEW_CONFIG_CHOOSER) &&
             reference.returnType.toString() == "V" ->
             ImmutableMethodReference(
                 GUEST_PRESENT,
