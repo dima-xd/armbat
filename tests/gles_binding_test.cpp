@@ -4,8 +4,8 @@
 // belong to the bound vertex array object, the other bindings to the current
 // context, a GLES 1.x context has no pixel buffers, and an enabled array the
 // draw does not read is no reason to refuse it. The OES calls for blending, vertex
-// array objects and program binaries are here because the driver has them under
-// another name, which depends on the kind of context.
+// array objects and program binaries are here because the kind of context decides
+// which name works, the OES one or the core one.
 //
 // A case that fails can end the process: the driver then reads an array past its
 // mapping.
@@ -139,7 +139,7 @@ bool BlendsThroughOesNames(Guest& guest) {
 struct Triangle {
     float corners[9] = {-1, -1, 0, 3, -1, 0, -1, 3, 0};
 };
-// One no pixel is in.
+// A triangle without an area, which draws nothing.
 struct Point {
     float corners[9] = {};
 };
@@ -148,13 +148,14 @@ struct Indices {
     std::uint16_t values[6] = {0, 0, 0, 0, 1, 2};
 };
 
-// Names, binds and deletes vertex array objects through the OES names.
-void CheckOesVertexArrays(Guest& guest, const char* context) {
+// Names, binds and deletes vertex array objects through the OES names. False if the
+// driver does not have them.
+bool CheckOesVertexArrays(Guest& guest, const char* context) {
     printf("the OES vertex array calls in a %s context\n", context);
     const auto* extensions = reinterpret_cast<const char*>(glGetString(GL_EXTENSIONS));
     if (extensions == nullptr || strstr(extensions, "GL_OES_vertex_array_object") == nullptr) {
         printf("  skipped: the driver does not have them\n");
-        return;
+        return false;
     }
     const std::uint32_t one = guest.Name("glGenVertexArraysOES");
     const std::uint32_t two = guest.Name("glGenVertexArraysOES");
@@ -176,6 +177,7 @@ void CheckOesVertexArrays(Guest& guest, const char* context) {
     guest.Call("glDeleteVertexArraysOES", {1, guest.Put(0, one)});
     Check(guest.Call("glIsVertexArrayOES", {one}) == GL_FALSE && glGetError() == GL_NO_ERROR,
           "and then that one");
+    return true;
 }
 
 // Two of these objects keep the arrays they were given.
@@ -266,12 +268,14 @@ int main() {
     Check(BlendsThroughOesNames(guest), "set the state of a GLES 1.x context");
     eglMakeCurrent(display, surface, surface, first);
 
-    CheckOesVertexArrays(guest, "GLES 3");
-    Check(DrawsTwoOesVertexArrays(guest), "draw what each of two was given");
+    if (CheckOesVertexArrays(guest, "GLES 3")) {
+        Check(DrawsTwoOesVertexArrays(guest), "draw what each of two was given");
+    }
     eglMakeCurrent(display, surface, surface, older);
-    CheckOesVertexArrays(guest, "GLES 2");
-    glUseProgram(Program());
-    Check(DrawsTwoOesVertexArrays(guest), "draw what each of two was given");
+    if (CheckOesVertexArrays(guest, "GLES 2")) {
+        glUseProgram(Program());
+        Check(DrawsTwoOesVertexArrays(guest), "draw what each of two was given");
+    }
     eglMakeCurrent(display, fixed_surface, fixed_surface, fixed);
     CheckOesVertexArrays(guest, "GLES 1.x");
     eglMakeCurrent(display, surface, surface, first);
@@ -347,7 +351,7 @@ int main() {
             guest.Call("glDrawArrays", {GL_TRIANGLES, 0, 3});
             Check(info.length > 0 && linked != 0 && Drawn() && glGetError() == GL_NO_ERROR,
                   suffix.empty() ? "is linked and drawn" : "also through the OES names");
-            // What a cache holds that was written without the driver.
+            // All zeros, as a cache saved through empty stubs holds.
             memset(guest.Host(binary), 0, 0x8000);
             guest.Call(("glProgramBinary" + suffix).c_str(),
                        {loaded, info.format, binary, static_cast<std::uint32_t>(info.length)});
