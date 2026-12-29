@@ -4626,7 +4626,8 @@ struct JniBridge::Impl {
                 return false;
             }
         }
-        return env->IsSameObject(type, file_class) == JNI_TRUE;
+        // A File the archive's Java half made is a subclass, dev.armbat.GuestFile.
+        return env->IsAssignableFrom(type, file_class) == JNI_TRUE;
     }
 
     // A string the guest's native half hands its Java half that names a guest

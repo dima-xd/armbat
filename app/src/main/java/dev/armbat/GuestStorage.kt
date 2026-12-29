@@ -66,6 +66,14 @@ object GuestStorage {
     /** The guest's expansion files, the stand-in for Android/obb. */
     fun obbDir(packageName: String): File = File(root(), "android/obb/$packageName")
 
+    /**
+     * What an archive has in the container's own storage instead of the shared
+     * tree: the code it unpacks, which the platform only takes from a directory
+     * this uid owns, and the files whose names the shared tree rejects.
+     */
+    fun privateDir(context: Context, packageName: String): File =
+        File(context.filesDir, "guest/$packageName")
+
     private val DATA_FOLDERS = listOf("files", "cache", "databases", "shared_prefs")
 
     /**
