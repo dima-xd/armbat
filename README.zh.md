@@ -8,6 +8,7 @@
 [![Stars](https://img.shields.io/github/stars/dima-xd/armbat?label=stars)](https://github.com/dima-xd/armbat/stargazers)
 
 # Armbat
+<img width="128" height="128" alt="image" src="fastlane/metadata/android/en-US/images/icon.png" />
 
 Armbat 让 32 位 ARM Android 游戏在已经不再支持它们的手机上运行。
 导入 APK，点按，开始游戏。无需 root，无需重新打包，也不需要内置第二个 Android。
