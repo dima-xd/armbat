@@ -148,6 +148,7 @@ void Log(const char* kind, const std::map<std::string, int>& counts, double tota
     }
 }
 
+bool g_wall = false;
 void Report(A32Machine* machine, int frames) {
     const std::size_t count = g_count.load(std::memory_order_acquire);
     const std::size_t stacks = g_stack_count.load(std::memory_order_acquire);
@@ -197,8 +198,8 @@ void Report(A32Machine* machine, int frames) {
             ++inclusive[name];
         }
     }
-    ARMBAT_LOG_INFO("RioProf", "%zu samples over %d frames: %.2f ms of CPU a frame", count, frames,
-                    static_cast<double>(count) / frames);
+    ARMBAT_LOG_INFO("RioProf", "%zu samples over %d frames: %.2f ms of %s a frame", count, frames,
+                    static_cast<double>(count) / frames, g_wall ? "time" : "CPU");
     Log("kind", kinds, static_cast<double>(count), 12);
     Log("self", self, static_cast<double>(count), 160);
     Log("incl", inclusive, static_cast<double>(std::max<std::size_t>(stacks, 1)), 110);
@@ -246,7 +247,10 @@ void RioProfFrame(A32Machine* machine) {
             event.sigev_notify = SIGEV_THREAD_ID;
             event.sigev_signo = SIGPROF;
             event.sigev_notify_thread_id = ::gettid();
-            if (::timer_create(CLOCK_THREAD_CPUTIME_ID, &event, &timer) == 0) {
+            // "wall" in the file: the clock on the wall instead, so what the thread waits for shows up as well (29 Dec: 15 ms a picture, 4 of them work)
+            char how[8] = {}; if (std::FILE* f = std::fopen(flag.c_str(), "r")) { if (std::fscanf(f, "%7s", how) != 1) how[0] = 0; std::fclose(f); }
+            g_wall = how[0] == 'w';
+            if (::timer_create(g_wall ? CLOCK_MONOTONIC : CLOCK_THREAD_CPUTIME_ID, &event, &timer) == 0) {
                 running = true;
                 g_count.store(0);
                 g_stack_count.store(0);
