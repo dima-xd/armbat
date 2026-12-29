@@ -43,6 +43,14 @@ object GameBundle {
                 val e = zip.getEntry(PREFIX + "menus.fix") ?: return
                 zip.getInputStream(e).bufferedReader().readLines().map { it.trim().split(' ') }.filter { it.size == 5 }
             }
+            // Menu files that grew (the page with our settings): `assets/bundle/menus/main|patch/name`, "/" in the name written as "!". They are put behind the end of the expansion file and its table points there;
+            // where the old one stands is remembered, so rio_menus_old brings it back. The bytes go first, the table last: a stop in between leaves the old menu.
+            val whole = ZipFile(context.applicationInfo.sourceDir).use { zip ->
+                zip.entries().asSequence().filter { it.name.startsWith(PREFIX + "menus/") && !it.isDirectory }.map { e ->
+                    val (kind, name) = e.name.removePrefix(PREFIX + "menus/").split('/', limit = 2); Triple(kind, name.replace('!', '/'), zip.getInputStream(e).use { it.readBytes() })
+                }.toList()
+            }
+            val keep = context.getSharedPreferences(PREFS + "_menus", Context.MODE_PRIVATE)
             val old = File(context.filesDir, "rio_menus_old").exists()
             fun bytes(hex: String) = ByteArray(hex.length / 2) { hex.substring(2 * it, 2 * it + 2).toInt(16).toByte() }
             for ((kind, group) in lines.groupBy { it[0] }) {
@@ -57,7 +65,24 @@ object GameBundle {
                     for (i in 0 until count) {
                         val n = at.getInt(16 * i + 8); var e = n; while (text[e] != 0.toByte()) e++
                         val name = String(text, n, e - n, Charsets.ISO_8859_1)
-                        if (group.any { it[1] == name }) place[name] = at.getInt(16 * i).toLong() and 0xffffffffL
+                        val fresh = whole.firstOrNull { it.first == kind && it.second == name }
+                        if (fresh == null && group.none { it[1] == name }) continue
+                        val key = "$kind/$name"; val offset = at.getInt(16 * i).toLong() and 0xffffffffL; val size = at.getInt(16 * i + 4)
+                        val first = keep.getString(key, null)?.split(' ')?.map { it.toLong() }
+                        if (fresh == null) { place[name] = first?.get(0) ?: offset; continue }
+                        // a freshly copied expansion file has its own table again: then what stands in it is the old place
+                        val known = first ?: listOf(offset, size.toLong(), f.length()).also { check(keep.edit().putString(key, it.joinToString(" ")).commit()) }
+                        place[name] = known[0]
+                        val end = known[2] + whole.takeWhile { it !== fresh }.filter { it.first == kind }.sumOf { (it.third.size + 15L) / 16 * 16 }
+                        val goal = if (old) known[0] to known[1] else end to fresh.third.size.toLong()
+                        if (!old) {
+                            val now = ByteArray(fresh.third.size); val there = f.length() >= end + now.size && run { f.seek(end); f.readFully(now); now.contentEquals(fresh.third) }
+                            if (!there) { f.seek(end); f.write(fresh.third); f.fd.sync() }
+                        }
+                        if (offset != goal.first || size.toLong() != goal.second) {
+                            f.seek(16L + 16 * i); f.writeInt(goal.first.toInt()); f.writeInt(goal.second.toInt()); f.fd.sync()
+                            ArmbatLog.i("RioMenus", "$name: now ${goal.second} bytes at ${goal.first}")
+                        }
                     }
                     var wrote = 0; var strange = 0
                     for (l in group) {
