@@ -249,9 +249,11 @@ class ModMenu(private val activity: Activity, private val host: Host) {
             Part("📐", "New game menus", { !File(activity.filesDir, "rio_menus_old").exists() }, true) { put("rio_menus_old", if (it) null else "1") },
         ),
     ) }
-    private val vanilla get() = parts.all { g -> g.second.none { runCatching(it.isNew).getOrDefault(true) } }
+    /** The menus stay new in every style: the old ones have no page to switch back on (29 Dec). */
+    private val switched get() = parts.flatMap { it.second }.filter { it.name != "New game menus" }
+    private val vanilla get() = switched.none { runCatching(it.isNew).getOrDefault(true) }
     private fun vanilla(on: Boolean) {
-        val all = parts.flatMap { it.second }
+        val all = switched
         val done = runCatching {
             if (on) {
                 prefs.edit().putString("new_parts", all.filter { it.isNew() }.joinToString("|") { it.name }).putString("new_look", text("rio_look")).putString("new_weather", text("rio_weather")).putString("new_streets", text("rio_budget")).putString("new_feel", tuned("4099")).apply()
@@ -400,7 +402,6 @@ class ModMenu(private val activity: Activity, private val host: Host) {
             news("Suspension", named("Suspension")),
             onOff("Show heat", { prefs.getBoolean("meter_heat", false) }) { prefs.edit().putBoolean("meter_heat", it).apply(); meter() },
             Choice("Mod button", listOf("Shown", "Hidden"), { if (buttonShown) 0 else 1 }) { prefs.edit().putBoolean("mod_button", it == 0).apply(); (activity as? GuestActivity)?.modButton(); badge() },
-            news("Menus", named("New game menus")),
         ),
         "Reset" to listOf(
             Choice("Style", listOf("Revival", "Vanilla HD", "Vanilla 2011"), ::styleNow, ::style),
