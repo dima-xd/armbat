@@ -273,7 +273,7 @@ class ModMenu(private val activity: Activity, private val host: Host) {
     /** Clouds, rain, fog and wind, 0 to 1 (rio_weather.inc). Auto mixes them by itself. */
     private val weathers = listOf("Auto" to null, "Clear" to "0.12 0 0 0.2", "Sun and clouds" to "0.55 0 0 0.5", "Sun and showers" to "0.6 0.35 0 0.4", "Drizzle and mist" to "0.92 0.2 0.4 0.15",
         "Rain" to "1 0.6 0.2 0.4", "Storm" to "1 1 0.3 1", "Fog" to "0.6 0 1 0.05", "Fog and rain" to "1 0.4 0.8 0.2", "Original" to "off")
-    private val rates = listOf("Screen" to 0f, "60 on battery" to -60f, "60" to 60f, "45" to 45f, "30" to 30f)
+    private val rates = listOf("Full" to 0f, "60 on battery" to -60f, "60" to 60f, "45" to 45f, "30" to 30f)
     private fun graphics(): List<Item> = listOf(
         Item("🖥", "Preset", value = { quality()?.name ?: "Custom" }) { quality(qualities[(qualities.indexOf(quality()) + 1) % qualities.size]); reopen() },
         head("Picture"),
@@ -386,7 +386,7 @@ class ModMenu(private val activity: Activity, private val host: Host) {
             keyed("Driving", "4099", "Weight" to "0", "A little weight" to "0.5", "Original" to "-1"),
             of("Joystick", { text("rio_stick") ?: "0" }, "Original" to "0", "Plain" to "1") { put("rio_stick", if (it == "1") "1" else null); StickOverlay.choose() },
         ),
-        "Everything" to listOf(
+        "Reset" to listOf(
             Choice("Style", listOf("Revival", "Vanilla 2011"), { if (vanilla) 1 else 0 }) { vanilla(it == 1) },
             act("Default settings", "Press") { defaults() },
             act("Restart the game", "Press") { host.restart() },
