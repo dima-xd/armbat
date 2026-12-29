@@ -8,6 +8,7 @@ English · [中文](README.zh.md) · [Website](https://armbat.dev/) · [Discord]
 [![Stars](https://img.shields.io/github/stars/dima-xd/armbat?label=stars)](https://github.com/dima-xd/armbat/stargazers)
 
 # Armbat
+<img width="128" height="128" alt="image" src="https://f-droid.org/repo/dev.armbat/en-US/icon_5D8kgRrwrvQni_PMmCfzim7icpSS7UsfNcnqTRWqlbk=.png" />
 
 Armbat runs 32-bit ARM Android games on phones that no longer support them.
 Import an APK, tap it, play. No root, no repackaging, no second Android inside.
