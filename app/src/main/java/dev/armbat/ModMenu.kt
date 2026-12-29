@@ -256,7 +256,7 @@ class ModMenu(private val activity: Activity, private val host: Host) {
         val all = switched
         val done = runCatching {
             if (on) {
-                prefs.edit().putString("new_parts", all.filter { it.isNew() }.joinToString("|") { it.name }).putString("new_look", text("rio_look")).putString("new_weather", text("rio_weather")).putString("new_streets", text("rio_budget")).putString("new_feel", tuned("4099")).apply()
+                if (prefs.getInt("style", 0) == 0) prefs.edit().putString("new_parts", all.filter { it.isNew() }.joinToString("|") { it.name }).putString("new_look", text("rio_look")).putString("new_weather", text("rio_weather")).putString("new_streets", text("rio_budget")).putString("new_feel", tuned("4099")).apply()
                 all.forEach { it.set(false) }
             } else {
                 val before = prefs.getString("new_parts", null)?.split('|')
@@ -270,7 +270,7 @@ class ModMenu(private val activity: Activity, private val host: Host) {
         val new = !p.isNew(); val done = runCatching { p.set(new) }.isSuccess
         host.toast(if (!done) "Could not change it" else "${p.name}: ${if (new) "new" else "original"}${if (p.later) ", after a restart" else ""}"); reopen()
     }
-    private fun vanillaItem() = Item("🕹", "Vanilla", value = { if (vanilla) "ON" else "OFF" }) { vanilla(!vanilla); reopen() }
+    private fun vanillaItem() = Item("🕹", "Vanilla", value = { if (vanilla) "ON" else "OFF" }) { style(if (styleNow() == 0) 1 else 0); reopen() }
 
     /** Clouds, rain, fog and wind, 0 to 1 (rio_weather.inc). Auto mixes them by itself. */
     private val weathers = listOf("Auto" to null, "Clear" to "0.12 0 0 0.2", "Sun and clouds" to "0.55 0 0 0.5", "Sun and showers" to "0.6 0.35 0 0.4", "Drizzle and mist" to "0.92 0.2 0.4 0.15",
@@ -404,7 +404,7 @@ class ModMenu(private val activity: Activity, private val host: Host) {
             Choice("Mod button", listOf("Shown", "Hidden"), { if (buttonShown) 0 else 1 }) { prefs.edit().putBoolean("mod_button", it == 0).apply(); (activity as? GuestActivity)?.modButton(); badge() },
         ),
         "Reset" to listOf(
-            Choice("Style", listOf("Revival", "Vanilla HD", "Vanilla 2011"), ::styleNow, ::style),
+            Choice("Style", listOf("Revival", "Vanilla HD", "Vanilla 2011", "My own mix"), ::styleNow, ::style),
             act("Default settings", "Press") { defaults() },
             act("Restart the game", "Press") { host.restart() },
         ),
@@ -412,7 +412,7 @@ class ModMenu(private val activity: Activity, private val host: Host) {
     /** As it was made: every change of ours on, the preset that suits the device, plain colours, normal controls. */
     private fun defaults() {
         runCatching {
-            prefs.edit().remove("old_quality").remove("old_tune").remove("old_camera").apply()
+            prefs.edit().remove("old_quality").remove("old_tune").remove("old_camera").putInt("style", 0).apply()
             parts.flatMap { it.second }.filter { !it.isNew() }.forEach { it.set(true) }
             put("rio_look", null); put("rio_weather", null); put("rio_sound", null); put("rio_stick", null); StickOverlay.choose(); tune(mapOf("4102" to "0", "4099" to "0")); host.frameRate(null); preset(qualities.size)
         }
@@ -420,20 +420,23 @@ class ModMenu(private val activity: Activity, private val host: Host) {
     }
     /** Revival; the game of 2011 in our sharpness; the game of 2011 with its own picture as well (60 %, half textures, its distances; seen after a restart). What was set before comes back with Revival. */
     private val pictureKeys = listOf("4096", "88", "76", "4127", "92", "96", "212", "228")
-    private fun styleNow() = if (!vanilla) 0 else if (prefs.contains("old_quality")) 2 else 1
-    private fun style(n: Int) {
-        val was = styleNow(); if (n == was) return
-        if (was == 0) { prefs.edit().putString("old_camera", tuned("4102")).apply(); vanilla(true); tune(mapOf("4102" to "0.72")) }      // 100 of 139: the drag of 2011
-        if (was == 2) {
+    /** 0 Revival, 1 Vanilla HD, 2 Vanilla 2011, 3 = one of those two with something of ours switched back on ("new cars and vanilla hd and weather etc"). */
+    private fun styleNow(): Int { val base = prefs.getInt("style", 0); return if (base == 0) (if (vanilla) 1 else 0) else if (vanilla) base else 3 }
+    private fun style(to: Int) {
+        val n = to % 3; val base = prefs.getInt("style", 0)
+        if (n == styleNow()) return
+        if (base == 0 && !vanilla) prefs.edit().putString("old_camera", tuned("4102")).apply()
+        if (prefs.contains("old_quality") && n != 2) {
             put("rio_quality", prefs.getString("old_quality", null)); prefs.getString("old_tune", null)?.split('|')?.associate { it.substringBefore(' ') to it.substringAfter(' ') }?.let { tune(it) }
-            prefs.edit().remove("old_quality").remove("old_tune").apply()
-        }
-        if (n == 2) {
-            prefs.edit().putString("old_quality", text("rio_quality") ?: "1.0 0 hand").putString("old_tune", pictureKeys.joinToString("|") { "$it ${tuned(it)}" }).apply()
-            put("rio_quality", "0.6 1 hand"); tune(normal.filterKeys { it in pictureKeys } + ("4127" to "-1"))
+            prefs.edit().remove("old_quality").remove("old_tune").apply(); host.toast("Restart the game to see all of it")
         }
         if (n == 0) { vanilla(false); tune(mapOf("4102" to (prefs.getString("old_camera", null) ?: "0"))) }
-        if (n == 2 || was == 2) host.toast("Restart the game to see all of it")
+        else { if (!vanilla) vanilla(true); tune(mapOf("4102" to "0.72")) }                                        // 100 of 139: the drag of 2011
+        if (n == 2 && !prefs.contains("old_quality")) {
+            prefs.edit().putString("old_quality", text("rio_quality") ?: "1.0 0 hand").putString("old_tune", pictureKeys.joinToString("|") { "$it ${tuned(it)}" }).apply()
+            put("rio_quality", "0.6 1 hand"); tune(normal.filterKeys { it in pictureKeys } + ("4127" to "-1")); host.toast("Restart the game to see all of it")
+        }
+        prefs.edit().putInt("style", n).apply()
     }
     private var optionsSent = ""
     private val optionsBeat = object : Runnable { override fun run() { if (activity.isFinishing || activity.isDestroyed) return; options(); ui.postDelayed(this, 350) } }

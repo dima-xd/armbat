@@ -4000,8 +4000,8 @@ mediump float rioNear() {
     highp vec2 g = rioD.xy + rioAir[8].xy;
     // a stone smaller than a dot of the screen would only shimmer
     mediump float a = clamp(1.5 - rioD.w / 1000.0, 0.0, 1.0), b = clamp(1.5 - rioD.w / 560.0, 0.0, 1.0), d = clamp(1.5 - rioD.w / 300.0, 0.0, 1.0);
-    mediump float s = (0.04 + 0.13 * poor) * a * rioStones(g, 5.0);
-    if (poor > 0.0) s += poor * a * (0.13 * rioStones(g + 700.0, 16.0) + 0.09 * rioStones(g + 3100.0, 2.5) * b);
+    mediump float s = (0.04 + 0.24 * poor) * a * rioStones(g, 5.0);
+    if (poor > 0.0) s += poor * a * (0.20 * rioStones(g + 700.0, 16.0) + 0.24 * rioStones(g + 3100.0, 2.5) * b - 0.30 * smoothstep(0.28, 0.45, rioStones(g + 1900.0, 3.2)));
     if (b > 0.0) s += 0.10 * b * rioStones(g + 1300.0, 1.6);
     if (d > 0.0) s += 0.15 * d * rioStones(g + 2100.0, 0.625);
     k *= 1.0 + s * max(level, poor) * rioAir[26].w;
