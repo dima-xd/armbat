@@ -56,11 +56,14 @@ constexpr std::uint32_t kStubRegionLimit = 0x100000;
 
 }  // namespace
 
+HleCall::HleCall(A32Machine& machine, GuestArena& arena)
+    : machine_(machine), arena_(arena), regs_(machine.CurrentRegs()) {}
+
 std::uint32_t HleCall::Arg(std::size_t index) const {
     if (index < 4) {
-        return machine_.Reg(index);
+        return regs_ != nullptr ? regs_[index] : machine_.Reg(index);
     }
-    const std::uint32_t sp = machine_.Reg(13);
+    const std::uint32_t sp = regs_ != nullptr ? regs_[13] : machine_.Reg(13);
     const std::uint32_t slot = sp + static_cast<std::uint32_t>(4 * (index - 4));
     std::uint32_t value = 0;
     if (!arena_.IsMapped(slot, sizeof(value))) {
@@ -71,7 +74,11 @@ std::uint32_t HleCall::Arg(std::size_t index) const {
 }
 
 void HleCall::Return(std::uint32_t value) {
-    machine_.SetReg(0, value);
+    if (regs_ != nullptr) {
+        regs_[0] = value;
+    } else {
+        machine_.SetReg(0, value);
+    }
 }
 
 std::uint32_t HleCall::ErrnoCell() const {
@@ -80,12 +87,24 @@ std::uint32_t HleCall::ErrnoCell() const {
 }
 
 void HleCall::ReturnPair(std::uint32_t first, std::uint32_t second) {
+    if (regs_ != nullptr) {
+        regs_[0] = first;
+        regs_[1] = second;
+        return;
+    }
     machine_.SetReg(0, first);
     machine_.SetReg(1, second);
 }
 
 void HleCall::ReturnQuad(std::uint32_t r0, std::uint32_t r1, std::uint32_t r2,
                          std::uint32_t r3) {
+    if (regs_ != nullptr) {
+        regs_[0] = r0;
+        regs_[1] = r1;
+        regs_[2] = r2;
+        regs_[3] = r3;
+        return;
+    }
     machine_.SetReg(0, r0);
     machine_.SetReg(1, r1);
     machine_.SetReg(2, r2);
@@ -231,32 +250,47 @@ GuestArena::ReadLease HleCall::LeaseString(std::uint32_t address,
 GuestArena::ReadLease HleCall::LockForRead() { return arena_.LockForRead(); }
 
 struct HleRegistry::DispatchGate {
+    static constexpr std::uint64_t kClosed = 1ull << 63;
     std::mutex mutex;
     std::condition_variable idle;
-    unsigned active = 0;
-    bool closed = false;
+    std::atomic<std::uint64_t> state{0};
 
     bool Enter() {
-        const std::lock_guard lock(mutex);
-        if (closed) {
-            return false;
+        std::uint64_t current = state.load(std::memory_order_acquire);
+        for (;;) {
+            if ((current & kClosed) != 0) {
+                return false;
+            }
+            if (state.compare_exchange_weak(current, current + 1, std::memory_order_acq_rel,
+                                            std::memory_order_acquire)) {
+                return true;
+            }
         }
-        ++active;
-        return true;
     }
 
     void Leave() {
+        const std::uint64_t previous = state.fetch_sub(1, std::memory_order_acq_rel);
+        if (previous != (kClosed | 1)) {
+            return;
+        }
         {
             const std::lock_guard lock(mutex);
-            --active;
         }
         idle.notify_all();
     }
 
     void CloseAndWait() {
+        std::uint64_t current = state.load(std::memory_order_relaxed);
+        while ((current & kClosed) == 0) {
+            if (state.compare_exchange_weak(current, current | kClosed, std::memory_order_acq_rel,
+                                            std::memory_order_relaxed)) {
+                break;
+            }
+        }
         std::unique_lock lock(mutex);
-        closed = true;
-        idle.wait(lock, [this] { return active == 0; });
+        idle.wait(lock, [this] {
+            return (state.load(std::memory_order_acquire) & ~kClosed) == 0;
+        });
     }
 };
 
@@ -669,7 +703,6 @@ bool HleRegistry::Dispatch(std::uint32_t svc, A32Machine& machine) {
 
 bool HleRegistry::DispatchIndex(std::uint32_t index, A32Machine& machine) {
     const std::string& hle_name = names_[index];
-    const bool graphics = hle_name.rfind("gl", 0) == 0 || hle_name.rfind("egl", 0) == 0;
 #if defined(ARMBAT_TRACY)
     // One zone per platform call, named after the import; graphics calls are
     // included so the GL/EGL stream appears on the timeline.
@@ -684,8 +717,10 @@ bool HleRegistry::DispatchIndex(std::uint32_t index, A32Machine& machine) {
     Record(index, machine.Reg(14), false);
     machine.SetHleCall(names_[index].c_str());
     CensusCall(index);
-    const bool watch = graphics && frame::HleTraceEnabled() &&
-                       hle_name != "glGetError" && hle_name != "eglGetError";
+    const bool graphics =
+        frame::HleTraceEnabled() &&
+        (hle_name.rfind("gl", 0) == 0 || hle_name.rfind("egl", 0) == 0);
+    const bool watch = graphics && hle_name != "glGetError" && hle_name != "eglGetError";
     std::uint32_t watched[8] = {};
     if (watch) {
         for (std::size_t i = 0; i < 8; ++i) {

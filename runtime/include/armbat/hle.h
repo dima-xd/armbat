@@ -27,7 +27,7 @@ class GuestKernel;
 // One call from guest code into a host implementation.
 class HleCall {
 public:
-    HleCall(A32Machine& machine, GuestArena& arena) : machine_(machine), arena_(arena) {}
+    HleCall(A32Machine& machine, GuestArena& arena);
 
     // AAPCS argument: r0..r3, then stacked words.
     std::uint32_t Arg(std::size_t index) const;
@@ -82,6 +82,7 @@ private:
 
     A32Machine& machine_;
     GuestArena& arena_;
+    std::uint32_t* regs_ = nullptr;
 };
 
 using HleFunction = std::function<void(HleCall&)>;

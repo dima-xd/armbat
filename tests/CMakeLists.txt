@@ -61,6 +61,16 @@ add_executable(s3tc_test s3tc_test.cpp)
 target_link_libraries(s3tc_test PRIVATE armbat_core armbat_warnings EGL GLESv3)
 target_compile_features(s3tc_test PRIVATE cxx_std_20)
 
+# Closing an HLE registry waits for an active handler and refuses new calls.
+add_executable(dispatch_close_test dispatch_close_test.cpp)
+target_link_libraries(dispatch_close_test PRIVATE armbat_core armbat_warnings)
+target_compile_features(dispatch_close_test PRIVATE cxx_std_20)
+
+# Recursive read leases stay safe when a writer is waiting on the arena.
+add_executable(arena_lock_test arena_lock_test.cpp)
+target_link_libraries(arena_lock_test PRIVATE armbat_core armbat_warnings)
+target_compile_features(arena_lock_test PRIVATE cxx_std_20)
+
 # How many references a guest deleted inside one native call the JNI bridge
 # keeps alive until the call returns: bounded, oldest released first, each once.
 add_executable(deferred_releases_test deferred_releases_test.cpp)

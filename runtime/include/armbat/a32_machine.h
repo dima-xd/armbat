@@ -226,6 +226,8 @@ public:
     void CopySvcHandlersFrom(const A32Machine& other);
 
     std::uint32_t Reg(std::size_t index) const;
+    // Direct register file of the running Jit, or null without guest code.
+    std::uint32_t* CurrentRegs();
 
     // Flushes the running code cache so the next fetch reports the guest pc
     // (see RequestGuestSample). Diagnostic only.

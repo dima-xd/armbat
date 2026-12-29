@@ -4,12 +4,29 @@
 #include <cstdint>
 #include <memory>
 #include <atomic>
+#include <condition_variable>
 #include <mutex>
 #include <shared_mutex>
 #include <utility>
 #include <vector>
 
 namespace armbat {
+
+// Reader-writer lock with a single atomic fast path for the common reader.
+class ArenaRwLock {
+public:
+    void lock();
+    void unlock();
+    void lock_shared();
+    void unlock_shared();
+
+private:
+    static constexpr std::uint64_t kWriter = 1ull << 63;
+    std::atomic<std::uint64_t> state_{0};
+    std::mutex writer_mutex_;
+    std::mutex wait_mutex_;
+    std::condition_variable idle_;
+};
 
 // Flat guest address space: guest address is a 32-bit offset into the arena, so
 // host_pointer = Base() + guest_address and no pointer translation is needed.
@@ -161,8 +178,8 @@ public:
 
 private:
     friend class ReadLease;
-    void AcquireReadLock();
-    void ReleaseReadLock();
+    void AcquireReadLock() const;
+    void ReleaseReadLock() const;
     void Normalize();
     static void NormalizeRanges(
         std::vector<std::pair<std::uint64_t, std::uint64_t>>& ranges);
@@ -191,7 +208,7 @@ private:
     std::unique_ptr<std::atomic<std::uint8_t>[]> pages_;
     // Guest threads map and query ranges concurrently: mmap from one thread while
     // another faults into the callbacks. Readers are the common case.
-    mutable std::shared_mutex ranges_mutex_;
+    mutable ArenaRwLock ranges_mutex_;
     std::vector<std::pair<std::uint64_t, std::uint64_t>> mapped_;
     std::vector<std::pair<std::uint64_t, std::uint64_t>> reserved_;
 };

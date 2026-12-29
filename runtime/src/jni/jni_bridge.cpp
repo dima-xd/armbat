@@ -851,6 +851,7 @@ struct JniBridge::Impl {
     static constexpr std::uint64_t kAliasBudget = 16u << 20;
     std::mutex alias_mutex;
     std::vector<ElementsAlias> aliases;
+    std::atomic<std::size_t> alias_count{0};
 
     // Guest references. Index 0 is null, so a handle is 1-based. A slot whose
     // object is null is free and can be reused; a global entry belongs to the
@@ -1100,7 +1101,7 @@ struct JniBridge::Impl {
     // which is worse than no name at all.
     inline static thread_local std::size_t current_env_index = 0;
     inline static thread_local std::uint32_t current_env_lr = 0;
-    inline static thread_local std::string current_call;
+    inline static thread_local const MethodRef* current_call = nullptr;
 
     // Takes a pending throwable off the thread so the bridge can make JNI calls
     // of its own for a call the spec allows with one pending. Null if none.
@@ -1277,9 +1278,11 @@ struct JniBridge::Impl {
                 const bool legal = NullIsAJavaValue(current_env_index);
                 if (LogAllowed(legal ? "jni-null-value" : "jni-null", 40)) {
                     LogWrite(legal ? LogLevel::Debug : LogLevel::Error, "Armbat",
-                             "jni: #%zu at 0x%08x produced a null object%s%s",
+                             "jni: #%zu at 0x%08x produced a null object%s%s%s",
                              current_env_index, current_env_lr,
-                             current_call.empty() ? "" : " from ", current_call.c_str());
+                             current_call != nullptr ? " from " : "",
+                             current_call != nullptr ? current_call->name.c_str() : "",
+                             current_call != nullptr ? current_call->signature.c_str() : "");
                 }
             }
             return 0;
@@ -3646,6 +3649,7 @@ struct JniBridge::Impl {
             }
             aliases.push_back(
                 ElementsAlias{global, block, length, bytes, &RefreshElements<T>, MirrorThread()});
+            alias_count.store(aliases.size(), std::memory_order_release);
             // Freed under the same lock that RefreshAliases pins its copy with: a
             // reference dropped outside it could be released between that copy and
             // the copies back into the blocks.
@@ -3661,6 +3665,7 @@ struct JniBridge::Impl {
             if (it->block == block) {
                 jobject dropped = it->array;
                 aliases.erase(it);
+                alias_count.store(aliases.size(), std::memory_order_release);
                 HostEnv()->DeleteGlobalRef(dropped);
                 break;
             }
@@ -3672,6 +3677,9 @@ struct JniBridge::Impl {
     // lock so the JNI copies below run without it, and it is a fixed array because
     // this sits on the call path.
     void RefreshAliases() {
+        if (alias_count.load(std::memory_order_acquire) == 0) {
+            return;
+        }
         std::array<ElementsAlias, kAliasCount> live{};
         std::size_t count = 0;
         JNIEnv* env = HostEnv();
@@ -4164,8 +4172,36 @@ struct JniBridge::Impl {
         }
     };
 
+    struct ArgumentValues {
+        static constexpr std::size_t kInline = 8;
+        std::array<jvalue, kInline> inline_values{};
+        std::vector<jvalue> overflow;
+        std::size_t count = 0;
+
+        void push_back(const jvalue& value) {
+            if (count < kInline) {
+                inline_values[count] = value;
+            } else {
+                if (overflow.empty()) {
+                    overflow.assign(inline_values.begin(), inline_values.end());
+                }
+                overflow.push_back(value);
+            }
+            ++count;
+        }
+
+        std::size_t size() const { return count; }
+        bool empty() const { return count == 0; }
+        jvalue* data() { return overflow.empty() ? inline_values.data() : overflow.data(); }
+        const jvalue* data() const {
+            return overflow.empty() ? inline_values.data() : overflow.data();
+        }
+        jvalue& operator[](std::size_t index) { return data()[index]; }
+        const jvalue& operator[](std::size_t index) const { return data()[index]; }
+    };
+
     void ReadArguments(const std::string& signature, GuestArguments& in,
-                       std::vector<jvalue>& out) {
+                       ArgumentValues& out) {
         std::size_t at = signature.find('(');
         if (at == std::string::npos) {
             in.ok = false;
@@ -4238,7 +4274,7 @@ struct JniBridge::Impl {
     // question a silent catch block hides. Arguments are formatted by the
     // signature the guest resolved the method with: a string prints as text, an
     // object as a handle, a number as a number. Nothing here calls guest code.
-    void TraceCall(HleCall& call, const MethodRef& ref, const std::vector<jvalue>& values,
+    void TraceCall(HleCall& call, const MethodRef& ref, const ArgumentValues& values,
                    jobject object) {
         JNIEnv* env = HostEnv();
         std::string text = ClassNameOf(env, object);
@@ -4361,12 +4397,15 @@ struct JniBridge::Impl {
         // Java may have written into an array whose block the guest is still
         // reading; see ElementsAlias. A call that threw leaves the array in an
         // unknown state, and JNI reads are not allowed with it pending anyway.
-        if (!HostEnv()->ExceptionCheck()) {
-            RefreshAliases();
-            // The only moment a stream track accepts a start threshold is between
-            // the call that built it and the call that starts it, so every guest
-            // to Java call gets checked while the helper is present.
-            if (!is_static && object != nullptr && g_audio_helper != nullptr) {
+        const bool aliases_active = alias_count.load(std::memory_order_acquire) != 0;
+        // Stream tracks accept a start threshold only before start, so every
+        // guest to Java call must be checked while the helper is present.
+        const bool audio_fix = !is_static && object != nullptr && g_audio_helper != nullptr;
+        if ((aliases_active || audio_fix) && !HostEnv()->ExceptionCheck()) {
+            if (aliases_active) {
+                RefreshAliases();
+            }
+            if (audio_fix) {
                 ApplyAudioTrackFix(HostEnv(), object);
             }
         }
@@ -4558,7 +4597,7 @@ struct JniBridge::Impl {
             arguments.jvalue = form == 2;
             arguments.address = call.Arg(static_cast<std::size_t>(first_word));
         }
-        std::vector<jvalue> values;
+        ArgumentValues values;
         ReadArguments(ref.signature, arguments, values);
         if (!arguments.ok) {
             call.Return(0);
@@ -4569,8 +4608,8 @@ struct JniBridge::Impl {
         const char returns = has_result ? ref.signature[close + 1] : 'V';
         const char* result_descriptor =
             has_result ? ref.signature.c_str() + close + 1 : nullptr;
-        // The null-object diagnostic names the method it came from, and says
-        // whether the framework threw something the guest then had to deal with.
+        // The null-object diagnostic names the method it came from and whether
+        // the framework threw something the guest then had to deal with.
         // A null answer from the guest's own file reader is silent to the
         // caller, so name the file that was asked for.
         if (ref.name == "getFileDataBytes") {
@@ -4591,8 +4630,8 @@ struct JniBridge::Impl {
         if (armbat::DebugTraceMatches(ref.name.c_str(), ref.signature.c_str())) {
             TraceCall(call, ref, values, object);
         }
-        const std::string previous = current_call;
-        current_call = ref.name + ref.signature;
+        const MethodRef* const previous = current_call;
+        current_call = &ref;
         jobject call_type = type;
         jmethodID method = ref.method;
         if (family == 2) {
@@ -4692,8 +4731,7 @@ struct JniBridge::Impl {
     // descriptor that opens the guest's own saves sees nothing through
     // `new File(<guest path>)`. The translation happens once, where the object
     // is born, and everything derived from it carries the real path.
-    jstring TranslatedFilePath(jclass type, const MethodRef& ref,
-                               std::vector<jvalue>& values) {
+    jstring TranslatedFilePath(jclass type, const MethodRef& ref, ArgumentValues& values) {
         if (ref.signature != "(Ljava/lang/String;)V" || values.empty() ||
             values[0].l == nullptr) {
             return nullptr;
@@ -4844,14 +4882,14 @@ struct JniBridge::Impl {
             arguments.jvalue = form == 2;
             arguments.address = call.Arg(3);
         }
-        std::vector<jvalue> values;
+        ArgumentValues values;
         ReadArguments(ref.signature, arguments, values);
         if (!arguments.ok) {
             call.Return(0);
             return;
         }
-        const std::string previous = current_call;
-        current_call = ref.name + ref.signature;
+        const MethodRef* const previous = current_call;
+        current_call = &ref;
         jstring translated = TranslatedFilePath(type, ref, values);
         if (translated != nullptr) {
             values[0].l = translated;

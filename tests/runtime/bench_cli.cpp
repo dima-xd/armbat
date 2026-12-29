@@ -303,6 +303,29 @@ int main(int argc, char** argv) {
         machine.Call(GuestSym(armbat::generated::sym::bench_hle),
                      {kTrampolineAddr, options.hle_iterations});
     });
+    RunBench(options.only, "arena.lock", options.hle_iterations, options.warmup,
+             options.samples, [&] {
+        for (std::uint32_t i = 0; i < options.hle_iterations; ++i) {
+            const auto lease = arena.LockForRead();
+            (void)lease;
+        }
+    });
+    RunBench(options.only, "arena.lease", options.hle_iterations, options.warmup,
+             options.samples, [&] {
+        for (std::uint32_t i = 0; i < options.hle_iterations; ++i) {
+            const auto lease = arena.Lease(kBufferA, 64);
+            (void)lease;
+        }
+    });
+    RunBench(options.only, "arena.nested", options.hle_iterations, options.warmup,
+             options.samples, [&] {
+        for (std::uint32_t i = 0; i < options.hle_iterations; ++i) {
+            const auto outer = arena.LockForRead();
+            const auto inner = arena.Lease(kBufferA, 64);
+            (void)outer;
+            (void)inner;
+        }
+    });
     RunBench(options.only, "jit.vfp", 250000, options.warmup, options.samples, [&] {
         machine.Call(GuestSym(armbat::generated::sym::bench_vfp_reg), {250000});
     });

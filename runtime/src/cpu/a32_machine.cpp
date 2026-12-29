@@ -345,7 +345,7 @@ public:
             machine->RunSafePoint();
             // A patched instruction: the debugger gets the trap before anything
             // else looks at the number, because the number is the debugger's.
-            if (armbat::DebugHandleTrapSvc(*machine, svc)) {
+            if (svc == armbat::kDebugSvc && armbat::DebugHandleTrapSvc(*machine, svc)) {
                 return;
             }
         }
@@ -1692,6 +1692,11 @@ std::uint32_t A32Machine::Reg(std::size_t index) const {
     // thread that owns it.
     Dynarmic::A32::Jit* const jit = impl_->active_jit.load(std::memory_order_acquire);
     return jit != nullptr ? jit->Regs().at(index) : 0;
+}
+
+std::uint32_t* A32Machine::CurrentRegs() {
+    Dynarmic::A32::Jit* const jit = impl_->active_jit.load(std::memory_order_acquire);
+    return jit != nullptr ? jit->Regs().data() : nullptr;
 }
 
 bool A32Machine::ReadGuestWord(std::uint32_t address, std::uint32_t* value) const {

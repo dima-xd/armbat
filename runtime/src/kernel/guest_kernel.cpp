@@ -1180,9 +1180,20 @@ bool GuestKernel::Handle(std::uint32_t svc, A32Machine& machine) {
         ~CallerRestore() { t_calling_machine = previous; }
     } restore{previous_caller};
 
-    const std::uint32_t args[6] = {machine.Reg(0), machine.Reg(1), machine.Reg(2),
-                                   machine.Reg(3), machine.Reg(4), machine.Reg(5)};
-    const std::uint32_t number = machine.Reg(7);
+    std::uint32_t* const regs = machine.CurrentRegs();
+    std::uint32_t args[6] = {};
+    std::uint32_t number = 0;
+    if (regs != nullptr) {
+        for (std::size_t i = 0; i < 6; ++i) {
+            args[i] = regs[i];
+        }
+        number = regs[7];
+    } else {
+        for (std::size_t i = 0; i < 6; ++i) {
+            args[i] = machine.Reg(i);
+        }
+        number = machine.Reg(7);
+    }
 
     ++calls_;
     last_number_ = number;
@@ -1197,11 +1208,11 @@ bool GuestKernel::Handle(std::uint32_t svc, A32Machine& machine) {
     const bool traced_number = number == 3 || number == 4 || number == 5 || number == 45 ||
                                number == 54 || number == 91 || number == 120 || number == 125 ||
                                number == 192 || number == 197 || number == 240 || number == 322;
-    char trace_label[24];
-    const int trace_length =
-        std::snprintf(trace_label, sizeof(trace_label), "syscall %u", number);
     ARMBAT_ZONE_IF("syscall", traced_number);
     if (traced_number) {
+        char trace_label[24];
+        const int trace_length =
+            std::snprintf(trace_label, sizeof(trace_label), "syscall %u", number);
         ARMBAT_ZONE_RENAME_IF(armbat_zone, trace_label, static_cast<std::size_t>(trace_length));
     }
 #endif
@@ -1211,7 +1222,11 @@ bool GuestKernel::Handle(std::uint32_t svc, A32Machine& machine) {
     const std::int32_t result = number >= kArmNrBase ? DispatchPrivate(number, args)
                                                      : Dispatch(number, args);
     machine.SetHleCall(nullptr);
-    machine.SetReg(0, static_cast<std::uint32_t>(result));
+    if (regs != nullptr) {
+        regs[0] = static_cast<std::uint32_t>(result);
+    } else {
+        machine.SetReg(0, static_cast<std::uint32_t>(result));
+    }
 
     // The first use of each syscall, once: a startup that stops making progress
     // is nearly always a call that got an answer the guest did not expect, and

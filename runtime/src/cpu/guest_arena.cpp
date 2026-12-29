@@ -8,8 +8,47 @@
 #include <cerrno>
 #include <cstring>
 #include <mutex>
+#include <thread>
 
 namespace armbat {
+
+void ArenaRwLock::lock() {
+    writer_mutex_.lock();
+    const std::uint64_t previous = state_.fetch_or(kWriter, std::memory_order_acq_rel);
+    if ((previous & ~kWriter) != 0) {
+        std::unique_lock lock(wait_mutex_);
+        idle_.wait(lock, [this] {
+            return (state_.load(std::memory_order_acquire) & ~kWriter) == 0;
+        });
+    }
+}
+
+void ArenaRwLock::unlock() {
+    state_.fetch_and(~kWriter, std::memory_order_release);
+    writer_mutex_.unlock();
+}
+
+void ArenaRwLock::lock_shared() {
+    for (;;) {
+        std::uint64_t state = state_.load(std::memory_order_relaxed);
+        if ((state & kWriter) == 0 &&
+            state_.compare_exchange_weak(state, state + 1, std::memory_order_acquire,
+                                         std::memory_order_relaxed)) {
+            return;
+        }
+        while ((state_.load(std::memory_order_acquire) & kWriter) != 0) {
+            std::this_thread::yield();
+        }
+    }
+}
+
+void ArenaRwLock::unlock_shared() {
+    if (state_.fetch_sub(1, std::memory_order_acq_rel) == (kWriter | 1)) {
+        const std::lock_guard lock(wait_mutex_);
+        idle_.notify_all();
+    }
+}
+
 namespace {
 
 std::uint64_t PageSize() {
@@ -27,26 +66,26 @@ std::uint64_t PageShift(std::uint64_t page_size) {
 
 struct ThreadReadLock {
     const GuestArena* arena = nullptr;
-    std::shared_mutex* mutex = nullptr;
-    std::shared_lock<std::shared_mutex> lock;
+    ArenaRwLock* mutex = nullptr;
+    std::shared_lock<ArenaRwLock> lock;
     unsigned depth = 0;
 };
 
 // Recursive read leases on one thread share the outermost shared_lock.
 thread_local std::vector<ThreadReadLock> g_read_locks;
 
-void AcquireThreadReadLock(const GuestArena* arena, std::shared_mutex* mutex) {
+void AcquireThreadReadLock(const GuestArena* arena, ArenaRwLock* mutex) {
     for (ThreadReadLock& entry : g_read_locks) {
         if (entry.arena == arena) {
             if (entry.depth == 0) {
-                entry.lock = std::shared_lock<std::shared_mutex>(*mutex);
+                entry.lock = std::shared_lock<ArenaRwLock>(*mutex);
             }
             ++entry.depth;
             return;
         }
     }
     g_read_locks.push_back(
-        ThreadReadLock{arena, mutex, std::shared_lock<std::shared_mutex>(*mutex), 1});
+        ThreadReadLock{arena, mutex, std::shared_lock<ArenaRwLock>(*mutex), 1});
 }
 
 void ReleaseThreadReadLock(const GuestArena* arena) {
@@ -104,9 +143,11 @@ void GuestArena::ReadLease::Release() {
     active_ = false;
 }
 
-void GuestArena::AcquireReadLock() { AcquireThreadReadLock(this, &ranges_mutex_); }
+void GuestArena::AcquireReadLock() const {
+    AcquireThreadReadLock(this, &ranges_mutex_);
+}
 
-void GuestArena::ReleaseReadLock() { ReleaseThreadReadLock(this); }
+void GuestArena::ReleaseReadLock() const { ReleaseThreadReadLock(this); }
 
 GuestArena::GuestArena(std::uint64_t size)
     : size_(size), page_size_(PageSize()), page_shift_(PageShift(page_size_)) {
@@ -313,16 +354,22 @@ bool GuestArena::AnyMapped(std::uint32_t addr, std::uint64_t len) const {
     const std::uint64_t end = start + len;
     const std::uint64_t first = start >> page_shift_;
     const std::uint64_t last = (end - 1) >> page_shift_;
+    AcquireReadLock();
+    bool mapped = false;
     for (std::uint64_t index = first; index <= last; ++index) {
         const std::uint8_t state = pages_[index].load(std::memory_order_acquire);
         // Same answer IsMapped() gives for one page: a guard page is
         // refused to the guest, so it is not a mapping either.
         if (state != kPageFree && state != kPageGuard) {
-            return true;
+            mapped = true;
+            break;
         }
     }
-    const std::shared_lock lock(ranges_mutex_);
-    return ReservedOverlapLocked(start, end);
+    if (!mapped) {
+        mapped = ReservedOverlapLocked(start, end);
+    }
+    ReleaseReadLock();
+    return mapped;
 }
 
 bool GuestArena::Unmap(std::uint32_t addr, std::uint64_t len) {
@@ -510,22 +557,27 @@ bool GuestArena::IsCommitted(std::uint32_t addr, std::uint64_t len) const {
     return true;
 }
 
-std::uint64_t GuestArena::MappedEnd(std::uint32_t addr) const {    const std::uint64_t point = addr;
+std::uint64_t GuestArena::MappedEnd(std::uint32_t addr) const {
+    const std::uint64_t point = addr;
     if (point >= size_) {
         return 0;
     }
-    const std::shared_lock lock(ranges_mutex_);
+    AcquireReadLock();
     auto range = std::upper_bound(mapped_.begin(), mapped_.end(), point,
                                   [](std::uint64_t value,
                                      const std::pair<std::uint64_t, std::uint64_t>& candidate) {
                                       return value < candidate.first;
                                   });
-    if (range == mapped_.begin()) {
-        return 0;
+    std::uint64_t end = 0;
+    if (range != mapped_.begin()) {
+        --range;
+        const std::uint64_t range_end = range->first + range->second;
+        if (point < range_end) {
+            end = range_end;
+        }
     }
-    --range;
-    const std::uint64_t end = range->first + range->second;
-    return point < end ? end : 0;
+    ReleaseReadLock();
+    return end;
 }
 
 void GuestArena::Normalize() { NormalizeRanges(mapped_); }
