@@ -91,6 +91,11 @@ class GamepadBridge(
         KeyEvent.KEYCODE_BUTTON_C to R3, KeyEvent.KEYCODE_BUTTON_Z to L3,
     )
 
+    /** Linux button numbers that Android gives no name on some devices (the d-pad of simple handhelds is 544 to 547; seen on the tablet, 30 Dec). */
+    private val scans = mapOf(
+        544 to UP, 545 to DOWN, 546 to LEFT, 547 to RIGHT, 304 to A, 305 to B, 307 to X, 308 to Y, 310 to LB, 311 to RB, 312 to L2, 313 to R2, 314 to SELECT, 315 to START, 316 to START, 317 to L3, 318 to R3,
+    )
+
     private fun isPad(device: InputDevice?): Boolean = device != null && !device.isVirtual &&
         (device.supportsSource(InputDevice.SOURCE_GAMEPAD) || device.supportsSource(InputDevice.SOURCE_JOYSTICK))
 
@@ -212,7 +217,7 @@ class GamepadBridge(
     fun onKey(event: KeyEvent): Boolean {
         if (off || !isPad(event.device)) return false
         // Volume and power keys of a handheld share the pad's device on some models.
-        val bit = map.placed(codes[event.keyCode] ?: run {
+        val bit = map.placed(codes[event.keyCode] ?: scans[event.scanCode].takeIf { event.keyCode == KeyEvent.KEYCODE_UNKNOWN } ?: run {
             if (event.action == KeyEvent.ACTION_DOWN && strange.add(event.scanCode)) ArmbatLog.i("RioPad", "unknown button: ${KeyEvent.keyCodeToString(event.keyCode)} scan ${event.scanCode} on ${event.device?.name}")
             return false
         })
