@@ -20,6 +20,8 @@ struct Walls {
     float reach = 30000;                                                     // walls up to here hide what is behind them; 15000 up to 30 Dec, files/rio_hidden = metres
     struct Tri { float p[9]; };                                              // not rounded: seen along its edge a wall 2 cm off counted as seen from the front
     std::vector<Tri> tri;
+    std::vector<float> way[8];                                               // of every wall, worked out once: its direction (length 1), how far out it lies, its first corner, the length its direction had
+    std::vector<unsigned char> keep;
     std::uint32_t start[kSide * kSide + 1] = {};
     float small = 3e-4f;                                                     // a wall smaller than this in the picture (two spots) is passed over: with walls from 4 m2 on there are 128,000
     float seen_from[35] = {};                                                // place, view and lens that the picture belongs to
@@ -41,6 +43,14 @@ struct Walls {
         for (int i = 0; ok && i < kSide * kSide; ++i) ok = start[i] <= start[i + 1];
         std::fclose(f);
         if (!ok) tri.clear();
+        for (auto& w : way) w.resize(tri.size());
+        for (std::size_t i = 0; i < tri.size(); ++i) {
+            const float* const p = tri[i].p;
+            const float ax = p[3] - p[0], ay = p[4] - p[1], az = p[5] - p[2], bx = p[6] - p[0], by = p[7] - p[1], bz = p[8] - p[2];
+            const float nx = ay * bz - az * by, ny = az * bx - ax * bz, nz = ax * by - ay * bx, size = std::sqrt(nx * nx + ny * ny + nz * nz), k = size > 0 ? 1 / size : 0;
+            const float w[8] = {nx * k, ny * k, nz * k, 0, p[0], p[1], p[2], size};
+            for (int c = 0; c < 8; ++c) way[c][i] = w[c];
+        }
         return ok;
     }
     struct P { float x, y, w; };
@@ -54,9 +64,12 @@ struct Walls {
         const float ux = (c.y - a.y) * k, uy = -(c.x - a.x) * k, vx = -(b.y - a.y) * k, vy = (b.x - a.x) * k, wx = ux * (b.w - a.w) + vx * (c.w - a.w);
         for (int y = t; y <= e; ++y) {
             const float dy = y + 0.5f - a.y, dx = l + 0.5f - a.x;
-            float u = ux * dx + uy * dy, v = vx * dx + vy * dy, w = a.w + u * (b.w - a.w) + v * (c.w - a.w);
-            float* const line = raw[y];
-            for (int x = l; x <= r; ++x, u += ux, v += vx, w += wx) if (u >= 0 && v >= 0 && u + v <= 1 && w > line[x]) line[x] = w;
+            const float u0 = ux * dx + uy * dy, v0 = vx * dx + vy * dy, w0 = a.w + u0 * (b.w - a.w) + v0 * (c.w - a.w);
+            float* const line = raw[y] + l;
+            for (int x = 0; x <= r - l; ++x) {                               // no jumps in it: four spots at a time
+                const float f = static_cast<float>(x), u = u0 + ux * f, v = v0 + vx * f, w = w0 + wx * f, old = line[x];
+                line[x] = ((u >= 0) & (v >= 0) & (u + v <= 1) & (w > old)) ? w : old;
+            }
         }
     }
     static bool One(float v) { return std::fabs(std::fabs(v) - 1) < 1e-4f; }
@@ -71,14 +84,24 @@ struct Walls {
         lens_ok = true;
         const auto cell = [](float v) { return std::clamp(static_cast<int>(std::floor((v - kLow) / kCell)), 0, kSide - 1); };
         const int x0 = cell(place[0] - reach), x1 = cell(place[0] + reach), y0 = cell(place[1] - reach), y1 = cell(place[1] + reach);
-        for (int cy = y0; cy <= y1; ++cy) for (int cx = x0; cx <= x1; ++cx) for (std::uint32_t i = start[cy * kSide + cx]; i < start[cy * kSide + cx + 1]; ++i) {
+        for (int cy = y0; cy <= y1; ++cy) for (int cx = x0; cx <= x1; ++cx) {
+          const std::uint32_t from = start[cy * kSide + cx], many = start[cy * kSide + cx + 1] - from;
+          if (many == 0) continue;
+          if (keep.size() < many) keep.resize(many);
+          {   // most walls show their back or are too small: plain rows of numbers, four at a time
+              const float *const nx = &way[0][from], *const ny = &way[1][from], *const nz = &way[2][from], *const px = &way[4][from], *const py = &way[5][from], *const pz = &way[6][from], *const size = &way[7][from];
+              unsigned char* const k = keep.data(); const float a = place[0], b = place[1], c = place[2], least = small;
+              for (std::uint32_t i = 0; i < many; ++i) {
+                  const float dx = a - px[i], dy = b - py[i], dz = c - pz[i], off = dx * nx[i] + dy * ny[i] + dz * nz[i], far2 = dx * dx + dy * dy + dz * dz, seen = off * size[i];
+                  // off > 3: from behind it is not drawn, nearer than 3 cm to its plane it covers nothing; the other: it covers less than a few spots
+                  k[i] = static_cast<unsigned char>((off > 3.0f) & (seen * seen >= least * least * far2 * far2 * far2));
+              }
+          }
+          for (std::uint32_t n_ = 0; n_ < many; ++n_) {
+            if (!keep[n_]) continue;
+            const std::uint32_t i = from + n_;
             float p[3][3], q[3][3];
             for (int c = 0; c < 3; ++c) { p[c][0] = tri[i].p[c * 3]; p[c][1] = tri[i].p[c * 3 + 1]; p[c][2] = tri[i].p[c * 3 + 2]; }
-            const float ax = p[1][0] - p[0][0], ay = p[1][1] - p[0][1], az = p[1][2] - p[0][2], bx = p[2][0] - p[0][0], by = p[2][1] - p[0][1], bz = p[2][2] - p[0][2];
-            const float nx = ay * bz - az * by, ny = az * bx - ax * bz, nz = ax * by - ay * bx, off = (place[0] - p[0][0]) * nx + (place[1] - p[0][1]) * ny + (place[2] - p[0][2]) * nz;
-            if (!(off > 0 && off * off > 9 * (nx * nx + ny * ny + nz * nz))) continue;                 // from behind it is not drawn; nearer than 3 cm to its plane it covers nothing
-            const float dx = place[0] - p[0][0], dy = place[1] - p[0][1], dz = place[2] - p[0][2], far2 = dx * dx + dy * dy + dz * dz;
-            if (off * off < small * small * far2 * far2 * far2) continue;    // it covers less than a few spots: not worth its time
             int out[4] = {0, 0, 0, 0};
             for (int c = 0; c < 3; ++c) {
                 for (int j = 0, a = 0; j < 4; ++j) if (j != 2) q[c][a++] = p[c][0] * m[j] + p[c][1] * m[4 + j] + p[c][2] * m[8 + j] + m[12 + j];       // x, y, distance
@@ -96,6 +119,7 @@ struct Walls {
             ++drawn;
             Fill(s[0], s[1], s[2]);
             if (n == 4) Fill(s[0], s[2], s[3]);
+          }
         }
         // smallest of 3 x 3, then of 4 x 4, one way after the other: plain rows of numbers, which the compiler does four at a time (written spot by spot it was most of the 0.8 ms)
         const auto less = [](float a, float b) { return a < b ? a : b; };

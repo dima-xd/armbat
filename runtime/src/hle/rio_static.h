@@ -47,7 +47,11 @@ public:
         bool good = true;
         for (int s = 0; s < n; ++s) {
             bool all = true;
-            for (const std::uint16_t p : list_) all = Look(*area[s], streams[s], p, picture) && all;
+            const std::size_t size = std::size_t{kPiece} * streams[s].stride;
+            for (std::size_t i = 0; i < list_.size(); ++i) {
+                if (i + 4 < list_.size()) { const std::byte* const soon = streams[s].data + list_[i + 4] * size; for (std::size_t o = 0; o < size; o += 64) __builtin_prefetch(soon + o); }     // the time goes into waiting for the memory
+                all = Look(*area[s], streams[s], list_[i], picture) && all;
+            }
             if (!all) Trouble(*area[s], picture);
             good = good && all;
         }
