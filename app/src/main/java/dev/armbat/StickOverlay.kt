@@ -72,7 +72,7 @@ object StickOverlay {
                 val w = if (shape > 0f) minOf(width.toFloat(), height * shape) else width.toFloat(); val h = if (shape > 0f) minOf(height.toFloat(), width / shape) else height.toFloat()
                 val radius = ringRadius * h / height
                 val gap = CORNER * h                                                // the same room to the left and below on every shape (he drew it on a 20:9 picture, 30 Dec)
-                val x = (width - w) / 2 + gap + radius; val y = (height + h) / 2 - gap - radius
+                val x = (width - w) / 2 + gap + radius; val y = (height + h) / 2 - BELOW * h - radius
                 put(canvas, ringArt!!, x, y, radius * 1.02f); put(canvas, knobArt!!, x, y, radius * 0.58f)
                 return
             }
@@ -93,6 +93,8 @@ object StickOverlay {
 
     /** Room between the resting stick and the edges, a share of the height. The game's own was 0.11, and up to 0.2 to the left on long phones. */
     private const val CORNER = 0.05f
+    /** Below it a little less: measured equal (63 and 65 pixels of his film) the lower gap still looked larger to him, the bright shine sits at the top of the knob (30 Dec, 22:49). */
+    private const val BELOW = 0.042f
     private var popup: PopupWindow? = null
     private var view: StickView? = null
 
