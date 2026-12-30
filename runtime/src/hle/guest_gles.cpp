@@ -3115,6 +3115,9 @@ void RioBudgetApply(std::byte* perf) {  // gPhonePerf, every frame of play: tota
         const int cars = rio_budget_cars;
         const auto a = RioBudget::For(fixed > 0 ? fixed / 100.0f : 1.0f, driving), b = RioBudget::For(cars > 0 ? cars / 100.0f : 1.0f, driving);
         now[1] = fixed == 1 ? 0 : a.people; now[2] = cars == 1 ? 0 : b.parked; now[3] = cars == 1 ? 0 : b.driving;
+        // Experimental (his wish, 30 Dec): up to ten times full streets. 100 = 30 people, 17 driving, 12 parked.
+        if (fixed > 150) now[1] = 30 * std::min(fixed, 1000) / 100;
+        if (cars > 150) { now[2] = 12 * std::min(cars, 1000) / 100; now[3] = 17 * std::min(cars, 1000) / 100; }
         now[0] = now[1] + now[2] + now[3] + 2;
     }
     std::memcpy(perf + 0x8c, now, sizeof(now));
