@@ -1,17 +1,45 @@
 --- a/src/dynarmic/interface/A32/config.h
 +++ b/src/dynarmic/interface/A32/config.h
-@@ -138,6 +138,8 @@
+@@ -138,6 +138,10 @@
  
  /// Revival: asked before a piece of the city is listed (RegisterPiece): the camera's SViewFrustum and the piece's box. True = it stands behind walls and is left out.
  inline bool (*revival_hidden)(const unsigned char* frustum, const float* box) = nullptr;
 +// Revival: called with the list of the see-through things of a picture before the game sorts it (20 bytes each: node, part, material, priority, distance squared).
++/// Revival: from here on (metres) the see-through pieces of the city are sorted in bands of depth, see BandFarPieces. 100 = as it was.
++inline float revival_bands = 30.0f;
 +inline void (*revival_order)(unsigned char* memory, unsigned int list, unsigned int count) = nullptr;
  
  struct UserConfig {
      UserCallbacks* callbacks;
 --- a/src/dynarmic/backend/arm64/emit_arm64_a32.cpp
 +++ b/src/dynarmic/backend/arm64/emit_arm64_a32.cpp
-@@ -969,6 +969,9 @@
+@@ -951,15 +951,17 @@
+     };
+     constexpr u32 sort_offset = 0x48ED28;
+     constexpr u32 register_offset = 0x413E58;  // CStreamedBatchSceneNode<...>::onRegisterSceneNode
+-    static const std::array<float, 48> limits = [] {
+-        std::array<float, 48> result;
+-        double limit = 1.0e4 * 1.0e4;  // 100 m
+-        for (float& value : result) {
+-            value = static_cast<float>(limit);
+-            limit *= 1.15 * 1.15;
++    // Up to 100 m the bands are 6 % deep (3 m at 50 m, less than the pieces themselves measure), beyond 15 %.
++    static thread_local std::vector<float> limits;
++    static thread_local float made_for = -1;
++    if (const float start = std::clamp(A32::revival_bands, 10.0f, 100.0f); made_for != start) {
++        made_for = start;
++        limits.clear();
++        for (double metres = start; metres < 80000;) {
++            limits.push_back(static_cast<float>(metres * metres * 1.0e4));
++            metres = metres < 99.9 ? std::min(metres * 1.06, 100.0) : metres * 1.15;
+         }
+-        return result;  // the last is more than 70 km away
+-    }();
++    }
+     static thread_local std::vector<Far> pieces;
+ 
+     const auto word = [&](u32 address) {
+@@ -969,6 +971,9 @@
      };
      const u32 base = guest_regs[0];
      const u32 count = guest_regs[1];
@@ -21,7 +49,18 @@
      if ((base & 3) != 0 || count < 3 || count > 100000) {
          return;
      }
-@@ -1179,6 +1182,57 @@
+@@ -1004,7 +1009,9 @@
+         pieces.push_back({entry.priority, band, batch, entry.distance, i});
+     }
+     std::sort(pieces.begin(), pieces.end(), [](const Far& a, const Far& b) {
+-        return std::tie(a.priority, a.band, a.batch, b.distance, a.index) < std::tie(b.priority, b.band, b.batch, a.distance, b.index);
++        // Every second band has its batches the other way round: the last of one band and the first of the next are then one draw.
++        const u32 a_batch = (a.band & 1) != 0 ? 0xFFFF - a.batch : a.batch, b_batch = (b.band & 1) != 0 ? 0xFFFF - b.batch : b.batch;
++        return std::tie(a.priority, a.band, a_batch, b.distance, a.index) < std::tie(b.priority, b.band, b_batch, a.distance, b.index);
+     });
+     for (size_t from = 0; from < pieces.size();) {
+         size_t to = from + 1;
+@@ -1179,6 +1186,57 @@
      }
  };
  
@@ -79,7 +118,7 @@
  static bool RegisterPiece(u8* memory, u32* regs, u32 pc) {
      const CityNode g{memory};
      const u32 base = pc - 0x413E58;
-@@ -1200,20 +1254,9 @@
+@@ -1200,20 +1258,9 @@
      }
      const u32 info = info_node - 0x18;
  
@@ -103,7 +142,7 @@
      }
  
      // SBatch::isTransparent with CMaterial::getTechnique
-@@ -1324,6 +1367,69 @@
+@@ -1324,6 +1371,69 @@
      return true;
  }
  
@@ -173,7 +212,7 @@
  // Revival: the two loops of CCustomCuller::cullStart over the numbers of the city pieces in one cell of the grid, at
  // 0x4666e4 (cells wholly in view) and 0x466a94 (cells partly in view) of libgl2jni.so. Most numbers lead to nothing: seen
  // in another cell already, not loaded, or outside the view. This runs over those and stops at the first piece that has to
-@@ -1395,7 +1501,14 @@
+@@ -1395,7 +1505,14 @@
          }
          if ((g.Get(word) & bit) == 0) {
              if (const u32 segment = g.FindValue(mesh + 100, piece); segment != 0) {
@@ -189,7 +228,7 @@
                      const u32 step = at + 1;  // the game steps on from the number's first byte
                      if constexpr (partly) {
                          regs[6] = at;
-@@ -1413,9 +1526,10 @@
+@@ -1413,9 +1530,10 @@
                          regs[14] = base + 0x466748;
                      }
                      return true;

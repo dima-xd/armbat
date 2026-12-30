@@ -3501,6 +3501,9 @@ void RioOrderFrame() {
     int mode = 1;
     if (std::FILE* f = std::fopen(RioFile("rio_order").c_str(), "r")) { if (std::fscanf(f, "%d", &mode) != 1) mode = 1; std::fclose(f); }
     rio_order_mode = mode;
+    float bands = 30;                               // files/rio_bands: metres, 100 = as before
+    if (std::FILE* f = std::fopen(RioFile("rio_bands").c_str(), "r")) { if (std::fscanf(f, "%f", &bands) != 1) bands = 30; std::fclose(f); }
+    Dynarmic::A32::revival_bands = bands;
     Dynarmic::A32::revival_order = mode == 0 ? nullptr : +[](unsigned char* memory, unsigned int list, unsigned int count) {
         rio_order_memory = memory;
         auto* const entries = reinterpret_cast<rio_order::Entry*>(memory + list);
