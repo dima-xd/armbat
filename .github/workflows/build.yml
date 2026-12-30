@@ -248,6 +248,15 @@ jobs:
           retention-days: 90
           if-no-files-found: error
 
+      - name: Upload the library with its names
+        # For profiles: they come as addresses, the library in the APK has no names.
+        uses: actions/upload-artifact@v4
+        with:
+          name: names
+          path: app/build/intermediates/merged_native_libs/release/**/arm64-v8a/libarmbat_jni.so
+          retention-days: 14
+          if-no-files-found: warn
+
       - name: Release
         # An artifact can only be downloaded as a zip. A tag is what people
         # install by hand, so it gets the bare APK as a release asset.
