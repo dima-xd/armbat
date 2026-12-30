@@ -7,8 +7,8 @@ import android.content.Context
  *
  * A setting with an override is stored under the archive's own package name;
  * clearing it puts the archive back on the global value, which it then follows
- * as that value changes. Settings that only exist for one archive (network,
- * Services Framework and the silence plan) keep their own stores and are not
+ * as that value changes. Settings that only exist for one archive (network
+ * and the silence plan) keep their own stores and are not
  * counted here: the count is only the display and window choices that have a
  * global counterpart to return to.
  */

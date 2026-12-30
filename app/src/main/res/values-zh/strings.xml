@@ -114,6 +114,8 @@
     <string name="own_window_on">开 - 应用在自己的任务中运行，关闭后返回书库</string>
     <string name="own_window_off">关 - 应用在启动器内打开</string>
     <string name="error_app_running">已有应用在运行，请先关闭它。</string>
+    <string name="error_microg_install">请在 Armbat 设置中安装 microG 以运行此应用。</string>
+    <string name="error_microg_enable">请在 Armbat 设置中启用 microG 以运行此应用。</string>
     <string name="tap_to_close">点击关闭</string>
 
     <string name="screen_size">屏幕分辨率</string>
@@ -177,8 +179,6 @@
     <string name="network">网络</string>
     <string name="network_on">联网</string>
     <string name="network_off">离线</string>
-    <string name="services_framework_hidden">隐藏</string>
-    <string name="services_framework_shown">显示</string>
     <string name="silence_hint">每行一条记录。留空即关闭。</string>
     <string name="silence_save">保存</string>
     <string name="silence_reset">重置</string>
@@ -211,6 +211,7 @@
     <string name="shortcut_unsupported">系统启动器不支持固定快捷方式。</string>
 
     <string name="microg_row_installed">已安装 · 可选</string>
+    <string name="microg_row_disabled">已安装 · 已停用</string>
     <string name="microg_row_absent">未下载</string>
     <string name="microg_row_mismatch">版本 %1$s · 推荐 %2$s</string>
     <string name="microg_title">Google Play 服务 (microG)</string>

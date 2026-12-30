@@ -112,6 +112,8 @@
     <string name="own_window_on">Aktif - aplikasi berjalan di tugasnya sendiri; menutupnya kembali ke pustaka</string>
     <string name="own_window_off">Nonaktif - aplikasi terbuka di dalam peluncur</string>
     <string name="error_app_running">Aplikasi sudah berjalan. Tutup terlebih dahulu.</string>
+    <string name="error_microg_install">Pasang microG di pengaturan Armbat untuk menjalankan aplikasi ini.</string>
+    <string name="error_microg_enable">Aktifkan microG di pengaturan Armbat untuk menjalankan aplikasi ini.</string>
     <string name="tap_to_close">Ketuk untuk menutup</string>
 
     <string name="screen_size">Ukuran layar</string>
@@ -175,8 +177,6 @@
     <string name="network">Jaringan</string>
     <string name="network_on">Internet</string>
     <string name="network_off">Luring</string>
-    <string name="services_framework_hidden">Tersembunyi</string>
-    <string name="services_framework_shown">Ditampilkan</string>
     <string name="silence_hint">Satu entri per baris. Kosong berarti mati.</string>
     <string name="silence_save">SIMPAN</string>
     <string name="silence_reset">ATUR ULANG</string>
@@ -208,6 +208,7 @@
     <string name="shortcut_unsupported">Peluncur sistem tidak mendukung pintasan yang disematkan.</string>
 
     <string name="microg_row_installed">Terpasang · opsional</string>
+    <string name="microg_row_disabled">Terpasang · nonaktif</string>
     <string name="microg_row_absent">Tidak diunduh</string>
     <string name="microg_row_mismatch">Versi %1$s · disarankan %2$s</string>
     <string name="microg_title">Layanan Google Play (microG)</string>

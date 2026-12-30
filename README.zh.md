@@ -194,11 +194,14 @@ GmsCore 和 FakeStore APK（版本 `v0.3.19.252432`，总计约 113 MB）。下�
 如果设备上已经安装了 microG（和 FakeStore），Armbat 也可以复用该副本。两种
 情况下，microG 组件都会以 Google Play 服务和 Play 商店的身份呈现给客户机，
 并使用旧游戏所期望的包签名，因此游戏可以使用 microG 提供的 Google Play 服务，
-包括 Play Games 服务。对于检查 Google Services Framework 的旧游戏，可以按
-应用启用 `com.google.android.gsf` 的可见性。
+包括 Play Games 服务。启用 microG 时，客户机还会看到设备上的
+`com.google.android.gsf` 包，因此检查 Google Services Framework 的旧游戏可以启动。
 
-可以在同一界面移除 microG；移除后客户机将不再看到 Google Play 服务和 Play
-商店。移除操作也会删除已下载的 APK 及其容器数据。
+可以在“设置”的 microG 行中用复选框关闭 microG 而不会删除已下载的文件；点击
+该行会打开下载和详情界面。关闭后客户机将不再看到 Google Play 服务、Play 商店和
+Google Services Framework。如果应用在 microG 未安装或未启用时请求这些包，启动
+错误会替换为在“设置”中安装或启用 microG 的提示。移除操作也会删除已下载的 APK
+及其容器数据。
 
 microG 是独立项目（Apache-2.0），不是 Google 官方组件。即使启用 microG，
 需要真实 Google 账户、Play Integrity/设备认证、Google Play 付费或服务器端

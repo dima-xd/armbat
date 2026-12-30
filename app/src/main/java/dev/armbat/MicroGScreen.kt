@@ -42,7 +42,7 @@ import java.util.Locale
 fun MicroGScreen(onBack: () -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    var installed by remember { mutableStateOf(MicroGComponents.active(context)) }
+    var installed by remember { mutableStateOf(MicroGComponents.installed(context)) }
     var downloading by remember { mutableStateOf(MicroGComponents.hasPending(context)) }
     var progress by remember { mutableStateOf(0) }
     var error by remember { mutableStateOf<String?>(null) }
@@ -59,7 +59,7 @@ fun MicroGScreen(onBack: () -> Unit) {
             when (val state = MicroGComponents.pollDownload(context)) {
                 is MicroGComponents.DownloadState.Idle -> {
                     downloading = false
-                    installed = MicroGComponents.active(context)
+                    installed = MicroGComponents.installed(context)
                     break
                 }
                 is MicroGComponents.DownloadState.Running -> {
@@ -71,7 +71,7 @@ fun MicroGScreen(onBack: () -> Unit) {
                     downloading = false
                     progress = 0
                     error = state.message
-                    installed = MicroGComponents.active(context)
+                    installed = MicroGComponents.installed(context)
                     break
                 }
                 is MicroGComponents.DownloadState.Ready -> {
@@ -99,7 +99,7 @@ fun MicroGScreen(onBack: () -> Unit) {
                     downloading = false
                     progress = 0
                     error = failure.message ?: failure.javaClass.simpleName
-                    installed = MicroGComponents.active(context)
+                    installed = MicroGComponents.installed(context)
                 }
             }
         }
@@ -154,7 +154,7 @@ fun MicroGScreen(onBack: () -> Unit) {
                                 } finally {
                                     downloading = false
                                     progress = 0
-                                    installed = MicroGComponents.active(context)
+                                    installed = MicroGComponents.installed(context)
                                     pollKey++
                                 }
                             }
@@ -360,7 +360,7 @@ fun MicroGScreen(onBack: () -> Unit) {
                     scope.launch {
                         try {
                             MicroGComponents.delete(context)
-                            installed = MicroGComponents.active(context)
+                            installed = MicroGComponents.installed(context)
                             downloading = false
                             progress = 0
                             error = null

@@ -71,6 +71,12 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.toggleableState
+import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
@@ -951,10 +957,6 @@ fun PackageSettingsScreen(app: ApkInfo, onBack: () -> Unit, onSilence: () -> Uni
         mutableStateOf(GuestNetwork.enabled(context, app.packageName))
     }
     var networkOpen by remember(app.packageName) { mutableStateOf(false) }
-    var frameworkShown by remember(app.packageName) {
-        mutableStateOf(GuestServicesFramework.shown(context, app.packageName))
-    }
-    var frameworkOpen by remember(app.packageName) { mutableStateOf(false) }
 
     val globalWidescreen = GuestScreen.widescreen(context, null)
     val globalResolution = GuestScreen.resolution(context, null)
@@ -1052,20 +1054,6 @@ fun PackageSettingsScreen(app: ApkInfo, onBack: () -> Unit, onSilence: () -> Uni
                         },
                     ),
                     onClick = onSilence,
-                )
-                HoloDivider()
-                // An archive whose push client refuses to start without the
-                // framework can be shown the phone's copy; see GuestServicesFramework.
-                SettingsRow(
-                    title = stringResource(R.string.services_framework),
-                    summary = stringResource(
-                        if (frameworkShown) {
-                            R.string.services_framework_shown
-                        } else {
-                            R.string.services_framework_hidden
-                        },
-                    ),
-                    onClick = { frameworkOpen = true },
                 )
                 HoloDivider()
                 // The container answers the guest's own sockets, so one archive
@@ -1172,23 +1160,6 @@ fun PackageSettingsScreen(app: ApkInfo, onBack: () -> Unit, onSilence: () -> Uni
                 onDismiss = { networkOpen = false },
             )
         }
-
-        if (frameworkOpen) {
-            ChoiceDialog(
-                title = stringResource(R.string.services_framework),
-                options = listOf(
-                    false to stringResource(R.string.services_framework_hidden),
-                    true to stringResource(R.string.services_framework_shown),
-                ),
-                selected = frameworkShown,
-                onPick = {
-                    frameworkOpen = false
-                    frameworkShown = it
-                    GuestServicesFramework.setShown(context, app.packageName, it)
-                },
-                onDismiss = { frameworkOpen = false },
-            )
-        }
     }
 }
 
@@ -1244,7 +1215,8 @@ fun SettingsScreen(
     onBack: () -> Unit,
 ) {
     val context = LocalContext.current
-    val microG = remember { MicroGComponents.active(context) }
+    val microG = remember { MicroGComponents.installed(context) }
+    var microGEnabled by remember { mutableStateOf(MicroGComponents.isEnabled(context)) }
     var touchSoundOpen by remember { mutableStateOf(false) }
     var languageOpen by remember { mutableStateOf(false) }
     var logLevelOpen by remember { mutableStateOf(false) }
@@ -1355,6 +1327,7 @@ fun SettingsScreen(
                     title = stringResource(R.string.microg_row_title),
                     summary = when {
                         microG == null -> stringResource(R.string.microg_row_absent)
+                        !microGEnabled -> stringResource(R.string.microg_row_disabled)
                         !microG.recommended -> stringResource(
                             R.string.microg_row_mismatch,
                             microG.version,
@@ -1363,6 +1336,21 @@ fun SettingsScreen(
                         else -> stringResource(R.string.microg_row_installed)
                     },
                     onClick = onMicroG,
+                    // The checkbox toggles microG; the rest of the row opens the screen.
+                    trailing = if (microG != null) {
+                        {
+                            SettingsCheckToggle(
+                                checked = microGEnabled,
+                                label = stringResource(R.string.microg_row_title),
+                            ) {
+                                val next = !microGEnabled
+                                MicroGComponents.setEnabled(context, next)
+                                microGEnabled = next
+                            }
+                        }
+                    } else {
+                        null
+                    },
                 )
                 SectionLabel(stringResource(R.string.section_experimental))
                 AospSettingsRow(
@@ -1736,6 +1724,23 @@ private fun SettingsCheckMark(checked: Boolean) {
         contentDescription = null,
         modifier = Modifier.size(32.dp),
     )
+}
+
+@Composable
+private fun SettingsCheckToggle(checked: Boolean, label: String, onToggle: () -> Unit) {
+    Box(
+        Modifier
+            .size(48.dp)
+            .kitKatClickable(onClick = onToggle)
+            .semantics {
+                contentDescription = label
+                role = Role.Checkbox
+                toggleableState = if (checked) ToggleableState.On else ToggleableState.Off
+            },
+        contentAlignment = Alignment.Center,
+    ) {
+        SettingsCheckMark(checked)
+    }
 }
 
 /** A settings entry: title, current value underneath, chevron to say it opens. */

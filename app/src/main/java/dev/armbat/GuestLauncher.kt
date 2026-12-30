@@ -408,12 +408,15 @@ class GuestLauncher(
                 guestLibraryDir,
                 { dataDir.path },
                 baseContext.packageName,
-                GuestServicesFramework.shown(baseContext, guestPackage),
                 microGPackages,
             )
         }
 
         override fun getPackageManager(): android.content.pm.PackageManager = guestPackageManager
+
+        /** Whether a launch error names a Google package this guest asked for and lacked. */
+        fun missingGooglePackageMentioned(message: String): Boolean =
+            guestPackageManager.missingGooglePackageMentioned(message)
 
         /**
          * The providers the archive declares in its own manifest, hosted in
@@ -515,6 +518,7 @@ class GuestLauncher(
                     )
             }
             if (guestPackageManager.isAbsentPackage(packageName)) {
+                guestPackageManager.noteAbsentPackage(packageName)
                 throw android.content.pm.PackageManager.NameNotFoundException(
                     "$packageName is not installed",
                 )
@@ -1828,6 +1832,8 @@ class GuestLauncher(
     }
 
     private var session: Session? = null
+    /** Context for the launch before a session owns it; cleared once handed off. */
+    private var launchContext: GuestContext? = null
     private var hosted: Hosted? = null
     // Frames stay attached while covered, so their EGL contexts survive.
     private var frameHost: FrameLayout? = null
@@ -2513,6 +2519,7 @@ class GuestLauncher(
             prepared.packageName,
             startGuest = { startGuestActivity(it, -1) },
         )
+        launchContext = context
         // The archive's own libraries are mapped here and not on the thread that
         // read the dex: mapping runs their initializers, and native code that
         // records the thread it was loaded on records the main thread on a
@@ -2603,6 +2610,7 @@ class GuestLauncher(
         }
         val session = Session(prepared, context, application, virtualWidth, virtualHeight)
         this.session = session
+        launchContext = null
         // The guest's display cannot be rotated, so the runtime is told how the
         // phone actually stands: the host's sensors report in the panel's frame,
         // and the runtime turns them into the guest's screen frame. The listener
@@ -3715,10 +3723,28 @@ class GuestLauncher(
                     restoreThreadPolicy()
                     ArmbatLog.e(TAG, "guest launch failed", error)
                     host.window.clearFlags(WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE)
-                    "${error.javaClass.simpleName}: ${error.message ?: host.getString(R.string.error_no_message)}"
+                    launchFailureMessage(error)
                 })
             }
         }, "armbat-launch").start()
+    }
+
+    /** Shows a microG hint when the launch error is a missing Google package query. */
+    private fun launchFailureMessage(error: Throwable): String {
+        val reason = error.message ?: host.getString(R.string.error_no_message)
+        val detail = "${error.javaClass.simpleName}: $reason"
+        val context = launchContext ?: session?.context
+        launchContext = null
+        if (context == null || !context.missingGooglePackageMentioned(detail)) {
+            return detail
+        }
+        val microG = MicroGComponents.installed(host)
+        val message = when {
+            microG == null -> R.string.error_microg_install
+            !MicroGComponents.isEnabled(host) -> R.string.error_microg_enable
+            else -> return detail
+        }
+        return host.getString(message)
     }
 
     private fun stage(value: LaunchStage) {
@@ -3939,6 +3965,7 @@ class GuestLauncher(
         runCatching { session?.context?.destroyGuestServices() }
         GuestActivityThread.unbind()
         this.session = null
+        launchContext = null
         // The library is a list, and a list belongs to whatever way the user
         // holds the phone; the archive's orientation only applies while it runs.
         runCatching { host.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED }

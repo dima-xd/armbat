@@ -54,18 +54,14 @@ final class GuestPackageManager extends PackageManager {
      */
     private final android.content.pm.PermissionInfo[] declaredPermissions;
     private volatile ArchiveComponents archiveComponents;
-    /** Whether this archive is shown the phone's Google Services Framework. */
-    private final boolean servicesFrameworkShown;
-    /** Downloaded microG packages, or null while microG is not installed. */
+    /** microG packages, or null while microG is not installed or is disabled. */
     private final MicroGPackages microG;
 
     @SuppressWarnings("deprecation")
     GuestPackageManager(PackageManager base, ApplicationInfo archive, String archivePath,
                         android.content.res.Resources archiveResources, String nativeLibraryDir,
-                        Supplier<String> dataDir, String hostPackage,
-                        boolean servicesFrameworkShown, MicroGPackages microG) {
+                        Supplier<String> dataDir, String hostPackage, MicroGPackages microG) {
         this.base = base;
-        this.servicesFrameworkShown = servicesFrameworkShown;
         this.microG = microG;
         this.archive = archive;
         this.archivePath = archivePath;
@@ -164,16 +160,72 @@ final class GuestPackageManager extends PackageManager {
             "com.google.android.gsf.login",
     };
 
+    /** Packages microG can supply when it is installed and enabled. */
+    private static final String[] MICROG_PACKAGES = {
+            "com.android.vending",
+            "com.google.android.gms",
+            "com.google.android.gsf",
+    };
+
+    /** microG packages a guest explicitly queried while they were absent. */
+    private final java.util.Set<String> missingGooglePackages =
+            java.util.concurrent.ConcurrentHashMap.newKeySet();
+
     private boolean isMicroG(String packageName) {
         return microG != null && microG.has(packageName);
+    }
+
+    /** Remembers an explicit query so a launch failure can explain the missing service. */
+    void noteAbsentPackage(String packageName) {
+        if (!isAbsentPackage(packageName)) {
+            return;
+        }
+        for (String managed : MICROG_PACKAGES) {
+            if (managed.equals(packageName)) {
+                missingGooglePackages.add(packageName);
+                return;
+            }
+        }
+    }
+
+    /** Whether a launch error names a Google package the guest asked for and lacked. */
+    boolean missingGooglePackageMentioned(String message) {
+        for (String packageName : missingGooglePackages) {
+            if (mentionsPackage(message, packageName)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean mentionsPackage(String message, String packageName) {
+        int from = 0;
+        while (true) {
+            int at = message.indexOf(packageName, from);
+            if (at < 0) {
+                return false;
+            }
+            int end = at + packageName.length();
+            boolean startOk = at == 0 || !isPackageChar(message.charAt(at - 1));
+            boolean endOk = end == message.length() || !isPackageChar(message.charAt(end));
+            if (startOk && endOk) {
+                return true;
+            }
+            from = at + 1;
+        }
+    }
+
+    private static boolean isPackageChar(char value) {
+        return (value >= 'A' && value <= 'Z') || (value >= 'a' && value <= 'z')
+                || (value >= '0' && value <= '9') || value == '_' || value == '.';
     }
 
     public boolean isAbsentPackage(String packageName) {
         if (isMicroG(packageName)) {
             return false;
         }
-        // The one exception is the user's, per archive: see GuestServicesFramework.
-        if (servicesFrameworkShown && GuestServicesFramework.PACKAGE.equals(packageName)) {
+        // microG replaces the Google stack; legacy GCM checks the framework package too.
+        if (microG != null && "com.google.android.gsf".equals(packageName)) {
             return false;
         }
         for (String absent : ABSENT_PACKAGES) {
@@ -327,6 +379,7 @@ final class GuestPackageManager extends PackageManager {
     public ApplicationInfo getApplicationInfo(String packageName, int flags)
             throws NameNotFoundException {
         if (isAbsentPackage(packageName)) {
+            noteAbsentPackage(packageName);
             throw new NameNotFoundException(packageName + " is not installed");
         }
         if (isMicroG(packageName)) {
@@ -342,6 +395,7 @@ final class GuestPackageManager extends PackageManager {
     public PackageInfo getPackageInfo(String packageName, int flags)
             throws NameNotFoundException {
         if (isAbsentPackage(packageName)) {
+            noteAbsentPackage(packageName);
             throw new NameNotFoundException(packageName + " is not installed");
         }
         if (isMicroG(packageName)) {

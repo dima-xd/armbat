@@ -111,6 +111,8 @@
     <string name="own_window_on">चालू - ऐप अपने टास्क में चलता है; बंद करने पर लाइब्रेरी वापस आती है</string>
     <string name="own_window_off">बंद - ऐप लॉन्चर के अंदर खुलते हैं</string>
     <string name="error_app_running">एक ऐप पहले से चल रहा है। पहले उसे बंद करें।</string>
+    <string name="error_microg_install">इस ऐप को चलाने के लिए Armbat की सेटिंग्स में microG इंस्टॉल करें।</string>
+    <string name="error_microg_enable">इस ऐप को चलाने के लिए Armbat की सेटिंग्स में microG चालू करें।</string>
     <string name="tap_to_close">बंद करने के लिए टैप करें</string>
 
     <string name="screen_size">स्क्रीन का आकार</string>
@@ -174,8 +176,6 @@
     <string name="network">नेटवर्क</string>
     <string name="network_on">इंटरनेट</string>
     <string name="network_off">ऑफ़लाइन</string>
-    <string name="services_framework_hidden">छिपा हुआ</string>
-    <string name="services_framework_shown">दिखाया गया</string>
     <string name="silence_hint">प्रति पंक्ति एक प्रविष्टि। खाली रहने पर बंद।</string>
     <string name="silence_save">सहेजें</string>
     <string name="silence_reset">रीसेट</string>
@@ -208,6 +208,7 @@
     <string name="shortcut_unsupported">सिस्टम लॉन्चर पिन किए गए शॉर्टकट का समर्थन नहीं करता।</string>
 
     <string name="microg_row_installed">इंस्टॉल · वैकल्पिक</string>
+    <string name="microg_row_disabled">इंस्टॉल · बंद</string>
     <string name="microg_row_absent">डाउनलोड नहीं हुआ</string>
     <string name="microg_row_mismatch">संस्करण %1$s · अनुशंसित %2$s</string>
     <string name="microg_title">Google Play सेवाएँ (microG)</string>

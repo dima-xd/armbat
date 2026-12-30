@@ -117,6 +117,8 @@
     <string name="own_window_on">مفعّل - يعمل التطبيق في مهمته الخاصة؛ وإغلاقه يعود إلى المكتبة</string>
     <string name="own_window_off">متوقف - تفتح التطبيقات داخل المشغّل</string>
     <string name="error_app_running">يوجد تطبيق قيد التشغيل بالفعل. أغلقه أولًا.</string>
+    <string name="error_microg_install">ثبّت microG في إعدادات Armbat لتشغيل هذا التطبيق.</string>
+    <string name="error_microg_enable">فعّل microG في إعدادات Armbat لتشغيل هذا التطبيق.</string>
     <string name="tap_to_close">اضغط للإغلاق</string>
 
     <string name="screen_size">حجم الشاشة</string>
@@ -180,8 +182,6 @@
     <string name="network">الشبكة</string>
     <string name="network_on">إنترنت</string>
     <string name="network_off">دون اتصال</string>
-    <string name="services_framework_hidden">مخفي</string>
-    <string name="services_framework_shown">ظاهر</string>
     <string name="silence_hint">إدخال واحد في كل سطر. الفراغ يعني الإيقاف.</string>
     <string name="silence_save">حفظ</string>
     <string name="silence_reset">إعادة تعيين</string>
@@ -213,6 +213,7 @@
     <string name="shortcut_unsupported">مشغّل النظام لا يدعم الاختصارات المثبّتة.</string>
 
     <string name="microg_row_installed">مثبّت · اختياري</string>
+    <string name="microg_row_disabled">مثبّت · معطّل</string>
     <string name="microg_row_absent">غير منزّل</string>
     <string name="microg_row_mismatch">الإصدار %1$s · الموصى به %2$s</string>
     <string name="microg_title">خدمات Google Play (microG)</string>

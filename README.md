@@ -220,12 +220,17 @@ If microG (and FakeStore) is already installed on the device, Armbat can use tha
 copy instead. In both cases the microG components are presented to the guest as
 Google Play services and the Play Store, with the package signatures old games
 expect, so applications can use microG's Google Play services, including the Play
-Games service. `com.google.android.gsf` visibility can be enabled per app for
-older games that check for Google Services Framework.
+Games service. While microG is active, guests also see the device's
+`com.google.android.gsf` package so older games that check for Google Services
+Framework can start.
 
-microG can be removed from the same screen; guest apps then stop seeing Google
-Play services and the Play Store. Remove also deletes the downloaded APKs and
-their container data.
+microG can be switched off from the checkbox on the microG row in Settings
+without deleting downloaded files; tapping the row opens the download and
+details screen. Guest apps then stop seeing Google Play services, the Play Store
+and Google Services Framework. If an app requests those packages while microG is
+not installed or enabled, the launch error is replaced with a hint to install or
+enable microG in Settings. Remove also deletes the downloaded APKs and their
+container data.
 
 microG is an independent project (Apache-2.0), not an official Google stack.
 Games that require a real Google account, Play Integrity/attestation, paid Google

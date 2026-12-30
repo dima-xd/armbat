@@ -36,6 +36,8 @@ object MicroGComponents {
     const val LICENSE_URL = "https://www.apache.org/licenses/LICENSE-2.0"
 
     private const val PREFS = "microg.download"
+    private const val PREFS_ENABLED = "microg.enabled"
+    private const val KEY_ENABLED = "enabled"
     private const val KEY_VERSION = "version"
     private const val KEY_STATUS = "status"
     private const val KEY_PROGRESS = "progress"
@@ -119,9 +121,23 @@ object MicroGComponents {
     private fun storedFile(context: Context, asset: Asset): File =
         File(versionDir(context), if (asset === GMS) "gms.apk" else "vending.apk")
 
+    /** Whether guests may see and use microG. */
+    fun isEnabled(context: Context): Boolean =
+        context.getSharedPreferences(PREFS_ENABLED, Context.MODE_PRIVATE)
+            .getBoolean(KEY_ENABLED, true)
+
+    fun setEnabled(context: Context, enabled: Boolean) {
+        context.getSharedPreferences(PREFS_ENABLED, Context.MODE_PRIVATE)
+            .edit().putBoolean(KEY_ENABLED, enabled).apply()
+    }
+
     /** Best available microG: private download, then the package installed on Android. */
-    fun active(context: Context): Installed? =
+    fun installed(context: Context): Installed? =
         privateActive(context) ?: fromDevice(context)
+
+    /** Installed microG when the user has not switched it off. */
+    fun active(context: Context): Installed? =
+        if (isEnabled(context)) installed(context) else null
 
     /** Only the complete verified private download, or null when absent or tampered. */
     private fun privateActive(context: Context): Installed? {
@@ -503,6 +519,8 @@ object MicroGComponents {
             prefs.listFiles().orEmpty()
                 .filter { it.name.startsWith("microg.") && it.name.endsWith(".xml") }
                 .forEach { it.delete() }
+            context.getSharedPreferences(PREFS_ENABLED, Context.MODE_PRIVATE)
+                .edit().clear().commit()
         }
     }
 
