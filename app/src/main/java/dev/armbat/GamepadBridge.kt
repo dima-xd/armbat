@@ -289,8 +289,12 @@ class GamepadBridge(
             return
         }
         if (released and START != 0 && alone) back()
-        if (released and SELECT != 0 && alone && play and 1 != 0) { pulse = SELECT; pulseEnd = SystemClock.uptimeMillis() + 90 }
+        if (released and SELECT != 0 && alone && play and 1 != 0) {
+            // The map is the first page of the pause menu; the game's own button for it (15) does nothing (seen 30 Dec)
+            if (map.sends(SELECT, seat) and SELECT != 0) back() else { pulse = SELECT; pulseEnd = SystemClock.uptimeMillis() + 90 }
+        }
         val was = told(before); val tells = told(now)
+        if (play and 1 != 0 && tells and was.inv() and SELECT != 0) back()                          // the map on another button
         if (play and 1 == 0) {
             if (pressed and B != 0) back()
             if (pressed and A != 0) touch(px, py)
@@ -330,7 +334,7 @@ class GamepadBridge(
             else if (flying) GuestNatives.rioPad(on, 0f, 0f, rx * TURN, ry * TILT, 0f, 0f, 0)
             else GuestNatives.rioPad(on, if (seat) map.steer(mx) else mx, my, rx * TURN, ry * TILT,
                 if (seat) map.level(PadMap.BRAKE, down, true, if (mute and L2 != 0) 0f else lt, if (mute and R2 != 0) 0f else rt) else 0f,
-                map.level(PadMap.GAS, down, seat, if (mute and L2 != 0) 0f else lt, if (mute and R2 != 0) 0f else rt), told(down) and 0x1fff)
+                map.level(PadMap.GAS, down, seat, if (mute and L2 != 0) 0f else lt, if (mute and R2 != 0) 0f else rt), told(down) and 0xfff)
         }.getOrDefault(play)
     }
 
