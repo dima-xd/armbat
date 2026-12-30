@@ -186,7 +186,7 @@ class ModMenu(private val activity: Activity, private val host: Host) {
     private fun picture(): List<String> = (text("rio_quality") ?: "1.0 0").split(' ').let { listOf(it.getOrElse(0) { "1.0" }, it.getOrElse(1) { "0" }, it.getOrElse(2) { "" }) }
     private fun picture(scale: String, mip: String) { runCatching { put("rio_quality", "$scale $mip " + if (picture()[2] == "max") "max" else "hand") }; host.toast("After a restart"); reopen() }
     /** Colours, polish, brightness, contrast, strength of colours, warmth, darkness of shadows: seven numbers in files/rio_look, seen within two seconds. */
-    private val plainLook = listOf("1", "1", "1", "1", "1", "0", "1", "1")
+    private val plainLook = listOf("1", "0", "1", "1", "1", "0", "1", "1")   // the paint of 2011 is the normal one (his wish, 30 Dec); Shiny and Showroom are a choice
     private fun looks(): List<String> { val now = (text("rio_look") ?: "").split(' ').filter { it.isNotBlank() }; return plainLook.mapIndexed { i, v -> now.getOrElse(i) { v } } }
     private fun looks(which: Int, value: String) { runCatching { put("rio_look", looks().mapIndexed { i, v -> if (i == which) value else v }.takeIf { it != plainLook }?.joinToString(" ")) } }
     private fun look(icon: String, name: String, which: Int, vararg options: Pair<String, String>) = Item(icon, name, value = { options.firstOrNull { same(it.second, looks()[which]) }?.first ?: looks()[which] }) {
@@ -253,7 +253,7 @@ class ModMenu(private val activity: Activity, private val host: Host) {
         ),
     ) }
     /** The menus stay new in every style: the old ones have no page to switch back on (29 Dec). */
-    private val switched get() = parts.flatMap { it.second }.filter { it.name != "New game menus" }
+    private val switched get() = parts.flatMap { it.second }.filter { it.name != "New game menus" && it.name != "Shiny paint" }   // the paint is a taste of its own: neither a preset nor Vanilla asks for it
     private val vanilla get() = switched.none { runCatching(it.isNew).getOrDefault(true) }
     private fun part(p: Part) = Item(p.icon, p.name, value = { if (p.isNew()) "New" else "Original" }) {
         val new = !p.isNew(); val done = runCatching { p.set(new) }.isSuccess

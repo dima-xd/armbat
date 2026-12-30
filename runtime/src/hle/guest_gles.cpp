@@ -4488,13 +4488,14 @@ void Used(unsigned int id) {
             if (std::fscanf(f, "%f", &value) == 1 && value >= 0 && value <= 4) speed = value;
             std::fclose(f);
         }
-        // files/rio_look = "colours polish brightness contrast saturation warmth shadows"; the first two: 0 = as in 2011, 1 = normal, up to 2; the rest may be missing
+        // files/rio_look = "colours polish brightness contrast saturation warmth shadows"; the first two: 0 = as in 2011, up to 2, without the file 1 0; the rest may be missing
         path.replace(path.rfind('/') + 1, std::string::npos, "rio_look");
-        look = shine = own[0] = own[1] = own[2] = rio_shade_much = 1;
+        look = own[0] = own[1] = own[2] = rio_shade_much = 1;
+        shine = 0;                                                  // the paint of 2011, his wish of 30 Dec
         rio_weather::clean_air = 1;
         own[3] = 0;
         if (std::FILE* f = std::fopen(path.c_str(), "r")) {
-            float v[8] = {1, 1, 1, 1, 1, 0, 1, 1};
+            float v[8] = {1, 0, 1, 1, 1, 0, 1, 1};
             if (std::fscanf(f, "%f %f %f %f %f %f %f %f", v, v + 1, v + 2, v + 3, v + 4, v + 5, v + 6, v + 7) >= 2) {
                 look = std::clamp(v[0], 0.0f, 2.0f), shine = std::clamp(v[1], 0.0f, 2.0f);
                 for (int i = 0; i < 3; ++i) own[i] = std::clamp(v[2 + i], 0.5f, 1.6f);
