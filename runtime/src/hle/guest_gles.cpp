@@ -3312,9 +3312,11 @@ struct RioSheetsState {
     std::chrono::steady_clock::time_point checked{};
 };
 RioSheetsState& RioCars() { static RioSheetsState* const one = new RioSheetsState; return *one; }
+thread_local unsigned int rio_unit_back[32] = {}, rio_units_back = 0;   // units where the game's own picture was put back for a load
 thread_local unsigned int rio_unit = 0, rio_unit_own[32] = {};    // the unit in use; what the game has bound there while ours is in its place
 unsigned int RioSheetBind(unsigned int target, unsigned int name) {
     if (target != 0x0de1) return name;
+    rio_units_back &= ~(1u << rio_unit);
     rio_unit_own[rio_unit] = 0;
     rio_unit_sheet[rio_unit] = -1;
     RioSheetsState& s = RioCars();
@@ -3330,7 +3332,24 @@ void RioSheetOwn(unsigned int target) {                           // the game is
     if (target != 0x0de1 || rio_unit_own[rio_unit] == 0) return;
     static const auto bind = Gl<void (*)(unsigned int, unsigned int)>("glBindTexture");
     bind(0x0de1, rio_unit_own[rio_unit]);
+    rio_unit_back[rio_unit] = rio_unit_own[rio_unit];
+    rio_units_back |= 1u << rio_unit;
     rio_unit_own[rio_unit] = 0;
+}
+// Before a draw: the game does not bind a texture again that it believes to be bound. Up to 30 Dec its own small picture stayed in place after it had loaded something into it, so cars changed
+// from sharp to coarse and back whenever a new car came into the street.
+void RioSheetBack() {
+    static const auto bind = Gl<void (*)(unsigned int, unsigned int)>("glBindTexture");
+    static const auto unit = Gl<void (*)(unsigned int)>("glActiveTexture");
+    const unsigned int here = rio_unit;
+    for (unsigned int i = 0; rio_units_back != 0 && i < 32; ++i) {
+        if ((rio_units_back >> i & 1) == 0) continue;
+        rio_units_back &= ~(1u << i);
+        const unsigned int name = rio_unit_back[i];
+        if (rio_unit != i) { unit(0x84c0 + i); rio_unit = i; }
+        if (const unsigned int now = RioSheetBind(0x0de1, name); now != name) bind(0x0de1, now);
+    }
+    if (rio_unit != here) { unit(0x84c0 + here); rio_unit = here; }
 }
 void RioSheetGone(unsigned int target) {                          // something else goes into the texture that is bound
     RioSheetsState& s = RioCars();
@@ -3351,6 +3370,7 @@ bool RioSheetLoaded(unsigned int target, int level, const void* data, std::size_
     int bound = 0;
     get(0x8069, &bound);
     if (found < 0) { s.marks.erase(static_cast<unsigned int>(bound)); return false; }
+    rio_unit_back[rio_unit] = static_cast<unsigned int>(bound); rio_units_back |= 1u << rio_unit;           // ours from the next draw on, also when the game does not bind it again
     if (const auto it = s.marks.find(static_cast<unsigned int>(bound)); it != s.marks.end() && it->second == found) { ++s.again; return true; }     // two megabytes, up to fifteen times in a row
     s.marks[static_cast<unsigned int>(bound)] = found;
     s.sheets.Ask(found);
@@ -6805,6 +6825,7 @@ void RegisterGlesFunctions(HleRegistry& registry) {
         function(call.Arg(0), first, count);
     });
     registry.Add("glDrawElements", [state](HleCall& call) {
+        if (rio_units_back != 0) RioSheetBack();
         const RioClockScope clock(RioParts2::kGl);
         const RioShadeDraw shade;
         static const auto function =
