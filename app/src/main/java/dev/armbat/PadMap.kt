@@ -53,7 +53,8 @@ class PadMap(text: String = "") {
         val STAY = Option("stay", "Touch buttons come back", 0f, listOf("When touched" to 0f, "Never" to 1f))
         val RUMBLE = Option("rumble", "Vibration in crashes", 1f, listOf("OFF" to 0f, "Light" to 0.5f, "Normal" to 1f, "Strong" to 1.6f))
         val POINTER = Option("pointer", "Pointer in menus", 1f, percent(50, 75, 100, 125, 150, 200))
-        val OPTIONS = listOf(CAMX, CAMY, INVERT, CURVE, STEER, DEADL, DEADR, TRIGGER, LAYOUT, SWAP, DMOVE, STAY, RUMBLE, POINTER)
+        val HOLD = Option("hold", "Hold Select: mod menu", 1f, listOf("OFF" to 0f, "ON" to 1f))
+        val OPTIONS = listOf(HOLD, CAMX, CAMY, INVERT, CURVE, STEER, DEADL, DEADR, TRIGGER, LAYOUT, SWAP, DMOVE, STAY, RUMBLE, POINTER)
 
         /** In the order a list shows them. */
         val BUTTONS = listOf(A, B, X, Y, LB, RB, L2, R2, L3, R3, UP, DOWN, LEFT, RIGHT, SELECT)

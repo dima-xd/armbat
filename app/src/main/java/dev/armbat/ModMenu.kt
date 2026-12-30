@@ -802,6 +802,7 @@ class ModMenu(private val activity: Activity, private val host: Host) {
     private fun controller(): List<Item> = listOf(
         Item("🎮", "Connected", value = { pad?.name()?.let { if (it.length > 15) it.take(14) + "…" else it } ?: "None" }) { host.toast(pad?.name() ?: "None") },
         Item("🎮", "Use controllers", value = { if (pad?.enabled != false) "ON" else "OFF" }) { pad?.run { enable(!enabled) }; reopen() },
+        choice("🎮", PadMap.HOLD),
         head("Camera"),
         choice("🎥", PadMap.CAMX), choice("🎥", PadMap.CAMY), choice("🎥", PadMap.CURVE), choice("🎥", PadMap.INVERT),
         head("Sticks and triggers"),

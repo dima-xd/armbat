@@ -27,7 +27,7 @@ import kotlin.math.sqrt
  * In menus the left stick or the d-pad moves a pointer, A taps, B goes back and
  * the right stick scrolls.
  *
- * Both sticks pressed together, or Start while Select is held, open the mod menu, which the pad then steers; its page
+ * Select held for half a second (30 Dec, his wish), both sticks pressed together, or Start while Select is held, open the mod menu, which the pad then steers; its page
  * "Controller" has the speeds, dead zones and which button does what (PadMap, files/rio_pad.txt).
  *
  * Switched off by a file named rio_pad_off in the app's files folder.
@@ -128,7 +128,7 @@ class GamepadBridge(
             val device = InputDevice.getDevice(id)
             if (off || !(isPad(device) && device!!.isExternal || isHandheld(device))) return
             know(device)
-            if (started) android.widget.Toast.makeText(activity, "Controller connected", android.widget.Toast.LENGTH_SHORT).show()
+            if (started) android.widget.Toast.makeText(activity, "Controller connected" + (if (map[PadMap.HOLD] == 1f) ". Hold Select for the mod menu" else ""), android.widget.Toast.LENGTH_LONG).show()
             use()
         }
         override fun onInputDeviceChanged(id: Int) = Unit
@@ -171,7 +171,7 @@ class GamepadBridge(
 
     /** Lets go of everything, for when the game leaves the screen. */
     fun release() {
-        keys = 0; hat = 0; pulse = 0; mute = 0; combo = false
+        keys = 0; hat = 0; pulse = 0; hold = false; mute = 0; combo = false
         lx = 0f; ly = 0f; rx = 0f; ry = 0f; lt = 0f; rt = 0f
         lift()
         if (on) push()
@@ -239,6 +239,8 @@ class GamepadBridge(
     /** Pressed for a menu: the game does not get them until they are let go (B closed the menu and he took cover, 30 Dec). */
     private var mute = 0
     private var pulse = 0; private var pulseEnd = 0L
+    /** Select stays down: at `holdEnd` the mod menu opens. Let go before, it is the map. */
+    private var hold = false; private var holdEnd = 0L
     private val seat get() = play and 6 != 0
     /** What the game is told: buttons through the choices of the menu. */
     private fun told(down: Int) = map.sends((down and (SELECT or START or mute).inv()) or (if (SystemClock.uptimeMillis() < pulseEnd) pulse else 0), seat)
@@ -248,6 +250,8 @@ class GamepadBridge(
         val pressed = now and before.inv()
         val released = before and now.inv()
         val menu = mods()
+        if (now and SELECT == 0 || pressed and SELECT.inv() != 0) hold = false                      // held alone, not on the way to something else
+        else if (pressed == SELECT && now == SELECT && menu != null && listen == null && !menu.isOpen && !menu.inCamera && !menu.flying && map[PadMap.HOLD] == 1f) { hold = true; holdEnd = SystemClock.uptimeMillis() + 450 }
         mute = if (listen != null || play and 1 == 0 || menu != null && (menu.isOpen || menu.inCamera)) now else mute and now
         listen?.let { catch ->
             if (pressed and START != 0) { listen = null; combo = true; catch(null) }
@@ -386,12 +390,18 @@ class GamepadBridge(
             shake(now)
             val root = activity.window?.decorView
             val menu = mods()
+            if (hold && menu != null && !menu.isOpen && SystemClock.uptimeMillis() >= holdEnd) {
+                hold = false; combo = true                                            // letting it go is not the map any more
+                lift(); menu.toggleOpen(); push()
+            }
             if (menu != null && menu.isOpen) {
                 hidePointer()
-                val way = if (ly > 0.5f) 1 else if (ly < -0.5f) -1 else 0
+                val held = keys or hat
+                val way = if (ly > 0.5f || held and DOWN != 0) 1 else if (ly < -0.5f || held and UP != 0) -1 else 0
                 if (way == 0) nextStep = 0L else if (now >= nextStep) {
-                    nextStep = now + (if (nextStep == 0L) 350_000_000L else 130_000_000L)
-                    menu.pad(way, 0, false, false)
+                    val first = nextStep == 0L
+                    nextStep = now + (if (first) 350_000_000L else 130_000_000L)
+                    if (!first || abs(ly) > 0.5f) menu.pad(way, 0, false, false)          // the d-pad's first step came with the press
                 }
             } else if (root != null && root.width > 0) {
                 if (play and 1 == 0) {
