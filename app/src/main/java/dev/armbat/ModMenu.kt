@@ -800,18 +800,18 @@ class ModMenu(private val activity: Activity, private val host: Host) {
         host.toast("${a.name}: press the button you want. Start = leave it"); reopen()
     }
     private fun controller(): List<Item> = listOf(
-        Item("🎮", "Connected", value = { pad?.name()?.take(22) ?: "None" }) { host.toast(pad?.name() ?: "None") },
+        Item("🎮", "Connected", value = { pad?.name()?.let { if (it.length > 15) it.take(14) + "…" else it } ?: "None" }) { host.toast(pad?.name() ?: "None") },
         Item("🎮", "Use controllers", value = { if (pad?.enabled != false) "ON" else "OFF" }) { pad?.run { enable(!enabled) }; reopen() },
         head("Camera"),
-        choice("↔", PadMap.CAMX), choice("↕", PadMap.CAMY), choice("🎥", PadMap.CURVE), choice("🔃", PadMap.INVERT),
+        choice("🎥", PadMap.CAMX), choice("🎥", PadMap.CAMY), choice("🎥", PadMap.CURVE), choice("↻", PadMap.INVERT),
         head("Sticks and triggers"),
-        choice("🚗", PadMap.STEER), choice("🕹", PadMap.DEADL), choice("🕹", PadMap.DEADR), choice("🎯", PadMap.TRIGGER), choice("🔃", PadMap.SWAP), choice("✚", PadMap.DMOVE),
+        choice("🚗", PadMap.STEER), choice("🕹", PadMap.DEADL), choice("🕹", PadMap.DEADR), choice("🎯", PadMap.TRIGGER), choice("↻", PadMap.SWAP), choice("🚶", PadMap.DMOVE),
         head("Buttons"),
-        choice("🔤", PadMap.LAYOUT),
+        choice("↻", PadMap.LAYOUT),
         open("🚶", "Buttons on foot") { PadMap.FOOT.map { action(PadMap.FOOT, it) } + buttonsBack() },
         open("🚗", "Buttons in a vehicle") { PadMap.CAR.map { action(PadMap.CAR, it) } + buttonsBack() },
         head("More"),
-        choice("📳", PadMap.RUMBLE), choice("👆", PadMap.POINTER), choice("👁", PadMap.STAY),
+        choice("💥", PadMap.RUMBLE), choice("👆", PadMap.POINTER), choice("👁", PadMap.STAY),
         Item("↻", "Everything as made", ask = true) { pad?.run { map.allAsMade(); save() }; host.toast("Back to normal"); reopen() },
     )
     private fun buttonsBack() = Item("↻", "Buttons as made", ask = true) { pad?.run { map.buttonsAsMade(); save() }; reopen() }

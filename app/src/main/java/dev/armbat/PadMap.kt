@@ -30,7 +30,7 @@ class PadMap(text: String = "") {
 
         val FOOT = listOf(
             Action("shoot", "Shoot, hit", R2, GAS), Action("aim", "Aim, lock on", L2, AIM), Action("sprint", "Sprint", A or L3, A),
-            Action("cover", "Take cover, get up", B, B), Action("use", "Reload, pick up, talk, door", X, X), Action("enter", "Get in a vehicle", Y, Y),
+            Action("cover", "Take cover, get up", B, B), Action("use", "Reload, pick up, door", X, X), Action("enter", "Get in a vehicle", Y, Y),
             Action("grenade", "Grenade", RB, RB), Action("next", "Next weapon", LB or RIGHT, LB), Action("last", "Last weapon", LEFT, LEFT), Action("map", "Map", SELECT, SELECT),
         )
         val CAR = listOf(
@@ -41,13 +41,13 @@ class PadMap(text: String = "") {
         private fun percent(vararg v: Int) = v.map { "$it %" to it / 100f }
         val CAMX = Option("camx", "Camera left and right", 1f, percent(30, 50, 70, 85, 100, 115, 130, 150, 175, 200, 250, 300))
         val CAMY = Option("camy", "Camera up and down", 1f, percent(30, 50, 70, 85, 100, 115, 130, 150, 175, 200, 250, 300))
-        val INVERT = Option("invert", "Up and down turned round", 0f, listOf("OFF" to 0f, "ON" to 1f))
+        val INVERT = Option("invert", "Invert up and down", 0f, listOf("OFF" to 0f, "ON" to 1f))
         val CURVE = Option("curve", "Camera feel", 1f, listOf("Even" to 0f, "Normal" to 1f, "Fine in the middle" to 2f))
         val STEER = Option("steer", "Steering", 1f, listOf("Very soft" to 0.5f, "Soft" to 0.75f, "Normal" to 1f, "Direct" to 1.4f, "Very direct" to 2f))
         val DEADL = Option("deadl", "Left stick dead zone", 0.16f, percent(2, 5, 8, 12, 16, 20, 25, 30, 40))
         val DEADR = Option("deadr", "Right stick dead zone", 0.16f, percent(2, 5, 8, 12, 16, 20, 25, 30, 40))
         val TRIGGER = Option("trigger", "Triggers react", 0.06f, listOf("At once" to 0.02f, "Normal" to 0.06f, "Later" to 0.2f, "Late" to 0.4f))
-        val LAYOUT = Option("layout", "Swap A/B and X/Y (Nintendo)", 0f, listOf("OFF" to 0f, "ON" to 1f))
+        val LAYOUT = Option("layout", "Nintendo A/B, X/Y", 0f, listOf("OFF" to 0f, "ON" to 1f))
         val SWAP = Option("swap", "Swap the sticks", 0f, listOf("OFF" to 0f, "ON" to 1f))
         val DMOVE = Option("dmove", "D-pad walks and steers", 0f, listOf("Without sticks" to 0f, "Always" to 1f, "Never" to 2f))
         val STAY = Option("stay", "Touch buttons come back", 0f, listOf("When touched" to 0f, "Never" to 1f))

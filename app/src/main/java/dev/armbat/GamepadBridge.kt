@@ -144,7 +144,7 @@ class GamepadBridge(
 
     private fun use() {
         if (off) return
-        on = true
+        on = true; StickOverlay.pad = true; pointerEnd = SystemClock.uptimeMillis() + 4000
         push()
         schedule()
     }
@@ -152,14 +152,20 @@ class GamepadBridge(
     /** The touch buttons come back. */
     private fun leave() {
         release()
-        on = false
+        on = false; StickOverlay.pad = false
         push()
-        pointer?.visibility = View.GONE
+        hidePointer()
+    }
+
+    /** The activity goes away. */
+    fun end() {
+        runCatching { activity.getSystemService(InputManager::class.java)?.unregisterInputDeviceListener(devices) }
+        hidePointer(); on = false; StickOverlay.pad = false
     }
 
     /** Lets go of everything, for when the game leaves the screen. */
     fun release() {
-        keys = 0; hat = 0; pulse = 0; combo = false
+        keys = 0; hat = 0; pulse = 0; mute = 0; combo = false
         lx = 0f; ly = 0f; rx = 0f; ry = 0f; lt = 0f; rt = 0f
         lift()
         if (on) push()
@@ -221,16 +227,19 @@ class GamepadBridge(
 
     /** Start and Select do their own thing when they are let go, so that both together can mean the mod menu. */
     private var combo = false
+    /** Pressed for a menu: the game does not get them until they are let go (B closed the menu and he took cover, 30 Dec). */
+    private var mute = 0
     private var pulse = 0; private var pulseEnd = 0L
     private val seat get() = play and 6 != 0
     /** What the game is told: buttons through the choices of the menu. */
-    private fun told(down: Int) = map.sends((down and (SELECT or START).inv()) or (if (SystemClock.uptimeMillis() < pulseEnd) pulse else 0), seat)
+    private fun told(down: Int) = map.sends((down and (SELECT or START or mute).inv()) or (if (SystemClock.uptimeMillis() < pulseEnd) pulse else 0), seat)
 
     private fun changed(before: Int) {
         val now = all()
         val pressed = now and before.inv()
         val released = before and now.inv()
         val menu = mods()
+        mute = if (listen != null || play and 1 == 0 || menu != null && (menu.isOpen || menu.inCamera)) now else mute and now
         listen?.let { catch ->
             if (pressed and START != 0) { listen = null; combo = true; catch(null) }
             else PadMap.BUTTONS.firstOrNull { pressed and it != 0 }?.let { listen = null; if (it == SELECT) combo = true; catch(it) }
@@ -300,14 +309,15 @@ class GamepadBridge(
         val busy = menu != null && (menu.isOpen || menu.inCamera)      // the pad steers the menu or its camera, not the player
         if (busy && menu!!.inCamera) menu.fly(lx, ly, rx, ry, brake, gas)
         val quiet = listen != null
-        val down = all() and (if (steps) DPAD.inv() else -1)
+        val down = all() and (if (steps) DPAD.inv() else -1) and mute.inv()
         val flying = !busy && on && menu?.flying == true
         if (flying) menu!!.flyMe(lx, ly, brake, gas)
         play = runCatching {
             if (busy || quiet) GuestNatives.rioPad(on, 0f, 0f, 0f, 0f, 0f, 0f, 0)
             else if (flying) GuestNatives.rioPad(on, 0f, 0f, rx * TURN, ry * TILT, 0f, 0f, 0)
             else GuestNatives.rioPad(on, if (seat) map.steer(mx) else mx, my, rx * TURN, ry * TILT,
-                if (seat) map.level(PadMap.BRAKE, down, true, lt, rt) else 0f, map.level(PadMap.GAS, down, seat, lt, rt), told(down) and 0x1fff)
+                if (seat) map.level(PadMap.BRAKE, down, true, if (mute and L2 != 0) 0f else lt, if (mute and R2 != 0) 0f else rt) else 0f,
+                map.level(PadMap.GAS, down, seat, if (mute and L2 != 0) 0f else lt, if (mute and R2 != 0) 0f else rt), told(down) and 0x1fff)
         }.getOrDefault(play)
     }
 
@@ -317,31 +327,38 @@ class GamepadBridge(
     private var py = 0.5f
     private var pointer: PointerView? = null
     private var scrolling = false
+    private var pointerEnd = 0L
 
+    /** In a window of its own: the game's picture lies over everything that is put into the activity's (nobody saw the pointer up to 30 Dec). */
     private class PointerView(context: Context) : View(context) {
-        private val fill = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xD0FFD000.toInt() }
+        var x01 = 0.5f; var y01 = 0.5f
+        private val r = 9f * resources.displayMetrics.density
+        private val fill = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xE0FFD000.toInt() }
         private val rim = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.BLACK; style = Paint.Style.STROKE; strokeWidth = 2f * resources.displayMetrics.density
         }
         override fun onDraw(canvas: Canvas) {
-            val r = width / 2f
-            canvas.drawCircle(r, r, r * 0.62f, fill)
-            canvas.drawCircle(r, r, r * 0.62f, rim)
+            canvas.drawCircle(x01 * width, y01 * height, r, fill)
+            canvas.drawCircle(x01 * width, y01 * height, r, rim)
         }
     }
 
-    private fun showPointer(root: View) {
-        val size = (26 * root.resources.displayMetrics.density).toInt()
-        val view = pointer ?: PointerView(activity).also {
-            it.isClickable = false
-            activity.addContentView(it, ViewGroup.LayoutParams(size, size))
-            it.elevation = 100f
-            pointer = it
+    private var pointerWindow: android.widget.PopupWindow? = null
+
+    private fun showPointer() {
+        val view = pointer ?: PointerView(activity).also { fresh ->
+            runCatching {
+                pointerWindow = android.widget.PopupWindow(fresh, ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT, false).apply {
+                    isTouchable = false; isClippingEnabled = false
+                    showAtLocation(activity.window.decorView, android.view.Gravity.TOP or android.view.Gravity.START, 0, 0)
+                }
+                pointer = fresh
+            }.onFailure { return }                                          // the window is not there yet: the next picture tries again
         }
-        view.visibility = View.VISIBLE
-        view.translationX = px * root.width - size / 2f
-        view.translationY = py * root.height - size / 2f
+        if (view.x01 != px || view.y01 != py) { view.x01 = px; view.y01 = py; view.invalidate() }
     }
+
+    private fun hidePointer() { runCatching { pointerWindow?.dismiss() }; pointerWindow = null; pointer = null }
 
     private fun schedule() {
         if (ticking || !on) return
@@ -361,7 +378,7 @@ class GamepadBridge(
             val root = activity.window?.decorView
             val menu = mods()
             if (menu != null && menu.isOpen) {
-                pointer?.visibility = View.GONE
+                hidePointer()
                 val way = if (ly > 0.5f) 1 else if (ly < -0.5f) -1 else 0
                 if (way == 0) nextStep = 0L else if (now >= nextStep) {
                     nextStep = now + (if (nextStep == 0L) 350_000_000L else 130_000_000L)
@@ -369,11 +386,11 @@ class GamepadBridge(
                 }
             } else if (root != null && root.width > 0) {
                 if (play and 1 == 0) {
-                    if (was and 1 != 0) lift()
+                    if (was and 1 != 0) { lift(); pointerEnd = SystemClock.uptimeMillis() + 4000 }
                     menu(root, dt)
                 } else {
                     if (was and 1 == 0) { lift(); scrolling = false }
-                    pointer?.visibility = View.GONE
+                    hidePointer()
                 }
             }
             // Runs while a pad is in use: it is also how a menu opening is noticed.
@@ -416,7 +433,8 @@ class GamepadBridge(
             py = (py + dy * dt * fly * root.width / root.height).coerceIn(0.01f, 0.99f)
             if (finger != null && !scrolling) move(px, py)
         }
-        showPointer(root)
+        if (dx != 0f || dy != 0f || held != 0) pointerEnd = SystemClock.uptimeMillis() + 4000       // not in the picture all through a film scene
+        if (SystemClock.uptimeMillis() < pointerEnd) showPointer() else hidePointer()
         if (rx != 0f || ry != 0f) {
             val f = finger
             if (f == null) { scrolling = true; touch(px, py) } else if (scrolling) {

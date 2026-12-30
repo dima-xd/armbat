@@ -115,11 +115,15 @@ object StickOverlay {
     }
 
     /** On foot with the game's buttons on the screen: the original stick rests at its place. */
-    fun rest(on: Boolean) {
+    fun rest(wanted: Boolean) {
         val stick = view ?: return
+        val on = wanted && !pad
         if (stick.resting == on) return
         stick.post { stick.resting = on; stick.invalidate() }
     }
+
+    /** A controller is in use: no stick for the thumb. */
+    @Volatile var pad = false
 
     /** The choice in the mod menu has changed. */
     fun choose() { view?.choose() }

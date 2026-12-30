@@ -697,6 +697,7 @@ class GuestActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
+        gamepad.end()
         runCatching { devButton?.dismiss() }
         mods?.destroy()
         StickOverlay.detach()
