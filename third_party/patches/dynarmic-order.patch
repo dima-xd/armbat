@@ -1,0 +1,23 @@
+--- a/src/dynarmic/interface/A32/config.h
++++ b/src/dynarmic/interface/A32/config.h
+@@ -138,6 +138,8 @@
+ 
+ /// Revival: asked before a piece of the city is listed (RegisterPiece): the camera's SViewFrustum and the piece's box. True = it stands behind walls and is left out.
+ inline bool (*revival_hidden)(const unsigned char* frustum, const float* box) = nullptr;
++// Revival: called with the list of the see-through things of a picture before the game sorts it (20 bytes each: node, part, material, priority, distance squared).
++inline void (*revival_order)(unsigned char* list, unsigned int count) = nullptr;
+ 
+ struct UserConfig {
+     UserCallbacks* callbacks;
+--- a/src/dynarmic/backend/arm64/emit_arm64_a32.cpp
++++ b/src/dynarmic/backend/arm64/emit_arm64_a32.cpp
+@@ -969,6 +969,9 @@
+     };
+     const u32 base = guest_regs[0];
+     const u32 count = guest_regs[1];
++    if (A32::revival_order != nullptr && (base & 3) == 0 && count >= 2 && count <= 100000) {
++        A32::revival_order(memory + base, count);
++    }
+     if ((base & 3) != 0 || count < 3 || count > 100000) {
+         return;
+     }

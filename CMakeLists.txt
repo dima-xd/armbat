@@ -61,8 +61,8 @@ endif()
 # Revival: Jit::TakeNewBlocks / Jit::Precompile, used to translate at start-up
 # what earlier launches needed. Applied once to the pinned submodule.
 # Revival: UserConfig::revival_fast, faster translated code (dynarmic-fast), and native hash lookups and sorting on top
-# of it (dynarmic-lookups), then memcpy and skinning (dynarmic-native), then the far city (dynarmic-city) and the culler (dynarmic-cull), and what stands behind walls (dynarmic-hidden). The patches build on each other, so only the last one can be recognised as applied.
-set(rio_patches dynarmic-warm-start dynarmic-fast dynarmic-lookups dynarmic-native dynarmic-city dynarmic-cull dynarmic-hidden)
+# of it (dynarmic-lookups), then memcpy and skinning (dynarmic-native), then the far city (dynarmic-city) and the culler (dynarmic-cull), what stands behind walls (dynarmic-hidden), and a steady order of what is see-through (dynarmic-order). The patches build on each other, so only the last one can be recognised as applied.
+set(rio_patches dynarmic-warm-start dynarmic-fast dynarmic-lookups dynarmic-native dynarmic-city dynarmic-cull dynarmic-hidden dynarmic-order)
 set(rio_patch_dir "${CMAKE_CURRENT_SOURCE_DIR}/third_party/patches")
 set(rio_patch_left ${rio_patches})
 list(REVERSE rio_patches)

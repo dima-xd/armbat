@@ -11,6 +11,7 @@
 #include "rio_options.h"
 #include "rio_static.h"
 #include "rio_walls.h"
+#include "rio_order.h"
 #include <dynarmic/interface/A32/config.h>
 #include "rio_roofs.h"
 #include "rio_budget.h"
@@ -3014,9 +3015,11 @@ float rio_grain = 1;                                              // files/rio_g
 bool RioPostsOn() { return rio_posts_on; }
 void RioSheetsFrame();
 void RioWallsFrame();
+void RioOrderFrame();
 void RioBudgetFrame(float target) {     // the frame thread, once a frame
     RioSheetsFrame();
     RioWallsFrame();
+    RioOrderFrame();
     static auto last = std::chrono::steady_clock::now();
     static double cpu_last = 0;
     static float checked = 1e9f, logged = 0;
@@ -3461,6 +3464,28 @@ void RioSheetsFrame() {
 }
 // ---- revival: what stands behind big walls is not drawn (rio_walls.h) ------
 rio_walls::Walls& RioWalls() { static rio_walls::Walls* const one = new rio_walls::Walls; return *one; }
+int rio_order_mode = 1;                                           // files/rio_order: 0 = as before, 1 = steady, 2 = steady and counted, 3 = only counted
+rio_order::Order& RioOrders() { static rio_order::Order* const one = new rio_order::Order; return *one; }
+void RioOrderFrame() {
+    static std::chrono::steady_clock::time_point checked{};
+    const auto now = std::chrono::steady_clock::now();
+    rio_order::Order& o = RioOrders();
+    if (rio_order_mode >= 2) o.Picture();
+    if (now - checked < std::chrono::seconds(2)) return;
+    checked = now;
+    if (rio_order_mode >= 2 && o.pictures > 0) {
+        ARMBAT_LOG_INFO("RioOrder", "%d pictures: %d pairs as good as equally far, %d changed places, up to %.1f in a million apart", o.pictures, o.close, o.flips, static_cast<double>(o.widest) * 1e6);
+        o.pictures = o.close = o.flips = 0; o.widest = 0;
+    }
+    int mode = 1;
+    if (std::FILE* f = std::fopen(RioFile("rio_order").c_str(), "r")) { if (std::fscanf(f, "%d", &mode) != 1) mode = 1; std::fclose(f); }
+    rio_order_mode = mode;
+    Dynarmic::A32::revival_order = mode == 0 ? nullptr : +[](unsigned char* list, unsigned int count) {
+        auto* const entries = reinterpret_cast<rio_order::Entry*>(list);
+        if (rio_order_mode >= 2) RioOrders().Count(entries, count);
+        if (rio_order_mode <= 2) RioOrders().Steady(entries, count);
+    };
+}
 void RioWallsFrame() {                                            // files/rio_hidden: 0 = everything is drawn
     static bool read = false, there = false;
     static std::chrono::steady_clock::time_point checked{};
