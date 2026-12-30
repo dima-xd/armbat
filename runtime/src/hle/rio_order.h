@@ -65,15 +65,21 @@ struct Order {
         }
     }
     std::unordered_map<std::uint64_t, float> out_before, out_now;
+    struct Change { Entry first, second; float first_before, second_before; };
+    std::vector<Change> changed;                                    // some of them, named in the log
+    int twice = 0;                                                  // entries with the same node and part as another
     void CountAfter(const Entry* list, std::uint32_t count) {       // the same for the order that the game gets
         std::vector<const Entry*> v;
         for (std::uint32_t i = 0; i < count; ++i) if (list[i].distance > 0 && list[i].distance < kNear) v.push_back(&list[i]);
         std::sort(v.begin(), v.end(), [](const Entry* a, const Entry* b) { return a->distance < b->distance; });
         for (std::size_t i = 0; i < v.size(); ++i) {
-            out_now[Key(*v[i])] = v[i]->distance;
+            if (!out_now.insert_or_assign(Key(*v[i]), v[i]->distance).second) ++twice;
             if (i == 0) continue;
             const auto a = out_before.find(Key(*v[i - 1])), b = out_before.find(Key(*v[i]));
-            if (a != out_before.end() && b != out_before.end() && a->second > b->second) ++after;
+            if (a != out_before.end() && b != out_before.end() && a->second > b->second) {
+                ++after;
+                if (changed.size() < 12) changed.push_back({*v[i - 1], *v[i], a->second, b->second});
+            }
         }
     }
     int lists = 0, near_things = 0, near_runs = 0, far_things = 0, far_runs = 0;
