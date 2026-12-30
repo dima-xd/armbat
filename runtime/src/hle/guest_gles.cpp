@@ -3572,7 +3572,10 @@ bool rio_mask = false;                                           // he himself, 
 float rio_shade_much = 1;                                        // how dark the shadows of people and vehicles are, from the menu
 int rio_shade = 0;                                               // thousandths of the light that is left; 0 = normal drawing
 float RioGrey();                                                 // rio_weather.inc: 0 = sun, 1 = no sun to throw a shadow
+bool rio_shade_night = false;                                    // lamps, no blue sky: the shadow has no tint
 void RioShade(int left) {
+    rio_shade_night = left > 2000;
+    if (left > 2000) left -= 2000;
     if (left > 0) left = std::clamp(1000 - static_cast<int>(static_cast<float>(1000 - left) * rio_shade_much * (1 - 0.50f * RioGrey())), 200, 999);   // under clouds half as dark, still his own shape: no round blob any more (his pictures, 28 Dec 18:27)
     static bool said = false;
     static const auto get = Gl<void (*)(unsigned int, int*)>("glGetIntegerv");
@@ -3612,7 +3615,7 @@ public:
         }
         const float k = static_cast<float>(rio_shade) / 1000.0f;
         gl.enable(0x0be2); gl.enable(0x0b71); gl.enable(0x8037); gl.enable(0x0b90); gl.disable(0x0b44);
-        gl.blendfunc(0, 0x8001, 0, 1); gl.blendequation(0x8006, 0x8006); gl.blendcolor(k * 0.96f, k * 0.98f, std::min(k * 1.06f, 1.0f), 1.0f);
+        gl.blendfunc(0, 0x8001, 0, 1); gl.blendequation(0x8006, 0x8006); rio_shade_night ? gl.blendcolor(k, k, k, 1.0f) : gl.blendcolor(k * 0.96f, k * 0.98f, std::min(k * 1.06f, 1.0f), 1.0f);
         gl.depthmask(0); gl.depthfunc(0x0203); gl.polygonoffset(rio_flat_on ? -1.5f : -4.0f, rio_flat_on ? -6.0f : -24.0f);          // cars: the road that is seen is not always the one they stand on
         if (rio_flat_on) Lay(gl);
         gl.stencilfunc(0x0202, 0, 0xff); gl.stencilop(0x1e00, 0x1e00, 0x1e02);
