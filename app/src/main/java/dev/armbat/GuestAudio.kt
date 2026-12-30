@@ -43,7 +43,7 @@ object GuestAudio {
 
     private fun repair(track: AudioTrack) {
         try {
-            if (track.state != AudioTrack.STATE_INITIALIZED) return
+            if (android.os.Build.VERSION.SDK_INT < 31 || track.state != AudioTrack.STATE_INITIALIZED) return
             val capacity = track.bufferCapacityInFrames
             if (capacity <= 4 || capacity % 4 == 0) return
             val threshold = track.startThresholdInFrames

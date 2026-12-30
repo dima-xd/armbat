@@ -472,7 +472,7 @@ final class GuestPackageManager extends PackageManager {
         if (!isArchivePackage(packageName) && !hostPackage.equals(packageName)) {
             return false;
         }
-        return android.os.Environment.isExternalStorageManager();
+        return android.os.Build.VERSION.SDK_INT < 30 || android.os.Environment.isExternalStorageManager();
     }
 
     /**

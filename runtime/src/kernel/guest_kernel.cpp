@@ -1253,6 +1253,9 @@ bool GuestKernel::WriteGuest(std::uint32_t address, const void* data, std::size_
     return true;
 }
 
+// bionic has the wrapper from Android 11 on, every kernel this runs on has the call
+static int MemoryFile(const char* name, unsigned flags) { return static_cast<int>(::syscall(__NR_memfd_create, name, flags)); }
+
 std::string GuestKernel::MapPath(const std::string& guest_path) const {
     const std::string translated = TranslateProcThreadPath(guest_path);
     if (path_mapper_) {
@@ -1264,7 +1267,7 @@ std::string GuestKernel::MapPath(const std::string& guest_path) const {
 int GuestKernel::ServeMaps() {
     // A descriptor, not a buffer: the guest may read the file in pieces, seek in
     // it, or close it at any point, and every one of those has to keep working.
-    const int fd = ::memfd_create("armbat-maps", 0);
+    const int fd = MemoryFile("armbat-maps", 0);
     if (fd < 0) {
         return -errno;
     }
@@ -1593,7 +1596,7 @@ int GuestKernel::CreateAshmemRegion() {
     // descriptor that had no name in the file system and became a region once
     // its size was set. A memfd is that object on a modern platform, so the
     // guest's mmap(), ftruncate() and close() keep working unchanged.
-    const int fd = ::memfd_create("armbat-ashmem", 0);
+    const int fd = MemoryFile("armbat-ashmem", 0);
     if (fd < 0) {
         return -errno;
     }

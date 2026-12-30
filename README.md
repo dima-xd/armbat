@@ -63,7 +63,7 @@ A log from a game that fails is just as useful as one from a game that works.
 
 ## Requirements
 
-- Android 12 (API 31) or newer on `arm64-v8a`. The device may have no 32-bit ABI
+- Android 10 (API 29) or newer on `arm64-v8a`. The device may have no 32-bit ABI
   at all; that is the case the container exists for.
 - A GPU whose driver exposes EGL and GLES 2.0 or newer; rendering is forwarded to
   the host driver.

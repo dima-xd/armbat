@@ -487,7 +487,7 @@ class GuestLauncher(private val host: Activity) {
          * the panel, so the guest's secondary windows are composed by the
          * real display and land in the host window tree.
          */
-        override fun getDisplay(): Display = baseContext.display
+        override fun getDisplay(): Display? = panelOf(baseContext)
 
         override fun getResources(): Resources = guestResources
 
@@ -1137,8 +1137,14 @@ class GuestLauncher(private val host: Activity) {
                 }
                 val scaleX = ancestorX * surface.width / frame.width()
                 val scaleY = ancestorY * surface.height / frame.height()
-                layers.setPosition(control, location[0].toFloat(), location[1].toFloat())
-                layers.setScale(control, scaleX, scaleY)
+                if (Build.VERSION.SDK_INT >= 31) {
+                    layers.setPosition(control, location[0].toFloat(), location[1].toFloat())
+                    layers.setScale(control, scaleX, scaleY)
+                } else {
+                    // Android 10 and 11 offer the same thing as one call: the whole buffer into this rectangle
+                    layers.setGeometry(control, android.graphics.Rect(0, 0, frame.width(), frame.height()), android.graphics.Rect(location[0], location[1],
+                        location[0] + Math.round(frame.width() * scaleX), location[1] + Math.round(frame.height() * scaleY)), Surface.ROTATION_0)
+                }
                 placed++
             }
             reportLayers(surfaces, placed)
@@ -2587,7 +2593,8 @@ class GuestLauncher(private val host: Activity) {
         // The guest decor is not a window of its own, so the host's system bar
         // insets must not reach it: they would shift its content down inside
         // the virtual area while the guest still hit-tests from 0.
-        frame.setOnApplyWindowInsetsListener { _, _ -> android.view.WindowInsets.CONSUMED }
+        @Suppress("DEPRECATION")
+        frame.setOnApplyWindowInsetsListener { _, insets -> if (Build.VERSION.SDK_INT >= 30) android.view.WindowInsets.CONSUMED else insets.consumeSystemWindowInsets() }
         stage(LaunchStage.READY)
         host.setContentView(frame)
         // The archive is visible from here, so a later failure keeps what the
@@ -3560,13 +3567,13 @@ class GuestLauncher(private val host: Activity) {
      * display callback as well as from the configuration change.
      */
     private fun pushRotation() {
-        val rotation = runCatching { host.display?.rotation }.getOrNull() ?: Surface.ROTATION_0
+        val rotation = runCatching { panelOf(host)?.rotation }.getOrNull() ?: Surface.ROTATION_0
         GuestDisplay.update(rotation)
     }
 
     /** Whether the phone itself is held sideways, whatever the window still says. */
     private fun heldLandscape(): Boolean = runCatching {
-        when (host.display?.rotation) {
+        when (panelOf(host)?.rotation) {
             Surface.ROTATION_90, Surface.ROTATION_270 -> true
             Surface.ROTATION_0, Surface.ROTATION_180 -> false
             else -> null
@@ -4152,3 +4159,7 @@ class GuestLauncher(private val host: Activity) {
         val DENSITY_BUCKETS = intArrayOf(120, 160, 240, 320, 480, 640)
     }
 }
+
+/** The real display; Context.display is there from Android 11 on. */
+internal fun panelOf(context: Context): Display? =
+    if (Build.VERSION.SDK_INT >= 30) context.display else context.getSystemService(DisplayManager::class.java)?.getDisplay(Display.DEFAULT_DISPLAY)

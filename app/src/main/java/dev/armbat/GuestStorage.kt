@@ -93,7 +93,7 @@ object GuestStorage {
     @Suppress("DEPRECATION")
     fun root(): File = appRoot ?: File(Environment.getExternalStorageDirectory(), FOLDER)
 
-    fun isAvailable(): Boolean = appRoot != null || Environment.isExternalStorageManager()
+    fun isAvailable(): Boolean = appRoot != null || (android.os.Build.VERSION.SDK_INT >= 30 && Environment.isExternalStorageManager())
 
     /** The guest's data tree, the stand-in for Android/data on the shared storage. */
     fun dataDir(packageName: String): File = File(root(), "android/data/$packageName")

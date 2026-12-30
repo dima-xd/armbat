@@ -141,6 +141,7 @@ class GamepadBridge(
         started = true
     }
     private var started = false
+    private val strange = HashSet<Int>()
 
     private fun use() {
         if (off) return
@@ -211,7 +212,10 @@ class GamepadBridge(
     fun onKey(event: KeyEvent): Boolean {
         if (off || !isPad(event.device)) return false
         // Volume and power keys of a handheld share the pad's device on some models.
-        val bit = map.placed(codes[event.keyCode] ?: return false)
+        val bit = map.placed(codes[event.keyCode] ?: run {
+            if (event.action == KeyEvent.ACTION_DOWN && strange.add(event.scanCode)) ArmbatLog.i("RioPad", "unknown button: ${KeyEvent.keyCodeToString(event.keyCode)} scan ${event.scanCode} on ${event.device?.name}")
+            return false
+        })
         if (event.keyCode == KeyEvent.KEYCODE_BACK && !event.isFromSource(InputDevice.SOURCE_GAMEPAD)) return false
         if (event.repeatCount != 0) return true
         know(event.device)
@@ -410,11 +414,16 @@ class GamepadBridge(
         val speed = if (play and 2 != 0 && told[0] != 0) Float.fromBits(told[6]) else 0f
         val lost = fast - speed; fast = speed
         if (gone || lost < 3.5f || play and 2 == 0) return
+        val strong = ((70 + lost * 12) * much).toInt().coerceIn(30, 255); val length = (90 + lost * 12).toLong().coerceAtMost(350)
         runCatching {
+            if (android.os.Build.VERSION.SDK_INT < 31) {
+                @Suppress("DEPRECATION")
+                pad?.vibrator?.takeIf { it.hasVibrator() }?.vibrate(android.os.VibrationEffect.createOneShot(length, strong))
+                return
+            }
             val motors = pad?.vibratorManager ?: return
             if (motors.vibratorIds.isEmpty()) return
-            val strong = ((70 + lost * 12) * much).toInt().coerceIn(30, 255)
-            motors.vibrate(android.os.CombinedVibration.createParallel(android.os.VibrationEffect.createOneShot((90 + lost * 12).toLong().coerceAtMost(350), strong)))
+            motors.vibrate(android.os.CombinedVibration.createParallel(android.os.VibrationEffect.createOneShot(length, strong)))
         }
     }
 

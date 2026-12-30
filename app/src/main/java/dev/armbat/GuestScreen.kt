@@ -139,7 +139,7 @@ object GuestScreen {
         // A mode may carry the rates it can switch between without a mode
         // change, and a panel with a single mode exposes its rates only there.
         val panel = display.supportedModes
-            .flatMap { mode -> listOf(mode.refreshRate) + mode.alternativeRefreshRates.asList() }
+            .flatMap { mode -> listOf(mode.refreshRate) + (if (android.os.Build.VERSION.SDK_INT >= 31) mode.alternativeRefreshRates.asList() else emptyList()) }
             .map { Math.round(it) }
         return OFFERED_RATES.filter { rate -> panel.contains(rate) }.ifEmpty { listOf(60) }
     }

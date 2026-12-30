@@ -31,7 +31,8 @@ android {
 
     defaultConfig {
         applicationId = "com.generaidischarge.gangstarrio"
-        minSdk = 31
+        // 10 for the small handhelds (30 Dec); what is newer is asked for by version where it is used
+        minSdk = 29
         targetSdk = 36
         versionCode = 8
         versionName = "1.0.0"
