@@ -1,7 +1,8 @@
 // A second core for the city's corners (30 Dec). Every piece of the city that is drawn is looked at whole first (rio_static.h); that was a tenth of the time of a picture on Max, all of it on the one thread that
 // runs the game. The same pieces are drawn in nearly every picture, so a helper looks at last picture's pieces as soon as the game has finished moving things and begins to choose what is seen. When their draws
 // come, a piece the helper found unchanged needs no second look; what it has not reached yet, or found changed, is looked at on the spot as before. Nobody ever waits for the helper's answers.
-// files/rio_second: 0 = off, 1 = on, 2 = on trial: everything is looked at on the spot as well and the log counts how often the helper's answer would have been wrong.
+// Measured on the tablet 30 Dec (Max, second core off/on): junction 85/82 fps, high street 81/78, beach 87/88, heavy place 84/87: the answers were right, but nothing is won, so it is off.
+// files/rio_second: 0 = off (default), 1 = on, 2 = on trial: everything is looked at on the spot as well and the log counts how often the helper's answer would have been wrong.
 // The helper copies through the kernel (process_vm_readv): memory the game has just given back is then an error code, not a crash.
 #pragma once
 #include <sys/uio.h>

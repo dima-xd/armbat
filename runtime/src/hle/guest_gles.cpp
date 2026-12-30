@@ -1217,7 +1217,7 @@ private:
 // The buffer the city's corners stay in (rio_static.h). On the night of 30 Dec it drew plates over the screen, because only two corners of a piece were looked at; now all of them,
 // every time (0.14 ms for 1.8 MB). files/rio_static 0 = off.
 bool rio_static_on = true;
-std::atomic<int> rio_second_mode{1};                             // files/rio_second: 0 = one core, 1 = a helper looks at the city's corners ahead, 2 = on trial (rio_second.h)
+std::atomic<int> rio_second_mode{0};                             // files/rio_second: 0 = one core, 1 = a helper looks at the city's corners ahead, 2 = on trial (rio_second.h)
 thread_local rio_static::Helper* rio_second = nullptr;
 class CityBuffer {
 public:
@@ -3541,7 +3541,7 @@ void RioWallsFrame() {                                            // files/rio_h
     const auto now = std::chrono::steady_clock::now();
     if (read && now - checked < std::chrono::seconds(2)) return;
     checked = now;
-    { int second = 1; if (std::FILE* f = std::fopen(RioFile("rio_second").c_str(), "r")) { if (std::fscanf(f, "%d", &second) != 1) second = 1; std::fclose(f); } rio_second_mode.store(second, std::memory_order_relaxed); }
+    { int second = 0; if (std::FILE* f = std::fopen(RioFile("rio_second").c_str(), "r")) { if (std::fscanf(f, "%d", &second) != 1) second = 0; std::fclose(f); } rio_second_mode.store(second, std::memory_order_relaxed); }
     rio_walls::Walls& w = RioWalls();
     if (!read) { read = true; there = w.Read(RioFile("rio_walls.bin").c_str()); ARMBAT_LOG_INFO("RioWalls", "%zu walls", w.tri.size()); }
     if (!there) return;
