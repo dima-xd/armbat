@@ -397,21 +397,22 @@ class ModMenu(private val activity: Activity, private val host: Host) {
         val v = streets().mapIndexed { i, old -> if (i == which) crowds[n].second else old }; put("rio_budget", if (v[0] == v[1]) "${v[0]}" else "${v[0]} ${v[1]}")
     }
     /** Far more than full streets (his wish, 30 Dec): times High. Vehicles need more copies of each model (key 4105), which the game makes when it starts. */
-    private val crazy = listOf(1 to "Normal", 2 to "2x", 3 to "3x", 5 to "5x", 10 to "10x CRAZY")
-    private fun times(which: Int) = streets()[which].let { v -> if (v <= 150) 1 else crazy.minByOrNull { kotlin.math.abs(it.first * 100 - v) }!!.first }
-    private fun crazy(icon: String, name: String, which: Int) = Item(icon, name, value = { crazy.first { it.first == times(which) }.second }) {
-        val next = crazy[(crazy.indexOfFirst { it.first == times(which) } + 1) % crazy.size].first
-        val usual = qualities.firstOrNull { it.file == text("rio_quality") }?.streets?.toIntOrNull() ?: 100
-        val v = streets().mapIndexed { i, old -> if (i != which) old else if (next == 1) usual else next * 100 }
-        val done = runCatching {
-            put("rio_budget", if (v[0] == v[1]) "${v[0]}" else "${v[0]} ${v[1]}")
-            if (which == 1) tune(mapOf("4105" to when (next) { 1 -> "0"; 2 -> "4"; 3 -> "6"; 5 -> "9"; else -> "16" }))
-        }.isSuccess
-        host.toast(if (!done) "Could not save it" else if (which == 1) "$name: restart the game for all of them" else "$name: the street fills up now"); reopen()
+    private fun times(which: Int) = streets()[which].let { v -> if (v <= 150) 1 else (v / 100).coerceIn(2, 10) }
+    private fun crazy(name: String, which: Int): List<Item> = (1..10).map { n ->
+        Item(if (which == 0) "👥" else "🚗", if (n == 1) "Normal" else if (n == 10) "10x CRAZY" else "${n}x", value = { if (times(which) == n) "ON" else "" }) {
+            val usual = qualities.firstOrNull { it.file == text("rio_quality") }?.streets?.toIntOrNull() ?: 100
+            val v = streets().mapIndexed { i, old -> if (i != which) old else if (n == 1) usual else n * 100 }
+            val done = runCatching {
+                put("rio_budget", if (v[0] == v[1]) "${v[0]}" else "${v[0]} ${v[1]}")
+                if (which == 1) tune(mapOf("4105" to if (n == 1) "0" else "${(n * 3 + 4) / 2}"))                 // 2x: 5 copies of each model, 10x: 17
+            }.isSuccess
+            host.toast(if (!done) "Could not save it" else if (which == 1) "$name ${if (n == 1) "normal" else "${n}x"}: restart the game for all of them" else "$name ${if (n == 1) "normal" else "${n}x"}"); reopen()
+        }
     }
     private fun experimental(): List<Item> = listOf(
-        head("Slow and unstable at 5x and 10x"),
-        crazy("👥", "People", 0), crazy("🚗", "Vehicles", 1),
+        head("Many more = slower, may crash"),
+        open("👥", "People") { crazy("People", 0) },
+        open("🚗", "Vehicles") { crazy("Vehicles", 1) + Item("↻", "Restart game", ask = true) { host.restart() } },
         Item("↻", "Restart game", ask = true) { host.restart() },
     )
 
