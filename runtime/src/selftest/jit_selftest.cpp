@@ -597,6 +597,23 @@ SuiteReport RunJitSelftest() {
         }
     }
 
+    // Each STM has eight deferred fastmem fallbacks. An unsplit block puts
+    // the last fallbacks beyond conditional branch range on AArch64.
+    {
+        constexpr std::uint32_t count = 8192;
+        constexpr std::uint32_t stride = 8 * sizeof(std::uint32_t);
+        constexpr std::uint32_t end = kBufferA + count * stride;
+        std::vector<std::uint32_t> code(count, 0xe8a001fe);  // stmia r0!, {r1-r8}
+        code.push_back(0xefffffff);  // svc #0xffffff
+        A32Machine test(arena);
+        test.SetSp(sp);
+        const bool loaded = test.LoadCode(kBufferC, code.data(), code.size() * sizeof(code[0]));
+        const auto result = loaded ? test.Call(kBufferC, {kBufferA, 42}) : 0;
+        const auto last = *reinterpret_cast<const std::uint32_t*>(arena.Ptr(end - stride));
+        report.Check("jit.long-memory-block", result == end && last == 42 && test.LastError().empty(),
+                     Format("r0=0x%08x last=%u error=%s", result, last, test.LastError().c_str()));
+    }
+
     // Interworking paths used by real code: BX PC enters ARM, ARM veneers
     // add PC-relative offsets, and indirect LDR PC uses the Thumb target bit.
     {
