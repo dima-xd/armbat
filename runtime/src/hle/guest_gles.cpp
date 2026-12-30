@@ -3516,7 +3516,7 @@ void RioOrderFrame() {
 }
 /** The game is about to open a file: its expansion file gets the trees in one piece first (rio_trees.h). files/rio_trees 0 = as in the original, from the next start on. */
 void RioCityFile(const std::string& path) {
-    if (path.size() < 5 || path.compare(path.size() - 4, 4, ".obb") != 0 || path.find("/main.12030.") == std::string::npos) return;
+    if (path.size() < 5 || path.compare(path.size() - 4, 4, ".obb") != 0 || path.find("/main.12030.") == std::string::npos || ::access(path.c_str(), R_OK) != 0) return;     // the game asks for it at places where it is not, too
     static std::once_flag once;
     std::call_once(once, [&path] {
         int on = 1;

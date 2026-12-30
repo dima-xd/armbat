@@ -124,7 +124,7 @@ inline std::string Prepare(const std::string& city, const std::string& old, cons
         if (begun) { if (!PutBack(city.c_str(), old.c_str())) return "trees: the old bytes could not be put back"; std::remove(done.c_str()); if (!on) return "trees: as in the original again"; }
         if (!on) return {};
     }
-    std::FILE* const f = std::fopen(city.c_str(), "r+b"); if (f == nullptr) return "trees: the city file cannot be written";
+    std::FILE* const f = std::fopen(city.c_str(), "r+b"); if (f == nullptr) return "trees: the city file cannot be written, " + city;
     char name[13]{};
     std::vector<u8> table(kTableSize), data;
     Result r; bool ok = Read(f, kData - 12, name, 12) && std::memcmp(name, "lod_data.bin", 12) == 0 && Read(f, kTable - 13, name, 13) && std::memcmp(name, "lod_table.bin", 13) == 0 && Read(f, kTable, table.data(), kTableSize);
