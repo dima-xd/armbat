@@ -3471,11 +3471,12 @@ void RioOrderFrame() {
     const auto now = std::chrono::steady_clock::now();
     rio_order::Order& o = RioOrders();
     if (rio_order_mode >= 2) o.Picture();
+    o.NewPicture();
     if (now - checked < std::chrono::seconds(2)) return;
     checked = now;
     if (rio_order_mode >= 2 && o.pictures > 0) {
-        ARMBAT_LOG_INFO("RioOrder", "%d pictures: %d pairs as good as equally far, %d changed places, up to %.1f in a million apart", o.pictures, o.close, o.flips, static_cast<double>(o.widest) * 1e6);
-        o.pictures = o.close = o.flips = 0; o.widest = 0;
+        ARMBAT_LOG_INFO("RioOrder", "%d pictures: %d pairs as good as equally far; places changed %d times in the game, %d times as drawn", o.pictures, o.close, o.flips, o.after);
+        o.pictures = o.close = o.flips = o.after = 0; o.widest = 0;
     }
     int mode = 1;
     if (std::FILE* f = std::fopen(RioFile("rio_order").c_str(), "r")) { if (std::fscanf(f, "%d", &mode) != 1) mode = 1; std::fclose(f); }
@@ -3484,6 +3485,7 @@ void RioOrderFrame() {
         auto* const entries = reinterpret_cast<rio_order::Entry*>(list);
         if (rio_order_mode >= 2) RioOrders().Count(entries, count);
         if (rio_order_mode <= 2) RioOrders().Steady(entries, count);
+        if (rio_order_mode >= 2) RioOrders().CountAfter(entries, count);
     };
 }
 void RioWallsFrame() {                                            // files/rio_hidden: 0 = everything is drawn

@@ -12,31 +12,45 @@ struct Entry { std::uint32_t node, part, material; std::int32_t priority; float 
 static_assert(sizeof(Entry) == 20);
 constexpr float kNear = 6000.0f * 6000.0f;           // 60 m, squared, in cm
 constexpr float kSame = 1.0004f;                     // squared: 0.2 parts in a thousand, 2 mm at 10 m
+constexpr float kKeep = 1.006f;                      // squared: who came first in the last picture stays first until it is 3 in a thousand (3 cm at 10 m) the other way: cars shake on their springs
 struct Order {
-    struct Item { Entry* at; float d; };
+    struct Item { Entry* at; float d; int rank; };
     std::vector<Item> near;
+    std::unordered_map<std::uint64_t, int> ranks, next;
+    static std::uint64_t Key(const Entry& e) { return static_cast<std::uint64_t>(e.node) << 32 | e.part; }
+    // A list of the picture. NewPicture() between two pictures.
     void Steady(Entry* list, std::uint32_t count) {
         near.clear();
-        for (std::uint32_t i = 0; i < count; ++i) if (list[i].distance > 0 && list[i].distance < kNear) near.push_back({&list[i], list[i].distance});
-        if (near.size() < 2) return;
-        std::sort(near.begin(), near.end(), [](const Item& a, const Item& b) { return a.at->priority != b.at->priority ? a.at->priority < b.at->priority : a.d < b.d; });
-        for (std::size_t from = 0; from < near.size();) {
-            std::size_t to = from + 1;
-            while (to < near.size() && near[to].at->priority == near[from].at->priority && near[to].d <= near[from].d * kSame) ++to;       // measured from the first, so a long row of parts does not become one
-            if (to - from > 1) {
-                std::sort(near.begin() + static_cast<std::ptrdiff_t>(from), near.begin() + static_cast<std::ptrdiff_t>(to), [](const Item& a, const Item& b) { return a.at->node != b.at->node ? a.at->node < b.at->node : a.at->part < b.at->part; });
-                float low = near[from].d;
-                for (std::size_t i = from; i < to; ++i) low = std::min(low, near[i].d);
-                for (std::size_t i = from; i < to; ++i) near[i].at->distance = low * (1.0f + 5e-7f * static_cast<float>(i - from));
+        for (std::uint32_t i = 0; i < count; ++i) if (list[i].distance > 0 && list[i].distance < kNear) near.push_back({&list[i], list[i].distance, -1});
+        if (near.empty()) return;
+        for (Item& e : near) if (const auto known = ranks.find(Key(*e.at)); known != ranks.end()) e.rank = known->second;
+        std::sort(near.begin(), near.end(), [](const Item& a, const Item& b) {
+            return a.at->priority != b.at->priority ? a.at->priority < b.at->priority : a.d != b.d ? a.d < b.d : a.at->node != b.at->node ? a.at->node < b.at->node : a.at->part < b.at->part; });
+        // neighbours change places back; a part moves at most as far as kKeep lets it, because that is asked against the nearest it passes
+        for (std::size_t i = 1; i < near.size(); ++i) {
+            const Item e = near[i];
+            std::size_t to = i;
+            while (to > 0 && near[to - 1].at->priority == e.at->priority) {
+                const Item& f = near[to - 1];
+                const bool known = e.rank >= 0 && f.rank >= 0;
+                if (!(known ? e.rank < f.rank && e.d <= f.d * kKeep : e.d <= f.d * kSame && (e.at->node != f.at->node ? e.at->node < f.at->node : e.at->part < f.at->part))) break;
+                near[to] = f; --to;
             }
-            from = to;
+            near[to] = e;
+        }
+        float last = 0; std::int32_t of = 0;
+        for (std::size_t i = 0; i < near.size(); ++i) {
+            Item& e = near[i];
+            if (i > 0 && e.at->priority == of) e.d = std::max(e.d, last * (1.0f + 5e-7f));
+            last = e.d; of = e.at->priority; e.at->distance = e.d;
+            next[Key(*e.at)] = static_cast<int>(next.size());
         }
     }
+    void NewPicture() { ranks.swap(next); next.clear(); }
     // For the log: neighbours that stood the other way round one picture before, and how far apart they are (parts in a million).
     std::unordered_map<std::uint64_t, float> before, now;
-    int pictures = 0, flips = 0, close = 0;
+    int pictures = 0, flips = 0, close = 0, after = 0;
     float widest = 0;
-    static std::uint64_t Key(const Entry& e) { return static_cast<std::uint64_t>(e.node) << 32 | e.part; }
     void Count(const Entry* list, std::uint32_t count) {
         std::vector<const Entry*> v;
         for (std::uint32_t i = 0; i < count; ++i) if (list[i].distance > 0 && list[i].distance < kNear) v.push_back(&list[i]);
@@ -45,12 +59,23 @@ struct Order {
             now[Key(*v[i])] = v[i]->distance;
             if (i == 0) continue;
             const float gap = v[i]->distance / v[i - 1]->distance - 1;
-            if (gap > 0.003f) continue;
-            ++close;
+            if (gap <= 0.003f) ++close;
             const auto a = before.find(Key(*v[i - 1])), b = before.find(Key(*v[i]));
-            if (a != before.end() && b != before.end() && a->second > b->second) { ++flips; widest = std::max(widest, gap); }
+            if (a != before.end() && b != before.end() && a->second > b->second) { ++flips; if (gap <= 0.003f) widest = std::max(widest, gap); }
         }
     }
-    void Picture() { before.swap(now); now.clear(); ++pictures; }
+    std::unordered_map<std::uint64_t, float> out_before, out_now;
+    void CountAfter(const Entry* list, std::uint32_t count) {       // the same for the order that the game gets
+        std::vector<const Entry*> v;
+        for (std::uint32_t i = 0; i < count; ++i) if (list[i].distance > 0 && list[i].distance < kNear) v.push_back(&list[i]);
+        std::sort(v.begin(), v.end(), [](const Entry* a, const Entry* b) { return a->distance < b->distance; });
+        for (std::size_t i = 0; i < v.size(); ++i) {
+            out_now[Key(*v[i])] = v[i]->distance;
+            if (i == 0) continue;
+            const auto a = out_before.find(Key(*v[i - 1])), b = out_before.find(Key(*v[i]));
+            if (a != out_before.end() && b != out_before.end() && a->second > b->second) ++after;
+        }
+    }
+    void Picture() { before.swap(now); now.clear(); out_before.swap(out_now); out_now.clear(); ++pictures; }
 };
 }  // namespace rio_order
