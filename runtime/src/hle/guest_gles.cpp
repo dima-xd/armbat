@@ -4427,7 +4427,8 @@ bool Patch(std::string& source) {
     if (!sea) end += "#ifndef AB\n    if (rioAir[18].z > -90000.0) c *= rioShade();\n#endif\n";
     if (lamps) end += "#ifndef AB\n    if (rioAir[26].w > 0.0 && rioD.w < 1500.0) c *= rioNear();\n#endif\n";
     if (lamps) end += "#ifndef AB\n    if (rioAir[27].w > 0.0 && rioLit > 0.02 && rioD.w < 9000.0) c *= rioPosts();\n#endif\n";
-    if (!sea) end += "#ifndef AB\n    if (rioAir[9].w > 0.0) c = rioBeams(c);\n#endif\n";
+    // Paint takes 35 % of it: made for dark asphalt, it turned a green car from dark to bright and back within half a second when another drove up behind it ("they just change shade", 30 Dec)
+    if (!sea) end += std::string("#ifndef AB\n    if (rioAir[9].w > 0.0) c = ") + (car ? "mix(c, rioBeams(c), 0.35)" : "rioBeams(c)") + ";\n#endif\n";
     // rioAir[8].w = how rich the colours are (files/rio_look): by day more depth between light and shade, sunlight warm, shade cool, pale colours
     // stronger; at night only the colours, or the dark would swallow the streets. Done here it costs no extra pass over the picture.
     end += "    mediump float k = rioAir[8].w, day = clamp(dot(rioAir[0].rgb, vec3(0.5)), 0.0, 1.0), l = dot(c, vec3(0.30, 0.59, 0.11));\n"
