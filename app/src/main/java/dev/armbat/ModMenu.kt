@@ -151,10 +151,10 @@ class ModMenu(private val activity: Activity, private val host: Host) {
      * the room for them, 76 how far small things are drawn, 92 how far the city is looked at at all (60000 = 600 m), 4127 the trees (-1 = as in 2011), 212 and 228 how far away the near models are fetched (1/100 m). With 88 too small for that, trees and walls are missing (28 Dec). They live in files/rio_tune.txt. All of it stays until something else is picked.
      */
     private class Quality(val name: String, val file: String?, val tune: Map<String, String>, val streets: String? = null)
-    private val normal = mapOf("4096" to "1.0", "88" to "7680", "76" to "81000000", "4127" to "0", "4120" to "0", "92" to "60000", "96" to "120000", "212" to "34000", "228" to "42000")
+    private val normal = mapOf("4096" to "1.0", "88" to "30720", "76" to "81000000", "4127" to "0", "4120" to "0", "92" to "60000", "96" to "120000", "212" to "34000", "228" to "42000")
     /** Nothing changes by itself any more (28 Dec): each preset says how large, how far and how many. */
     private val qualities = listOf(
-        Quality("Low", "0.6 1 hand", normal + mapOf("4096" to "1.5", "76" to "18000000", "4127" to "-1", "4120" to "0.5", "92" to "30000"), "100"),
+        Quality("Low", "0.6 1 hand", normal + mapOf("4096" to "1.5", "88" to "7680", "76" to "18000000", "4127" to "-1", "4120" to "0.5", "92" to "30000"), "100"),
         Quality("Medium", "0.8 0 hand", normal + mapOf("4120" to "0.5"), "75"), Quality("High", "1.0 0 hand", normal, "100"),
         Quality("Max", "1.0 0 max", normal + mapOf("4096" to "0.25", "88" to "30720", "212" to "50000", "228" to "58000", "92" to "160000", "96" to "320000"), "150"),   // GuestActivity brings older files up to this
     )
@@ -381,7 +381,7 @@ class ModMenu(private val activity: Activity, private val host: Host) {
         listOf(
             of("Render distance", { tuned("92") }, "Short" to "30000", "Medium" to "60000", "Far" to "90000", "Max" to "160000") { tune(mapOf("92" to it, "96" to "${maxOf(120000, it.toInt() * 2)}")) },
             of("Detail", { tuned("4096") }, "Low" to "1.5", "Medium" to "1.0", "High" to "0.6", "Max" to "0.25") { v ->
-                tune(mapOf("4096" to v, "76" to if (v == "1.5") "18000000" else "81000000") + if (v == "0.25" || v == "0.6") mapOf("88" to "30720", "212" to "50000", "228" to "58000") else mapOf("88" to "7680", "212" to "34000", "228" to "42000")) },
+                tune(mapOf("4096" to v, "76" to if (v == "1.5") "18000000" else "81000000") + if (v == "0.25" || v == "0.6") mapOf("88" to "30720", "212" to "50000", "228" to "58000") else mapOf("88" to if (v == "1.5") "7680" else "30720", "212" to "34000", "228" to "42000")) },
             Choice("Shadows", { listOf("Low", "Medium", "High") }, { if (!people.isNew()) 0 else if (!sun.isNew() || !posts.isNew()) 1 else 2 }) { n -> people.set(n > 0); sun.set(n > 1); posts.set(n > 1) },
             of("Sharpness", { picture()[0] }, "50 %" to "0.5", "60 %" to "0.6", "70 %" to "0.7", "80 %" to "0.8", "90 %" to "0.9", "100 %" to "1.0") { put("rio_quality", "$it ${picture()[1]} " + if (picture()[2] == "max") "max" else "hand") },
             of("Colours", { looks()[0] }, "Original" to "0", "Rich" to "1", "Vivid" to "1.8") { looks(0, it) },

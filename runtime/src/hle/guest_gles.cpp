@@ -1212,8 +1212,9 @@ private:
     unsigned (*error_)() = nullptr;
 };
 
-// The buffer the city's corners stay in (rio_static.h). files/rio_static 0 = off, as before.
-bool rio_static_on = true;
+// The buffer the city's corners stay in (rio_static.h). OFF since 30 Dec: for one or two pictures a new street was drawn with the corners of the
+// old one, a plate over the whole screen (his recording, 00:26). files/rio_static 1 = on, for measuring.
+bool rio_static_on = false;
 class CityBuffer {
 public:
     static constexpr std::size_t kSize = std::size_t{96} << 20;
@@ -1505,7 +1506,7 @@ bool Draw(HleCall& call, const std::shared_ptr<GlesState>& state, unsigned int m
         if (now - spent > std::chrono::milliseconds(8)) { spent = now; fresh = 0; }
         if (fresh >= 2) return false;                        // this picture still the plain one
         ++fresh;
-        if (models.size() >= 200) {
+        if (models.size() >= 500) {
             auto old = std::min_element(models.begin(), models.end(), [](const auto& a, const auto& b) { return a.second.used < b.second.used; });
             for (auto i = shapes.begin(); i != shapes.end();) {
                 if (i->second.model != old->first) { ++i; continue; }
@@ -1601,7 +1602,7 @@ bool Draw(HleCall& call, const std::shared_ptr<GlesState>& state, unsigned int m
     auto found = shapes.find(key);
     if (found == shapes.end()) {
         Shape shape;
-        if (shapes.size() >= 240) {                          // the one that was not seen for longest gives its buffers
+        if (shapes.size() >= 700) {                          // the one that was not seen for longest gives its buffers
             auto old = std::min_element(shapes.begin(), shapes.end(), [](const auto& a, const auto& b) { return a.second.used < b.second.used; });
             shape = old->second;
             shapes.erase(old);
@@ -3041,7 +3042,7 @@ void RioBudgetFrame(float target) {     // the frame thread, once a frame
             std::fclose(f);
         }
         rio_budget_fixed = value; rio_budget_cars = cars;
-        { std::FILE* f = std::fopen(RioFile("rio_grain").c_str(), "r"); float g = 1; if (f != nullptr) { if (std::fscanf(f, "%f", &g) != 1) g = 1; std::fclose(f); } rio_grain = std::clamp(g, 0.0f, 2.0f); f = std::fopen(RioFile("rio_static").c_str(), "r"); int keep = 1; if (f != nullptr) { if (std::fscanf(f, "%d", &keep) != 1) keep = 1; std::fclose(f); } rio_static_on = keep != 0; }
+        { std::FILE* f = std::fopen(RioFile("rio_grain").c_str(), "r"); float g = 1; if (f != nullptr) { if (std::fscanf(f, "%f", &g) != 1) g = 1; std::fclose(f); } rio_grain = std::clamp(g, 0.0f, 2.0f); f = std::fopen(RioFile("rio_static").c_str(), "r"); int keep = 0; if (f != nullptr) { if (std::fscanf(f, "%d", &keep) != 1) keep = 0; std::fclose(f); } rio_static_on = keep != 0; }
         { std::FILE* f = std::fopen(RioFile("rio_posts").c_str(), "r"); int on = 1; if (f != nullptr) { if (std::fscanf(f, "%d", &on) != 1) on = 1; std::fclose(f); } rio_posts_on = on != 0; }
         { std::FILE* f = std::fopen(RioFile("rio_clean").c_str(), "r"); rio_clean = f != nullptr; if (f != nullptr) std::fclose(f); }
         if (std::FILE* f = std::fopen(RioFile("rio_record").c_str(), "r")) {
