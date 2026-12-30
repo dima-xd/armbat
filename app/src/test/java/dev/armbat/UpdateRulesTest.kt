@@ -39,6 +39,14 @@ class UpdateRulesTest {
     }
 
     @Test
+    fun showsTheShortCommitOnANightlyOnly() {
+        val full = "1aff7fa1234567890abcdef1234567890abcdef"
+        assertEquals("0.3.0 (1aff7fa)", UpdateRules.displayVersion("0.3.0", "nightly", full))
+        assertEquals("0.3.0", UpdateRules.displayVersion("0.3.0", "release", full))
+        assertEquals("0.3.0", UpdateRules.displayVersion("0.3.0", "nightly", ""))
+    }
+
+    @Test
     fun treatsAbbreviatedBuildIdAsTheSameCommit() {
         val full = "1aff7fa1234567890abcdef1234567890abcdef"
         assertTrue(UpdateRules.sameBuild(full, "1aff7fa"))

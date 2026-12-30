@@ -458,9 +458,10 @@ class MainActivity : ComponentActivity() {
         var pendingInstall by remember { mutableStateOf<Updates.Update?>(null) }
         var installPermissionAsked by remember { mutableStateOf(false) }
         val version = remember(context) {
-            runCatching {
+            val name = runCatching {
                 context.packageManager.getPackageInfo(context.packageName, 0).versionName
             }.getOrNull().orEmpty()
+            UpdateRules.displayVersion(name, BuildConfig.CHANNEL, BuildConfig.BUILD_ID)
         }
 
         suspend fun refresh() {

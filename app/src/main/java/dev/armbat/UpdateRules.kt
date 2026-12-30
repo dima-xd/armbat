@@ -41,6 +41,14 @@ internal object UpdateRules {
     fun buildId(notes: String): String? =
         buildLine.find(notes)?.groupValues?.get(1)?.lowercase()
 
+    /** The installed version to show: a nightly carries the commit it was built from. */
+    fun displayVersion(version: String, channel: String, buildId: String): String =
+        if (channel == Updates.NIGHTLY && buildId.isNotEmpty()) {
+            "$version (${buildId.take(7).lowercase()})"
+        } else {
+            version
+        }
+
     /**
      * Whether a release tagged [version], carrying [code], replaces the installed
      * build.
