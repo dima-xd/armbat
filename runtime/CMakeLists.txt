@@ -55,6 +55,9 @@ target_include_directories(armbat_core PUBLIC include "${CMAKE_BINARY_DIR}/gener
 # the real AAssetManager lives: the container forwards assets to it instead of
 # reading the archive itself.
 target_link_libraries(armbat_core PUBLIC dynarmic)
+# The A32 translation hook uses Dynarmic's IR headers.
+target_include_directories(armbat_core SYSTEM PRIVATE "${Boost_INCLUDE_DIR}")
+target_link_libraries(armbat_core PRIVATE merry::mcl fmt::fmt)
 target_link_libraries(armbat_core PRIVATE z log OpenSLES android armbat_warnings)
 target_compile_features(armbat_core PUBLIC cxx_std_20)
 # The container is linked into one image whose only dynamic entry points are the

@@ -26,6 +26,7 @@
 #include <optional>
 #include <vector>
 
+#include <dynarmic/frontend/A32/a32_ir_emitter.h>
 #include <dynarmic/interface/A32/a32.h>
 #include <dynarmic/interface/A32/config.h>
 #include <dynarmic/interface/A32/coprocessor.h>
@@ -159,6 +160,19 @@ public:
         : arena_(arena), tick_budget_(tick_budget) {}
 
     void Attach(Dynarmic::A32::Jit* jit) { jit_ = jit; }
+
+    // Dynarmic emits fastmem fallbacks after the block. The B.EQ returning
+    // from the memory abort check can only reach +/-1 MiB. Leave room for
+    // instructions such as STM that emit several accesses per guest tick.
+    // The default GetTicksForCode counts one tick per guest instruction.
+    bool PreCodeReadHook(bool /*is_thumb*/, VAddr /*pc*/, Dynarmic::A32::IREmitter& ir) override {
+        constexpr std::size_t kMaxBlockInstructions = 256;
+        if (ir.block.CycleCount() < kMaxBlockInstructions) {
+            return true;
+        }
+        ir.SetTerm(Dynarmic::IR::Term::LinkBlock{ir.current_location});
+        return false;
+    }
 
     std::uint8_t MemoryRead8(VAddr addr) override { return Read<std::uint8_t>(addr); }
     std::uint16_t MemoryRead16(VAddr addr) override { return Read<std::uint16_t>(addr); }
