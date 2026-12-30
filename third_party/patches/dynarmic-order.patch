@@ -21,3 +21,159 @@
      if ((base & 3) != 0 || count < 3 || count > 100000) {
          return;
      }
+@@ -1179,6 +1182,32 @@
+     }
+ };
+ 
++// What stands behind walls (revival_hidden). SkipPieces asks first; what it found to be in sight is not worked out again.
++static thread_local u32 piece_in_sight = 0xFFFFFFFF;
++static bool HiddenPiece(const CityNode& g, u32 node, u32 piece, u32 segment, u32 frame) {
++    if (A32::revival_hidden == nullptr) {
++        return false;
++    }
++    if (piece == piece_in_sight) {
++        piece_in_sight = 0xFFFFFFFF;
++        return false;
++    }
++    const u32 owner = g.Get(node + 0xF0);
++    const u32 manager = owner != 0 ? g.Get(owner + 0x2C) : 0;
++    const u32 camera = manager != 0 ? g.Get(manager + 0xD8) : 0;
++    const u32 box = g.Get(segment + 8);
++    if (camera == 0 || box == 0) {
++        return false;
++    }
++    std::array<float, 6> sides;
++    std::memcpy(sides.data(), g.memory + box, 24);
++    if (!A32::revival_hidden(g.memory + camera + 320, sides.data())) {
++        return false;
++    }
++    g.Set<u16>(segment + 42, static_cast<u16>(frame));  // still counts as in use: it must be there at the next corner
++    return true;
++}
++
+ static bool RegisterPiece(u8* memory, u32* regs, u32 pc) {
+     const CityNode g{memory};
+     const u32 base = pc - 0x413E58;
+@@ -1200,20 +1229,9 @@
+     }
+     const u32 info = info_node - 0x18;
+ 
+-    if (A32::revival_hidden != nullptr) {
+-        const u32 owner = g.Get(self + 0xF0);
+-        const u32 manager = owner != 0 ? g.Get(owner + 0x2C) : 0;
+-        const u32 camera = manager != 0 ? g.Get(manager + 0xD8) : 0;
+-        const u32 box = g.Get(segment + 8);
+-        if (camera != 0 && box != 0) {
+-            std::array<float, 6> sides;
+-            std::memcpy(sides.data(), memory + box, 24);
+-            if (A32::revival_hidden(memory + camera + 320, sides.data())) {
+-                g.Set<u16>(segment + 42, static_cast<u16>(frame));  // still counts as in use: it must be there at the next corner
+-                regs[0] = 1;
+-                return true;
+-            }
+-        }
++    if (HiddenPiece(g, self, piece, segment, frame)) {
++        regs[0] = 1;
++        return true;
+     }
+ 
+     // SBatch::isTransparent with CMaterial::getTechnique
+@@ -1324,6 +1342,69 @@
+     return true;
+ }
+ 
++// Revival: what cullStart does with a piece in view, 0x466748 to 0x46685c: the piece is listed, then the pieces of the finer
++// models that hang on it (CLodStreaming, self + 0x1C). True = all of that is done; on false nothing was, and the game does it.
++// Done here is what needs nothing of the game: a piece in sight without finer ones in sight, and all that is behind walls.
++// Most pieces of a street are, and each one that goes back to the game costs its whole way through the translated code.
++static bool ListPiece(const CityNode& g, u32 base, u32 self, u32 piece, u32 segment) {
++    if (A32::revival_hidden == nullptr) {
++        return false;
++    }
++    const u32 node = g.Get(self + 0x24);
++    if (node == 0 || g.Get(g.Get(node) + 0x10) != base + 0x413E58) {
++        return false;
++    }
++    const u32 pc = base + 0x413E58;
++    const u32 frame = g.Get(g.Get(pc + 0x78 + g.Get(pc + 0x25C)));
++    const u32 mesh = g.Get(node + 0x108);
++    if (const u32 finer = g.Get(self + 0x1C); finer != 0) {
++        // glf::ReadWriteSpinLock: one count of readers for each thread, a byte, then who writes. Threads are numbered from 1,
++        // so the first byte belongs to nobody and serves here.
++        u8* const readers = g.memory + finer + 176;
++        __atomic_fetch_add(readers, 1, __ATOMIC_SEQ_CST);
++        bool all = __atomic_load_n(reinterpret_cast<u32*>(readers + 8), __ATOMIC_SEQ_CST) == 0;
++        if (all) {
++            const u32 key = g.Get(g.Get(finer + 0x14) + piece * 4);
++            const u32 count = g.Get(finer + 0x44);
++            const u32 table = g.Get(finer + 0x40);
++            const u32 none = g.Get(table + count * 4);
++            u32 link = count != 0 ? g.Get(table + (key % count) * 4) : 0;
++            while (link != 0 && link != none && g.Get(link - 8) != key) {
++                link = g.Get(link);
++            }
++            all = count != 0;
++            if (link != 0 && link != none) {
++                const u32 group = g.Get(link - 4);
++                const u32 levels = g.Get(group + 0x2C);
++                for (u32 level = 0; all && level < levels; level++) {
++                    const u32 end = g.Get(group + level * 16 + 0x38);
++                    for (u32 item = g.Get(group + level * 16 + 0x34); item != end; item += 52) {
++                        const u32 part = g.Get(item);
++                        const u32 its = g.FindValue(mesh + 100, part);
++                        if (its != 0 && !HiddenPiece(g, node, part, its, frame)) {
++                            all = false;
++                            break;
++                        }
++                    }
++                }
++            }
++        }
++        __atomic_fetch_sub(readers, 1, __ATOMIC_SEQ_CST);
++        if (!all) {
++            return false;
++        }
++    }
++    if (HiddenPiece(g, node, piece, segment, frame)) {
++        return true;
++    }
++    piece_in_sight = piece;
++    std::array<u32, 16> regs{};
++    regs[0] = node;
++    regs[1] = piece;
++    const bool done = RegisterPiece(g.memory, regs.data(), pc);
++    return done;  // if not, the game lists it, and piece_in_sight spares the question there if it was not asked yet
++}
++
+ // Revival: the two loops of CCustomCuller::cullStart over the numbers of the city pieces in one cell of the grid, at
+ // 0x4666e4 (cells wholly in view) and 0x466a94 (cells partly in view) of libgl2jni.so. Most numbers lead to nothing: seen
+ // in another cell already, not loaded, or outside the view. This runs over those and stops at the first piece that has to
+@@ -1395,7 +1476,14 @@
+         }
+         if ((g.Get(word) & bit) == 0) {
+             if (const u32 segment = g.FindValue(mesh + 100, piece); segment != 0) {
+-                if (!partly || !outside(g.Get(segment + 8))) {
++                const bool in_view = !partly || !outside(g.Get(segment + 8));
++                if (in_view && ListPiece(g, base, self, piece, segment)) {
++                    if constexpr (partly) {
++                        g.Set(self + 0x0C, g.Get(self + 0x0C) + 1);
++                    }
++                    g.Set(self + 0x2C, g.Get(self + 0x2C) + 1);
++                    g.Set(word, g.Get(word) | bit);
++                } else if (in_view) {
+                     const u32 step = at + 1;  // the game steps on from the number's first byte
+                     if constexpr (partly) {
+                         regs[6] = at;
+@@ -1413,9 +1501,10 @@
+                         regs[14] = base + 0x466748;
+                     }
+                     return true;
++                } else {
++                    g.Set(self + 0x0C, g.Get(self + 0x0C) + 1);
++                    g.Set(word, g.Get(word) | bit);
+                 }
+-                g.Set(self + 0x0C, g.Get(self + 0x0C) + 1);
+-                g.Set(word, g.Get(word) | bit);
+             }
+         }
+         const u32 gap = read(at, next);
