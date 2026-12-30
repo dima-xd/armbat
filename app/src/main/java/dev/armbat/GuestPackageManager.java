@@ -942,19 +942,27 @@ final class GuestPackageManager extends PackageManager {
     public java.util.List<android.content.pm.ApplicationInfo> getInstalledApplications(int arg0) {
         java.util.List<android.content.pm.ApplicationInfo> platform =
                 base.getInstalledApplications(arg0);
-        if (microG == null) {
-            return platform;
-        }
         java.util.List<android.content.pm.ApplicationInfo> found = new java.util.ArrayList<>();
         if (platform != null) {
             for (android.content.pm.ApplicationInfo info : platform) {
-                if (!isMicroG(info.packageName)) {
+                if (info != null && !isMicroG(info.packageName) &&
+                        !isAbsentPackage(info.packageName) &&
+                        !isArchivePackage(info.packageName)) {
                     found.add(info);
                 }
             }
         }
-        for (String name : microG.getPackageNames()) {
-            found.add(microG.applicationInfo(name, arg0));
+        if (microG != null) {
+            for (String name : microG.getPackageNames()) {
+                found.add(microG.applicationInfo(name, arg0));
+            }
+        }
+        if (archive != null) {
+            try {
+                found.add(getApplicationInfo(guestPackage(), arg0));
+            } catch (PackageManager.NameNotFoundException ignored) {
+                // The archive package is always present; a missing one was not listed.
+            }
         }
         return found;
     }
@@ -962,19 +970,27 @@ final class GuestPackageManager extends PackageManager {
     @Override
     public java.util.List<android.content.pm.PackageInfo> getInstalledPackages(int arg0) {
         java.util.List<android.content.pm.PackageInfo> platform = base.getInstalledPackages(arg0);
-        if (microG == null) {
-            return platform;
-        }
         java.util.List<android.content.pm.PackageInfo> found = new java.util.ArrayList<>();
         if (platform != null) {
             for (android.content.pm.PackageInfo info : platform) {
-                if (!isMicroG(info.packageName)) {
+                if (info != null && !isMicroG(info.packageName) &&
+                        !isAbsentPackage(info.packageName) &&
+                        !isArchivePackage(info.packageName)) {
                     found.add(info);
                 }
             }
         }
-        for (String name : microG.getPackageNames()) {
-            found.add(microG.packageInfo(name, arg0));
+        if (microG != null) {
+            for (String name : microG.getPackageNames()) {
+                found.add(microG.packageInfo(name, arg0));
+            }
+        }
+        if (archive != null) {
+            try {
+                found.add(getPackageInfo(guestPackage(), arg0));
+            } catch (PackageManager.NameNotFoundException ignored) {
+                // The archive package is always present; a missing one was not listed.
+            }
         }
         return found;
     }

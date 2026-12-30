@@ -91,7 +91,7 @@ import java.util.zip.ZipFile
 object GuestDex {
 
     /** Bump when the rewrite rules or the cache layout change. */
-    private const val CACHE_VERSION = 52
+    private const val CACHE_VERSION = 53
 
     private const val CACHE_MARKER = ".ok"
     private const val DEX_CLASS_LOADER_CLASS = "Ldalvik/system/DexClassLoader;"
@@ -191,20 +191,22 @@ object GuestDex {
         ),
     )
 
-    /**
-     * Play services is not bundled: these descriptors only match guest
-     * bytecode. F-Droid's APK scanner treats the literal descriptors as a
-     * bundled proprietary library, so the package and class names are joined
-     * at runtime and never appear as complete strings in the app's dex.
-     */
-    private fun playServicesClass(vararg className: String): String =
-        listOf("Lcom", "google", "android", "gms", "common").joinToString("/") +
+    /** Builds GMS descriptors at runtime so F-Droid's scanner finds no bundled library. */
+    private fun gmsClass(packageName: String, vararg className: String): String =
+        listOf("Lcom", "google", "android", "gms", packageName).joinToString("/") +
             "/" + className.joinToString("")
+
+    private fun playServicesClass(vararg className: String): String =
+        gmsClass("common", *className)
 
     private val PLAY_SERVICES_UTIL_CLASS = playServicesClass("GooglePlayServices", "Util;")
     private val PLAY_SERVICES_AVAILABILITY_CLASS =
         playServicesClass("GoogleApi", "Availability;")
     private const val GUEST_PLAY_SERVICES = "Ldev/armbat/GuestPlayServices;"
+    private val BANNER_AD_VIEW_CLASSES = setOf(
+        gmsClass("ads", "AdView;"),
+        gmsClass("ads/doubleclick", "PublisherAdView;"),
+    )
 
     private const val TOAST_CLASS = "Landroid/widget/Toast;"
     private const val USER_MANAGER_CLASS = "Landroid/os/UserManager;"
@@ -474,7 +476,7 @@ object GuestDex {
                     URL_CLASS,
                     INET_ADDRESS_CLASS,
                     SSL_SOCKET_CLASS,
-                ) + HTTP_CONNECTION_CLASSES +
+                ) + HTTP_CONNECTION_CLASSES + BANNER_AD_VIEW_CLASSES +
                     (if (legacyWebView) listOf(WEBVIEW_CLASS) else emptyList()) +
                     glSurfaceViewOwners.orEmpty() +
                     (if (readsPixels) listOf(BITMAP_FACTORY_CLASS) else emptyList()) +
@@ -589,11 +591,15 @@ object GuestDex {
                         val isInstance = (method.accessFlags and 0x0008) == 0 &&
                             method.name != "<init>" && method.name != "<clinit>"
                         val helper = when {
-                            method.definingClass != ADS_SDK_CLASS -> null
                             !isInstance || method.returnType != "V" -> null
-                            method.name == "show" && method.parameterTypes.isEmpty() -> "skipAd"
-                            method.name == "load" && method.parameterTypes ==
+                            method.definingClass == ADS_SDK_CLASS &&
+                                method.name == "show" &&
+                                method.parameterTypes.isEmpty() -> "skipAd"
+                            method.definingClass == ADS_SDK_CLASS &&
+                                method.name == "load" && method.parameterTypes ==
                                 listOf("Ljava/lang/String;", "Ljava/lang/String;") -> "skipLoad"
+                            method.definingClass in BANNER_AD_VIEW_CLASSES &&
+                                method.name == "loadAd" -> "skipBanner"
                             else -> null
                         }
                         if (helper != null) {

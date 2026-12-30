@@ -80,6 +80,9 @@ object GuestAds {
     /** Callbacks with no matching method, reported once each. */
     private val missed = ConcurrentHashMap.newKeySet<String>()
 
+    /** Banner view classes whose load was already reported. */
+    private val skippedBanners = ConcurrentHashMap.newKeySet<String>()
+
     /** Public peers refused while this archive's network switch is off. */
     private val offlineReported = ConcurrentHashMap.newKeySet<String>()
 
@@ -120,6 +123,14 @@ object GuestAds {
     fun skipLoad(ad: Any) {
         deliver(ad, "onAdReady", java.lang.Boolean.TYPE, true)
         ArmbatLog.i(TAG, "ad load skipped")
+    }
+
+    /** Leaves a Play services banner unloaded to avoid AdView.onMeasure crashing. */
+    @JvmStatic
+    fun skipBanner(ad: Any) {
+        if (skippedBanners.add(ad.javaClass.name)) {
+            ArmbatLog.i(TAG, "banner load skipped: ${ad.javaClass.name}")
+        }
     }
 
     /**
