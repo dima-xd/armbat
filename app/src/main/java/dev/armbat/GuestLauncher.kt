@@ -2562,10 +2562,11 @@ class GuestLauncher(
             ArmbatLog.i(
                 TAG,
                 "guest silence: silenced=[" + guard.silenced.replace('\n', ' ') + "]" +
+                    " calls=[" + guard.calls.replace('\n', ' ') + "]" +
                     " held=" + guard.holds.joinToString(" "),
             )
-            if (guard.silenced.isNotEmpty()) {
-                ArmbatLog.i(TAG, GuestNatives.silence(guard.silenced).trim())
+            if (guard.silenced.isNotEmpty() || guard.calls.isNotEmpty()) {
+                ArmbatLog.i(TAG, GuestNatives.silence(guard.silenced, guard.calls).trim())
             }
             protectionTimer = holdFlags(prepared, guard.holds)
         }

@@ -365,6 +365,87 @@ std::string ClassNameOf(JNIEnv* env, jobject object) {
     return name.empty() ? "?" : name;
 }
 
+// Dotted name of the class a jclass object represents, or empty.
+std::string ClassObjectName(JNIEnv* env, jclass type) {
+    if (type == nullptr) {
+        return {};
+    }
+    std::string name;
+    jclass class_class = env->GetObjectClass(type);
+    if (class_class != nullptr) {
+        jmethodID get_name = env->GetMethodID(class_class, "getName", "()Ljava/lang/String;");
+        if (get_name != nullptr) {
+            auto text = static_cast<jstring>(env->CallObjectMethod(type, get_name));
+            name = StringOf(env, text);
+            if (text != nullptr) {
+                env->DeleteLocalRef(text);
+            }
+        }
+        env->DeleteLocalRef(class_class);
+    }
+    if (env->ExceptionCheck()) {
+        env->ExceptionClear();
+    }
+    return name;
+}
+
+// Adds a class and all its supertypes to `names`.
+void CollectTypeNames(JNIEnv* env, jclass type, std::set<std::string>& names, int depth) {
+    if (type == nullptr || depth > 32) {
+        return;
+    }
+    const std::string name = ClassObjectName(env, type);
+    if (name.empty() || !names.insert(name).second) {
+        return;
+    }
+    jclass class_class = env->GetObjectClass(type);
+    if (class_class == nullptr) {
+        env->ExceptionClear();
+        return;
+    }
+    jmethodID get_super = env->GetMethodID(class_class, "getSuperclass", "()Ljava/lang/Class;");
+    jmethodID get_interfaces =
+        env->GetMethodID(class_class, "getInterfaces", "()[Ljava/lang/Class;");
+    if (env->ExceptionCheck()) {
+        env->ExceptionClear();
+        get_super = nullptr;
+        get_interfaces = nullptr;
+    }
+    if (get_super != nullptr) {
+        jobject parent = env->CallObjectMethod(type, get_super);
+        if (env->ExceptionCheck()) {
+            env->ExceptionClear();
+        } else if (parent != nullptr) {
+            CollectTypeNames(env, static_cast<jclass>(parent), names, depth + 1);
+            env->DeleteLocalRef(parent);
+        }
+    }
+    if (get_interfaces != nullptr) {
+        auto interfaces =
+            static_cast<jobjectArray>(env->CallObjectMethod(type, get_interfaces));
+        if (env->ExceptionCheck()) {
+            env->ExceptionClear();
+            interfaces = nullptr;
+        }
+        if (interfaces != nullptr) {
+            const jsize count = env->GetArrayLength(interfaces);
+            for (jsize i = 0; i < count; ++i) {
+                jobject iface = env->GetObjectArrayElement(interfaces, i);
+                if (env->ExceptionCheck()) {
+                    env->ExceptionClear();
+                    break;
+                }
+                if (iface != nullptr) {
+                    CollectTypeNames(env, static_cast<jclass>(iface), names, depth + 1);
+                    env->DeleteLocalRef(iface);
+                }
+            }
+            env->DeleteLocalRef(interfaces);
+        }
+    }
+    env->DeleteLocalRef(class_class);
+}
+
 bool IsString(JNIEnv* env, jobject value) {
     // A global reference: a local one would die with the frame that made it, and
     // the tracer is called from every guest thread.
@@ -993,11 +1074,12 @@ struct JniBridge::Impl {
     std::vector<NativeMethod> natives;
     std::atomic<std::uint32_t> natives_published{0};
 
-    // Libraries whose native methods are answered instead of run, and the flag
-    // that keeps the ordinary archive off the lookup: empty and false unless the
-    // user asked for it, and then one compare in Dispatch.
+    // Libraries and Java calls answered instead of run; each flag is false
+    // unless the archive's silence entries use that list.
     std::vector<std::string> silenced_libraries;
+    std::vector<std::string> silenced_calls;
     std::atomic<bool> silencing{false};
+    std::atomic<bool> answering_calls{false};
 
     // A direct buffer Java allocated lives in host memory that only the JVM can
     // address, while the guest can address nothing but the arena. The guest
@@ -4117,8 +4199,12 @@ struct JniBridge::Impl {
                                               std::uint32_t id);
     std::uint64_t Dispatch(std::uint64_t* frame, std::uint64_t* stack_args, std::uint32_t id);
 
-    std::string SilenceLibraries(const std::vector<std::string>& libraries);
+    std::string SilenceLibraries(const std::vector<std::string>& libraries,
+                                 const std::vector<std::string>& calls);
     bool AnswersInstead(NativeMethod& method);
+    bool SilencedCallName(const std::string& name) const;
+    bool SilencedJavaCall(JNIEnv* env, const MethodRef& ref, int family, jobject object,
+                          jobject type);
 
     // ---- guest calls into the framework ------------------------------------
 
@@ -4606,6 +4692,15 @@ struct JniBridge::Impl {
         const std::size_t close = ref.signature.find(')');
         const bool has_result = close != std::string::npos && close + 1 < ref.signature.size();
         const char returns = has_result ? ref.signature[close + 1] : 'V';
+        if (answering_calls.load(std::memory_order_relaxed) &&
+            SilencedJavaCall(env, ref, family, object, type)) {
+            if (returns == 'J' || returns == 'D') {
+                call.ReturnPair(0, 0);
+            } else {
+                call.Return(0);
+            }
+            return;
+        }
         const char* result_descriptor =
             has_result ? ref.signature.c_str() + close + 1 : nullptr;
         // The null-object diagnostic names the method it came from and whether
@@ -4872,6 +4967,11 @@ struct JniBridge::Impl {
         }
         const MethodRef& ref = *found;
         if (ref.method == nullptr) {
+            call.Return(0);
+            return;
+        }
+        if (answering_calls.load(std::memory_order_relaxed) &&
+            SilencedJavaCall(env, ref, 2, nullptr, type)) {
             call.Return(0);
             return;
         }
@@ -5483,8 +5583,11 @@ std::uint64_t JniBridge::Impl::ArmBatNativeDispatch(std::uint64_t* frame,
 // list never changes once the guest runs.
 bool JniBridge::Impl::AnswersInstead(NativeMethod& method) {
     if (method.answered < 0) {
-        const std::string where = DescribeGuestAddress(method.entry);
+        std::string where;
         bool match = false;
+        if (!silenced_libraries.empty()) {
+            where = DescribeGuestAddress(method.entry);
+        }
         for (const std::string& library : silenced_libraries) {
             if (library.empty()) {
                 continue;
@@ -5504,9 +5607,64 @@ bool JniBridge::Impl::AnswersInstead(NativeMethod& method) {
     return method.answered == 1;
 }
 
-std::string JniBridge::Impl::SilenceLibraries(const std::vector<std::string>& libraries) {
+bool JniBridge::Impl::SilencedCallName(const std::string& name) const {
+    for (const std::string& entry : silenced_calls) {
+        const std::size_t hash = entry.find('#');
+        if (hash != std::string::npos &&
+            entry.compare(hash + 1, std::string::npos, name) == 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool JniBridge::Impl::SilencedJavaCall(JNIEnv* env, const MethodRef& ref, int family,
+                                       jobject object, jobject type) {
+    if (silenced_calls.empty() || !SilencedCallName(ref.name)) {
+        return false;
+    }
+    jclass target = nullptr;
+    bool local = false;
+    if (family == 2 || family == 1) {
+        target = static_cast<jclass>(type);
+    }
+    if (target == nullptr && object != nullptr) {
+        target = env->GetObjectClass(object);
+        local = true;
+    }
+    if (target == nullptr) {
+        return false;
+    }
+    std::set<std::string> names;
+    CollectTypeNames(env, target, names, 0);
+    if (local) {
+        env->DeleteLocalRef(target);
+    }
+    for (const std::string& entry : silenced_calls) {
+        const std::size_t hash = entry.find('#');
+        if (hash == std::string::npos ||
+            entry.compare(hash + 1, std::string::npos, ref.name) != 0) {
+            continue;
+        }
+        const std::string wanted = entry.substr(0, hash);
+        if (names.find(wanted) == names.end()) {
+            continue;
+        }
+        if (LogAllowed("jni-answer-call", 8)) {
+            ARMBAT_LOG_INFO("Armbat", "jni: %s.%s answered, not run", wanted.c_str(),
+                            ref.name.c_str());
+        }
+        return true;
+    }
+    return false;
+}
+
+std::string JniBridge::Impl::SilenceLibraries(const std::vector<std::string>& libraries,
+                                              const std::vector<std::string>& calls) {
     silenced_libraries = libraries;
+    silenced_calls = calls;
     silencing.store(!libraries.empty(), std::memory_order_relaxed);
+    answering_calls.store(!calls.empty(), std::memory_order_relaxed);
     // A method registered before this call may carry a decision made against the
     // old list -- an archive library's initializer runs before the launcher gets
     // here -- so every entry is reconsidered on its next call.
@@ -5517,6 +5675,11 @@ std::string JniBridge::Impl::SilenceLibraries(const std::vector<std::string>& li
     for (const std::string& library : libraries) {
         if (!library.empty()) {
             report += "silenced: " + library + "\n";
+        }
+    }
+    for (const std::string& call : calls) {
+        if (!call.empty()) {
+            report += "silenced call: " + call + "\n";
         }
     }
     return report;
@@ -5913,8 +6076,9 @@ std::string JniBridge::BindSharedExports(JNIEnv* env, const std::string& library
            impl_->RegisterExports(env, impl_->loader, &shared);
 }
 
-std::string JniBridge::SilenceLibraries(const std::vector<std::string>& libraries) {
-    return impl_->SilenceLibraries(libraries);
+std::string JniBridge::SilenceLibraries(const std::vector<std::string>& libraries,
+                                        const std::vector<std::string>& calls) {
+    return impl_->SilenceLibraries(libraries, calls);
 }
 
 std::uint32_t JniBridge::GuestEnv() const { return impl_->env_pointer; }

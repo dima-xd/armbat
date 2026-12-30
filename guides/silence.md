@@ -5,9 +5,9 @@ the process runs on the device it expects, and ends the process when it does
 not. An emulated device is exactly what such an SDK refuses. The container
 cannot fix that from the outside, because the SDK is working as designed.
 
-"Bypass checks" is the per-app switch for this case. It tells the container to
-stop calling the SDK's native half and to hold a static field at the value that
-means "I am running".
+"Bypass checks" is the per-app switch for this case. It can answer the SDK's
+native methods with zero, hold a static field at the value that means "I am
+running", or answer a Java method its native half calls through JNI.
 
 It is a per-archive decision, not a general compatibility mode: it changes how
 one package is started and nothing else.
@@ -62,6 +62,12 @@ to an entry.
   the class itself (so `<clinit>` cannot overwrite it later) and restores it
   every 0.5 s if the archive changes it. Only `boolean` and `int` fields are
   supported.
+- `call:<class>#<method>` answers a Java method that the archive's native half
+  calls through JNI: the call returns zero (null for objects) without running
+  the method and without the exception it would have raised. Constructors match
+  as `<init>`. This covers a protection check that lives in native code but
+  probes the platform through JNI, such as a root check calling
+  `java.lang.Runtime#exec`.
 
 Example:
 
@@ -69,17 +75,22 @@ Example:
 # INCA GameGuard
 libstub
 flag:android.support.v4.security.coM5#true=true
+
+# A native check probing the platform through Java
+call:java.lang.Runtime#exec
 ```
 
 ## Shipped defaults
 
-Two packages get entries without any changes:
+Three packages get entries without any changes:
 
 ```
 com.crisisfire.cmge.classichug
 com.crisisfire.android.uc
     libstub
     flag:android.support.v4.security.coM5#true=true
+com.square_enix.chaosrings.googleplay
+    call:java.lang.Runtime#exec
 ```
 
 On current builds GameGuard kills both games about two seconds after launch;
@@ -88,6 +99,10 @@ does not fix the other blockers reported in #73: the UC SDK
 `lib_ucsdk_softlink.so` namespace error and the missing `libandroid-support.so`
 for the bundled server. If the app still exits with one of those, bypassing
 checks is not the reason.
+
+Chaos Rings' native protection layer probes `Runtime.exec` as part of a root
+check and exits at the first title tap when the call throws; its default
+answers that probe without calling the method, so the title continues.
 
 The defaults are data in the app, not a branch in the emulator, and they are
 shown and edited by the same editor as user entries.
@@ -113,5 +128,7 @@ Precedence:
   `libnativeloader` (the UC SDK softlink in #73) is out of reach.
 - A held field is a `boolean` or an `int`; strings and objects are not
   supported.
+- `call:` entries only intercept JNI calls made from the archive's native code;
+  calls made by its Java code are not affected.
 - It does not make an x86 or ARM64-only archive run, and it is not a substitute
   for a missing syscall or library.

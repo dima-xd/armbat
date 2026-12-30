@@ -163,30 +163,34 @@ Java_dev_armbat_GuestNatives_loadArchive(JNIEnv* env, jobject /*self*/, jstring 
     return env->NewStringUTF(text.c_str());
 }
 
-// Services an archive asks the container not to run: one library name (a
-// substring of the image's path, e.g. "libguard") per line. See
-// JniBridge::SilenceLibraries for why a container would take such a request.
+// Services an archive asks the container not to run: library names and
+// `class#method` calls, one per line. See JniBridge::SilenceLibraries.
 extern "C" JNIEXPORT jstring JNICALL
-Java_dev_armbat_GuestNatives_silence(JNIEnv* env, jobject /*self*/, jstring libraries) {
+Java_dev_armbat_GuestNatives_silence(JNIEnv* env, jobject /*self*/, jstring libraries,
+                                     jstring calls) {
     if (g_container == nullptr) {
         return env->NewStringUTF("silence: nothing loaded\n");
     }
-    std::vector<std::string> names;
-    const std::string text = StringOf(env, libraries);
-    std::size_t start = 0;
-    while (start < text.size()) {
-        std::size_t end = text.find('\n', start);
-        if (end == std::string::npos) {
-            end = text.size();
+    const auto lines = [](const std::string& text) {
+        std::vector<std::string> entries;
+        std::size_t start = 0;
+        while (start < text.size()) {
+            std::size_t end = text.find('\n', start);
+            if (end == std::string::npos) {
+                end = text.size();
+            }
+            std::size_t first = text.find_first_not_of(" \t\r", start);
+            if (first != std::string::npos && first < end) {
+                const std::size_t last = text.find_last_not_of(" \t\r", end - 1);
+                entries.push_back(text.substr(first, last - first + 1));
+            }
+            start = end + 1;
         }
-        std::size_t first = text.find_first_not_of(" \t\r", start);
-        if (first != std::string::npos && first < end) {
-            const std::size_t last = text.find_last_not_of(" \t\r", end - 1);
-            names.push_back(text.substr(first, last - first + 1));
-        }
-        start = end + 1;
-    }
-    const std::string report = g_container->Jni().SilenceLibraries(names);
+        return entries;
+    };
+    const std::vector<std::string> names = lines(StringOf(env, libraries));
+    const std::vector<std::string> silenced_calls = lines(StringOf(env, calls));
+    const std::string report = g_container->Jni().SilenceLibraries(names, silenced_calls);
     g_container->Jni().DropGuestException("before the native entry point returned");
     return env->NewStringUTF(report.c_str());
 }
