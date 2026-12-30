@@ -1212,9 +1212,9 @@ private:
     unsigned (*error_)() = nullptr;
 };
 
-// The buffer the city's corners stay in (rio_static.h). OFF since 30 Dec: for one or two pictures a new street was drawn with the corners of the
-// old one, a plate over the whole screen (his recording, 00:26). files/rio_static 1 = on, for measuring.
-bool rio_static_on = false;
+// The buffer the city's corners stay in (rio_static.h). On the night of 30 Dec it drew plates over the screen, because only two corners of a piece were looked at; now all of them,
+// every time (0.14 ms for 1.8 MB). files/rio_static 0 = off.
+bool rio_static_on = true;
 class CityBuffer {
 public:
     static constexpr std::size_t kSize = std::size_t{96} << 20;
@@ -3042,7 +3042,7 @@ void RioBudgetFrame(float target) {     // the frame thread, once a frame
             std::fclose(f);
         }
         rio_budget_fixed = value; rio_budget_cars = cars;
-        { std::FILE* f = std::fopen(RioFile("rio_grain").c_str(), "r"); float g = 1; if (f != nullptr) { if (std::fscanf(f, "%f", &g) != 1) g = 1; std::fclose(f); } rio_grain = std::clamp(g, 0.0f, 2.0f); f = std::fopen(RioFile("rio_static").c_str(), "r"); int keep = 0; if (f != nullptr) { if (std::fscanf(f, "%d", &keep) != 1) keep = 0; std::fclose(f); } rio_static_on = keep != 0; }
+        { std::FILE* f = std::fopen(RioFile("rio_grain").c_str(), "r"); float g = 1; if (f != nullptr) { if (std::fscanf(f, "%f", &g) != 1) g = 1; std::fclose(f); } rio_grain = std::clamp(g, 0.0f, 2.0f); f = std::fopen(RioFile("rio_static").c_str(), "r"); int keep = 1; if (f != nullptr) { if (std::fscanf(f, "%d", &keep) != 1) keep = 1; std::fclose(f); } rio_static_on = keep != 0; }
         { std::FILE* f = std::fopen(RioFile("rio_posts").c_str(), "r"); int on = 1; if (f != nullptr) { if (std::fscanf(f, "%d", &on) != 1) on = 1; std::fclose(f); } rio_posts_on = on != 0; }
         { std::FILE* f = std::fopen(RioFile("rio_clean").c_str(), "r"); rio_clean = f != nullptr; if (f != nullptr) std::fclose(f); }
         if (std::FILE* f = std::fopen(RioFile("rio_record").c_str(), "r")) {
@@ -3455,6 +3455,7 @@ void RioWallsFrame() {                                            // files/rio_h
     if (!there) return;
     int on = 1;
     if (std::FILE* f = std::fopen(RioFile("rio_hidden").c_str(), "r")) { if (std::fscanf(f, "%d", &on) != 1) on = 1; std::fclose(f); }
+    w.reach = on > 1 ? static_cast<float>(std::clamp(on, 50, 800)) * 100 : 30000;
     Dynarmic::A32::revival_hidden = on != 0 ? +[](const unsigned char* frustum, const float* box) { return RioWalls().Hidden(frustum, box); } : nullptr;
     static int turn = 0;
     if (++turn % 5 == 0 && pictures > 0) ARMBAT_LOG_INFO("RioWalls", "a picture: %d pieces, %d behind walls, %d walls drawn, %.2f ms", w.asked / pictures, w.left_out / pictures, w.drawn, w.spent * 1000 / pictures);

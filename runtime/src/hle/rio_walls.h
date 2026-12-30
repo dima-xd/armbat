@@ -1,6 +1,6 @@
 #pragma once
 // Revival: city pieces that stand behind big walls are not listed for drawing. files/rio_walls.bin (tools/walls in the game's repository) holds the big solid triangles of the city, by cells.
-// For every new camera the ones within 150 m go into a small picture of distances, 120 x 76 (240 x 152 left out 1 % more for three times the work); a piece is hidden when its whole box lies behind everything in the part of the picture that
+// For every new camera the ones within 300 m go into a small picture of distances, 120 x 76 (240 x 152 left out 1 % more for three times the work); a piece is hidden when its whole box lies behind everything in the part of the picture that
 // it covers. All of it leans to one side: walls count from their front only, the picture shrinks by a spot at every edge, and what is unclear counts as seen. files/rio_hidden = 0: off.
 #include <algorithm>
 #include <chrono>
@@ -16,7 +16,8 @@ namespace armbat::rio_walls {
 struct Walls {
     static constexpr int kW = 120, kH = 76, kCell = 6400, kSide = 32;       // the city reaches from -76 000 to 83 000
     static_assert(kW % 4 == 0 && kH % 4 == 0);
-    static constexpr float kReach = 15000, kNear = 20, kLow = -102400;
+    static constexpr float kNear = 20, kLow = -102400;
+    float reach = 30000;                                                     // walls up to here hide what is behind them; 15000 up to 30 Dec, files/rio_hidden = metres
     struct Tri { float p[9]; };                                              // not rounded: seen along its edge a wall 2 cm off counted as seen from the front
     std::vector<Tri> tri;
     std::uint32_t start[kSide * kSide + 1] = {};
@@ -66,7 +67,7 @@ struct Walls {
         for (int i = 0; i < 4; ++i) for (int j = 0; j < 4; ++j) { float s = 0; for (int k = 0; k < 4; ++k) s += rows ? view[i * 4 + k] * lens[k * 4 + j] : view[k * 4 + i] * lens[j * 4 + k]; m[i * 4 + j] = s; }
         for (int i = 0; i < 16; ++i) if (!std::isfinite(m[i])) return;
         const auto cell = [](float v) { return std::clamp(static_cast<int>(std::floor((v - kLow) / kCell)), 0, kSide - 1); };
-        const int x0 = cell(place[0] - kReach), x1 = cell(place[0] + kReach), y0 = cell(place[1] - kReach), y1 = cell(place[1] + kReach);
+        const int x0 = cell(place[0] - reach), x1 = cell(place[0] + reach), y0 = cell(place[1] - reach), y1 = cell(place[1] + reach);
         for (int cy = y0; cy <= y1; ++cy) for (int cx = x0; cx <= x1; ++cx) for (std::uint32_t i = start[cy * kSide + cx]; i < start[cy * kSide + cx + 1]; ++i) {
             float p[3][3], q[3][3];
             for (int c = 0; c < 3; ++c) { p[c][0] = tri[i].p[c * 3]; p[c][1] = tri[i].p[c * 3 + 1]; p[c][2] = tri[i].p[c * 3 + 2]; }

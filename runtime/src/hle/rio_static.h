@@ -1,6 +1,7 @@
 // The city stays on the graphics chip (29 Dec). The game keeps its streets and houses in its own memory and hands all of it over at every draw: 340 draws and 5.4 MB copied for one picture of the high street,
 // though hardly a corner changes from one picture to the next. Here every such array has a copy in a buffer that the chip reads, and only pieces that changed are written again; a draw sends its indices, no corners.
-// Nobody tells when the game's loader writes a new house into an array, so every piece (16 corners) is looked at whenever it is drawn: two of its corners each time, all of it every 16th picture.
+// Nobody tells when the game's loader writes a new house into an array, so every piece (16 corners) is looked at whole whenever it is drawn.
+// (Up to 30 Dec only two corners were looked at, the whole piece every 16th picture: new streets stood in the picture with the corners of old ones, huge plates.)
 // The chip may still be reading a piece for some pictures after the last draw with it. A piece that changed is therefore left alone until kRest pictures have passed without it, and its draws go the old way.
 #pragma once
 #include <algorithm>
@@ -60,18 +61,18 @@ public:
     }
 
 private:
-    struct Piece { std::uint64_t whole = 0, glance = 0; std::uint32_t drawn = 0; bool good = false, ever = false; };
+    struct Piece { std::uint64_t whole = 0; std::uint32_t drawn = 0; bool good = false, ever = false; };
     struct Area { std::uint32_t base, stride; std::size_t at; std::vector<Piece> pieces; std::uint32_t off = 0, since = 0, seen = 0; int trouble = 0; };
 
     static std::uint64_t Word(const std::byte* p) { std::uint64_t v; std::memcpy(&v, p, 8); return v; }
-    static std::uint64_t Glance(const std::byte* p, std::uint32_t stride) {
-        const std::uint64_t a = Word(p), b = Word(p + std::size_t{stride} * 8); return a ^ (b << 23 | b >> 41) ^ 0x9e3779b97f4a7c15ull;
-    }
-    static std::uint64_t Whole(const std::byte* p, std::size_t size) {
-        std::uint64_t h[2] = {0x9e3779b97f4a7c15ull, 0xc2b2ae3d27d4eb4full}; std::size_t i = 0;
-        for (; i + 16 <= size; i += 16) { h[0] = (h[0] ^ Word(p + i)) * 0xff51afd7ed558ccdull; h[0] ^= h[0] >> 32; h[1] = (h[1] ^ Word(p + i + 8)) * 0xc4ceb9fe1a85ec53ull; h[1] ^= h[1] >> 29; }
-        for (; i < size; ++i) h[0] = (h[0] ^ static_cast<unsigned char>(p[i])) * 0x100000001b3ull;
-        return h[0] ^ (h[1] << 31 | h[1] >> 33);
+    static std::uint64_t Whole(const std::byte* p, std::size_t size) {                 // four rows side by side: 32 bytes in the time of one step
+        std::uint64_t h[4] = {0x9e3779b97f4a7c15ull, 0xc2b2ae3d27d4eb4full, 0x165667b19e3779f9ull, 0x27d4eb2f165667c5ull}; std::size_t i = 0;
+        const auto step = [&h](int k, std::uint64_t v) { h[k] = (h[k] ^ v) * 0xff51afd7ed558ccdull; h[k] ^= h[k] >> 32; };
+        for (; i + 32 <= size; i += 32) { step(0, Word(p + i)); step(1, Word(p + i + 8)); step(2, Word(p + i + 16)); step(3, Word(p + i + 24)); }
+        for (; i + 8 <= size; i += 8) step(0, Word(p + i));
+        for (; i < size; ++i) step(1, static_cast<unsigned char>(p[i]));
+        for (int k = 1; k < 4; ++k) step(0, h[k] + static_cast<std::uint64_t>(k));
+        return h[0];
     }
     Area* Get(const Stream& s, std::uint32_t pieces, std::uint32_t picture) {
         Area* found = nullptr;
@@ -89,26 +90,16 @@ private:
     bool Look(Area& a, const Stream& s, std::uint32_t p, std::uint32_t picture) {
         Piece& piece = a.pieces[p]; const std::size_t size = std::size_t{kPiece} * a.stride; const std::byte* const from = s.data + p * size;
         if (piece.good) {
-            if (Glance(from, a.stride) == piece.glance && (((p ^ picture) & 15) != 0 || Whole(from, size) == piece.whole)) return true;
+            if (Whole(from, size) == piece.whole) return true;
             piece.good = false;
-            // a new house rarely begins at the edge of a piece: its neighbours are looked at in full, on both sides as far as they changed
-            for (std::uint32_t q = p; q-- > 0;) if (!Same(a, s, q)) break;
-            for (std::uint32_t q = p + 1; q < a.pieces.size() && mark_[q]; ++q) if (!Same(a, s, q)) break;
         }
         if (piece.ever && picture - piece.drawn <= kRest) return false;
         std::byte copy[kPiece * 64];
         std::memcpy(copy, from, size);                                                // what is noted is what was written, even if the loader is at work right now
-        piece.whole = Whole(copy, size); piece.glance = Glance(copy, a.stride);
+        piece.whole = Whole(copy, size);
         std::memcpy(pool_ + a.at + p * size, copy, size);
         written += size; piece.good = true; piece.ever = true; piece.drawn = picture - kRest - 1;
         return true;
-    }
-    /** False = nothing more to do in this direction. */
-    bool Same(Area& a, const Stream& s, std::uint32_t q) {
-        Piece& piece = a.pieces[q]; if (!piece.good) return false;
-        const std::size_t size = std::size_t{kPiece} * a.stride;
-        if (Whole(s.data + q * size, size) == piece.whole) return false;
-        piece.good = false; return true;
     }
     /** An array that changes all the time is not a street: it goes the old way for a while without being looked at. */
     static void Trouble(Area& a, std::uint32_t picture) {
