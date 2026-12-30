@@ -25,8 +25,9 @@ struct Walls {
     float seen_from[35] = {};                                                // place, view and lens that the picture belongs to
     float m[16] = {};
     float raw[kH][kW], wide[kH][kW], near[kH][kW], block[kH / 4][kW / 4];            // 1 / distance: raw, shrunk by one, smallest of 4 x 4
-    bool good = false;
-    int drawn = 0, asked = 0, left_out = 0, looks = 0;
+    float tiny = 0;                                                          // a piece whose box is smaller than this both ways (dots of a picture 3000 wide) is left out too: files/rio_tiny
+    bool good = false, lens_ok = false;
+    int drawn = 0, asked = 0, left_out = 0, too_small = 0, looks = 0;
     double spent = 0;
     int now_asked = 0; bool few = false;                                     // few pieces, as on the preset Low: the check would cost more than it spares (measured 29 Dec: 50 -> 58 ms, slowed)
     void Next() { few = now_asked < (few ? 3000 : 2400); now_asked = 0; }     // once a picture
@@ -62,11 +63,12 @@ struct Walls {
     void Look(const float* place, const float* view, const float* lens) {    // both 4 x 4
         std::memcpy(seen_from, place, 12); std::memcpy(seen_from + 3, view, 64); std::memcpy(seen_from + 19, lens, 64);
         std::memset(raw, 0, sizeof raw);
-        drawn = 0; good = false; ++looks;
+        drawn = 0; good = lens_ok = false; ++looks;
         const bool rows = One(lens[11]) && lens[15] == 0, columns = !rows && One(lens[14]) && lens[15] == 0;       // the lens tells which way round the numbers are kept
         if (!rows && !columns) return;                                       // not a picture with depth: nothing is hidden
         for (int i = 0; i < 4; ++i) for (int j = 0; j < 4; ++j) { float s = 0; for (int k = 0; k < 4; ++k) s += rows ? view[i * 4 + k] * lens[k * 4 + j] : view[k * 4 + i] * lens[j * 4 + k]; m[i * 4 + j] = s; }
         for (int i = 0; i < 16; ++i) if (!std::isfinite(m[i])) return;
+        lens_ok = true;
         const auto cell = [](float v) { return std::clamp(static_cast<int>(std::floor((v - kLow) / kCell)), 0, kSide - 1); };
         const int x0 = cell(place[0] - reach), x1 = cell(place[0] + reach), y0 = cell(place[1] - reach), y1 = cell(place[1] + reach);
         for (int cy = y0; cy <= y1; ++cy) for (int cx = x0; cx <= x1; ++cx) for (std::uint32_t i = start[cy * kSide + cx]; i < start[cy * kSide + cx + 1]; ++i) {
@@ -123,7 +125,7 @@ struct Walls {
             float now[35]; std::memcpy(now, frustum, 12); std::memcpy(now + 3, frustum + 200, 64); std::memcpy(now + 19, frustum + 268, 64);
             const auto t = std::chrono::steady_clock::now(); Look(now, now + 3, now + 19); spent += std::chrono::duration<double>(std::chrono::steady_clock::now() - t).count(); }
         ++asked;
-        if (!good) return false;
+        if (!good && !(lens_ok && tiny > 0)) return false;
         float x0 = 1e9f, x1 = -1e9f, y0 = 1e9f, y1 = -1e9f, w0 = 1e9f;
         const float dx = box[3] - box[0], dy = box[4] - box[1], dz = box[5] - box[2];
         const float px = box[0] * m[0] + box[1] * m[4] + box[2] * m[8] + m[12], py = box[0] * m[1] + box[1] * m[5] + box[2] * m[9] + m[13], pw = box[0] * m[3] + box[1] * m[7] + box[2] * m[11] + m[15];
@@ -147,6 +149,8 @@ struct Walls {
         }
 #endif
         if (!(x1 > -1 && x0 < 1 && y1 > -1 && y0 < 1)) return false;        // at the very edge: that is for the game to say
+        if ((x1 - x0) * 1500 < tiny && (y1 - y0) * 960 < tiny) { ++too_small; return true; }
+        if (!good) return false;
         const float nearest = 1 / (w0 - 40);
         const int l = std::clamp(static_cast<int>((x0 + 1) * (kW / 2)), 0, kW - 1), r = std::clamp(static_cast<int>((x1 + 1) * (kW / 2)), 0, kW - 1);
         const int t = std::clamp(static_cast<int>((1 - y1) * (kH / 2)), 0, kH - 1), e = std::clamp(static_cast<int>((1 - y0) * (kH / 2)), 0, kH - 1);
