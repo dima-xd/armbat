@@ -21,6 +21,7 @@ struct Walls {
     struct Tri { float p[9]; };                                              // not rounded: seen along its edge a wall 2 cm off counted as seen from the front
     std::vector<Tri> tri;
     std::uint32_t start[kSide * kSide + 1] = {};
+    float small = 3e-4f;                                                     // a wall smaller than this in the picture (two spots) is passed over: with walls from 4 m2 on there are 128,000
     float seen_from[35] = {};                                                // place, view and lens that the picture belongs to
     float m[16] = {};
     float raw[kH][kW], wide[kH][kW], near[kH][kW], block[kH / 4][kW / 4];            // 1 / distance: raw, shrunk by one, smallest of 4 x 4
@@ -74,6 +75,8 @@ struct Walls {
             const float ax = p[1][0] - p[0][0], ay = p[1][1] - p[0][1], az = p[1][2] - p[0][2], bx = p[2][0] - p[0][0], by = p[2][1] - p[0][1], bz = p[2][2] - p[0][2];
             const float nx = ay * bz - az * by, ny = az * bx - ax * bz, nz = ax * by - ay * bx, off = (place[0] - p[0][0]) * nx + (place[1] - p[0][1]) * ny + (place[2] - p[0][2]) * nz;
             if (!(off > 0 && off * off > 9 * (nx * nx + ny * ny + nz * nz))) continue;                 // from behind it is not drawn; nearer than 3 cm to its plane it covers nothing
+            const float dx = place[0] - p[0][0], dy = place[1] - p[0][1], dz = place[2] - p[0][2], far2 = dx * dx + dy * dy + dz * dz;
+            if (off * off < small * small * far2 * far2 * far2) continue;    // it covers less than a few spots: not worth its time
             int out[4] = {0, 0, 0, 0};
             for (int c = 0; c < 3; ++c) {
                 for (int j = 0, a = 0; j < 4; ++j) if (j != 2) q[c][a++] = p[c][0] * m[j] + p[c][1] * m[4 + j] + p[c][2] * m[8 + j] + m[12 + j];       // x, y, distance
