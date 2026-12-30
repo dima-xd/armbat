@@ -154,7 +154,7 @@ class GuestActivity : ComponentActivity() {
         if (GameBundle.present(this)) {
             ArmbatLog.i("DevPanel", "build $RIO_BUILD")
             ArmbatLog.i("RioBuild", "Gangstar Rio build $RIO_BUILD")
-            mods = ModMenu(this, modHost)
+            mods = ModMenu(this, modHost).also { it.pad = gamepad }
             window.decorView.postDelayed({ modButton() }, 1500)
             window.decorView.postDelayed({ if (mods?.firstHint() == true) toast("MOD menu: press volume down 3 times") }, 6000)
             window.decorView.postDelayed({ mods?.meter(); mods?.doors(); mods?.watch(true) }, 2500)
@@ -527,7 +527,7 @@ class GuestActivity : ComponentActivity() {
             devButton = popup
             val clean = java.io.File(filesDir, "rio_clean")      // a picture for films: no buttons
             label.post(object : Runnable {
-                override fun run() { label.visibility = if (clean.exists()) android.view.View.INVISIBLE else android.view.View.VISIBLE; label.postDelayed(this, 2000) }
+                override fun run() { label.visibility = if (clean.exists() || gamepad.active) android.view.View.INVISIBLE else android.view.View.VISIBLE; label.postDelayed(this, 2000) }
             })
         }.onFailure { ArmbatLog.w("DevPanel", "button: $it") }
     }

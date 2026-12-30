@@ -98,6 +98,8 @@ class ModMenu(private val activity: Activity, private val host: Host) {
     private lateinit var status: TextView
     private val info = IntArray(12)
 
+    /** The controller, for its page and for what is hidden while one is in use. */
+    var pad: GamepadBridge? = null
     val isOpen get() = popup != null
     val inCamera get() = camera != null
     private val here get() = pages.last()
@@ -679,6 +681,7 @@ class ModMenu(private val activity: Activity, private val host: Host) {
             ) + ModMenuData.missions.map { (name, items) -> open("🎬", name) {
                 items.map { (n, id) -> Item("►", n, ask = true) { backup("mission"); send(40, id.toFloat(), done = n) } }
             } } },
+            open("🎮", "Controller") { controller() },
             open("⚙", "Settings") { listOf(
                 setting("🚗", "Car feel", "4099", true, "Weight" to "0", "A little" to "0.5", "Original" to "-1"),
                 switch("🎥", "Free camera", FREECAM),
@@ -766,12 +769,12 @@ class ModMenu(private val activity: Activity, private val host: Host) {
             hideDoor()
             if (bits == 0) return
             val name = doorNames["${(bits shr 16 and 255).toChar()}${(bits ushr 24).toChar()}"]
-            val text = when (bits shr 8 and 255) { 1 -> "ENTER" + (name?.let { "\n$it" } ?: ""); 2 -> "LEAVE"; else -> "RIDE" }
+            val text = (if (pad?.active == true) pad!!.map.let { m -> "[ ${m.name(PadMap.FOOT.first { it.id == "use" })} ]\n" } else "") + when (bits shr 8 and 255) { 1 -> "ENTER" + (name?.let { "\n$it" } ?: ""); 2 -> "LEAVE"; else -> "RIDE" }
             runCatching {
                 val view = label(text, 14f, Color.WHITE, true).apply {
                     gravity = Gravity.CENTER; setPadding(dp(18), dp(9), dp(18), dp(9))
                     background = GradientDrawable().apply { setColor(0xB3101010.toInt()); cornerRadius = dp(22).toFloat(); setStroke(maxOf(1, dp(1)), 0x99FFFFFF.toInt()) }
-                    setOnClickListener { hideDoor(); doorAfter = System.currentTimeMillis() + 5000; GuestNatives.rioMenuCommand(36, 0f, 0f, 0f, null) }
+                    setOnClickListener { enterDoor() }
                 }
                 door = PopupWindow(view, WindowManager.LayoutParams.WRAP_CONTENT, WindowManager.LayoutParams.WRAP_CONTENT, false).apply {
                     isTouchable = true; isClippingEnabled = false; isSplitTouchEnabled = true
@@ -781,13 +784,44 @@ class ModMenu(private val activity: Activity, private val host: Host) {
             }.onFailure { door = null }
         }
     }
-    val padCamera get() = prefs.getFloat("padcam", 1f)
+    /** The button at a door, by finger or by controller. */
+    fun enterDoor() { if (door == null) return; hideDoor(); doorAfter = System.currentTimeMillis() + 5000; GuestNatives.rioMenuCommand(36, 0f, 0f, 0f, null) }
+
+    // ---- the controller's page ----
+
+    private var catching: PadMap.Action? = null
+    private fun choice(icon: String, o: PadMap.Option) = Item(icon, o.name, value = { pad?.map?.let { it.step(o).let { i -> o.steps[i].first } } ?: "" }) { pad?.run { map.turn(o); save() }; reopen() }
+    private fun action(list: List<PadMap.Action>, a: PadMap.Action) = Item("🎮", a.name, value = { if (catching === a) "Press a button…" else pad?.map?.name(a) ?: "" }) {
+        val p = pad ?: return@Item
+        if (p.name() == "None") { host.toast("Connect a controller first"); return@Item }
+        if (catching === a) { catching = null; p.listen = null; return@Item reopen() }
+        catching = a
+        p.listen = { bit -> catching = null; if (bit != null) { p.map.assign(list, a, bit); p.save() }; reopen() }
+        host.toast("${a.name}: press the button you want. Start = leave it"); reopen()
+    }
+    private fun controller(): List<Item> = listOf(
+        Item("🎮", "Connected", value = { pad?.name()?.take(22) ?: "None" }) { host.toast(pad?.name() ?: "None") },
+        Item("🎮", "Use controllers", value = { if (pad?.enabled != false) "ON" else "OFF" }) { pad?.run { enable(!enabled) }; reopen() },
+        head("Camera"),
+        choice("↔", PadMap.CAMX), choice("↕", PadMap.CAMY), choice("🎥", PadMap.CURVE), choice("🔃", PadMap.INVERT),
+        head("Sticks and triggers"),
+        choice("🚗", PadMap.STEER), choice("🕹", PadMap.DEADL), choice("🕹", PadMap.DEADR), choice("🎯", PadMap.TRIGGER), choice("🔃", PadMap.SWAP), choice("✚", PadMap.DMOVE),
+        head("Buttons"),
+        choice("🔤", PadMap.LAYOUT),
+        open("🚶", "Buttons on foot") { PadMap.FOOT.map { action(PadMap.FOOT, it) } + buttonsBack() },
+        open("🚗", "Buttons in a vehicle") { PadMap.CAR.map { action(PadMap.CAR, it) } + buttonsBack() },
+        head("More"),
+        choice("📳", PadMap.RUMBLE), choice("👆", PadMap.POINTER), choice("👁", PadMap.STAY),
+        Item("↻", "Everything as made", ask = true) { pad?.run { map.allAsMade(); save() }; host.toast("Back to normal"); reopen() },
+    )
+    private fun buttonsBack() = Item("↻", "Buttons as made", ask = true) { pad?.run { map.buttonsAsMade(); save() }; reopen() }
+
     private fun number(i: Int) = Float.fromBits(info[i])
     private fun hour(): String { val h = number(5); return String.format(Locale.US, "%02d:%02d", h.toInt(), ((h - h.toInt()) * 60).toInt()) }
 
     // ---- the window ----
 
-    fun toggleOpen() { if (isOpen) close() else { if (inCamera) toggle(FREECAM, false); open() } }
+    fun toggleOpen() { catching = null; pad?.listen = null; if (isOpen) close() else { if (inCamera) toggle(FREECAM, false); open() } }
 
     private fun reopen() { if (isOpen) ui.post { close(); open() } }
 
@@ -929,6 +963,7 @@ class ModMenu(private val activity: Activity, private val host: Host) {
         if (flying && !isOpen) { toggle(NOCLIP, false); return true }
         if (!isOpen) return false
         confirming = null
+        if (catching != null) { catching = null; pad?.listen = null }
         if (pages.size > 1) { pages.removeAt(pages.size - 1); show() } else close()
         return true
     }
@@ -953,7 +988,7 @@ class ModMenu(private val activity: Activity, private val host: Host) {
 
     private fun badge() {
         val n = count()
-        if (n == 0 || !buttonShown || photo || File(activity.filesDir, "rio_clean").exists()) { runCatching { mark?.dismiss() }; mark = null; return }
+        if (n == 0 || !buttonShown || pad?.active == true || photo || File(activity.filesDir, "rio_clean").exists()) { runCatching { mark?.dismiss() }; mark = null; return }
         val text = "MOD $n"
         (mark?.contentView as? TextView)?.let { it.text = text; return }
         runCatching {

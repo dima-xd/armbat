@@ -27,7 +27,8 @@ import kotlin.math.sqrt
  * In menus the left stick or the d-pad moves a pointer, A taps, B goes back and
  * the right stick scrolls.
  *
- * Both sticks pressed together open the mod menu, which the pad then steers.
+ * Both sticks pressed together, or Start while Select is held, open the mod menu, which the pad then steers; its page
+ * "Controller" has the speeds, dead zones and which button does what (PadMap, files/rio_pad.txt).
  *
  * Switched off by a file named rio_pad_off in the app's files folder.
  */
@@ -38,18 +39,27 @@ class GamepadBridge(
 ) {
 
     private companion object {
-        const val A = 1; const val B = 2; const val X = 4; const val Y = 8
-        const val LB = 16; const val RB = 32; const val L3 = 64; const val R3 = 128
-        const val UP = 256; const val DOWN = 512; const val LEFT = 1024; const val RIGHT = 2048
-        const val SELECT = 4096
-        const val START = 1 shl 16; const val L2 = 1 shl 17; const val R2 = 1 shl 18
-        const val DPAD = UP or DOWN or LEFT or RIGHT
+        const val A = PadMap.A; const val B = PadMap.B; const val X = PadMap.X; const val Y = PadMap.Y
+        const val LB = PadMap.LB; const val RB = PadMap.RB; const val L3 = PadMap.L3; const val R3 = PadMap.R3
+        const val UP = PadMap.UP; const val DOWN = PadMap.DOWN; const val LEFT = PadMap.LEFT; const val RIGHT = PadMap.RIGHT
+        const val SELECT = PadMap.SELECT; const val START = PadMap.START; const val L2 = PadMap.L2; const val R2 = PadMap.R2
+        const val DPAD = PadMap.DPAD
         const val TURN = 200f      // degrees a second at full stick, sideways
         const val TILT = 105f      // and up and down
     }
 
-    private val off by lazy { File(activity.filesDir, "rio_pad_off").exists() }
+    private val offFile = File(activity.filesDir, "rio_pad_off")
+    private val mapFile = File(activity.filesDir, "rio_pad.txt")
+    private var off = offFile.exists()
+    val map = PadMap(runCatching { mapFile.readText() }.getOrDefault(""))
     private var on = false
+    /** A pad is in use: everything for fingers is hidden. */
+    val active get() = on
+    /** The next button goes here instead of into the game (mod menu > Controller); null = it was called off. */
+    var listen: ((Int?) -> Unit)? = null
+    /** The pad that spoke last, for its name and its motors. */
+    private var pad: InputDevice? = null
+    private var sticks = true
     private var play = 0
     private var keys = 0
     private var hat = 0
@@ -77,20 +87,44 @@ class GamepadBridge(
         KeyEvent.KEYCODE_BUTTON_7 to L2, KeyEvent.KEYCODE_BUTTON_8 to R2,
         KeyEvent.KEYCODE_BUTTON_9 to SELECT, KeyEvent.KEYCODE_BUTTON_10 to START,
         KeyEvent.KEYCODE_BUTTON_11 to L3, KeyEvent.KEYCODE_BUTTON_12 to R3,
+        // The third button of a row on six button pads
+        KeyEvent.KEYCODE_BUTTON_C to R3, KeyEvent.KEYCODE_BUTTON_Z to L3,
     )
 
     private fun isPad(device: InputDevice?): Boolean = device != null && !device.isVirtual &&
         (device.supportsSource(InputDevice.SOURCE_GAMEPAD) || device.supportsSource(InputDevice.SOURCE_JOYSTICK))
+
+    /** A whole pad that is part of the device (handhelds). Some phones report a fingerprint reader or a headset as one: those lack the four buttons. */
+    private fun isHandheld(device: InputDevice?): Boolean = isPad(device) && !device!!.isExternal &&
+        device.hasKeys(KeyEvent.KEYCODE_BUTTON_A, KeyEvent.KEYCODE_BUTTON_B, KeyEvent.KEYCODE_BUTTON_X, KeyEvent.KEYCODE_BUTTON_Y).all { it } &&
+        (device.getMotionRange(MotionEvent.AXIS_X) != null || device.getMotionRange(MotionEvent.AXIS_HAT_X) != null || device.hasKeys(KeyEvent.KEYCODE_DPAD_UP)[0])
+
+    private fun know(device: InputDevice?) {
+        if (device == null || device.id == pad?.id) return
+        pad = device
+        sticks = device.getMotionRange(MotionEvent.AXIS_X) != null && device.getMotionRange(MotionEvent.AXIS_Y) != null
+        ArmbatLog.i("RioPad", "in use: ${device.name} (${device.vendorId}:${device.productId}) external=${device.isExternal} sticks=$sticks axes=" +
+            device.motionRanges.joinToString(",") { "${MotionEvent.axisToString(it.axis).removePrefix("AXIS_")}(${it.min}..${it.max})" })
+    }
+    /** What the menu says is connected. */
+    fun name(): String = InputDevice.getDeviceIds().map { InputDevice.getDevice(it) }.filter { isPad(it) }.let { all -> (all.firstOrNull { it?.id == pad?.id } ?: all.firstOrNull { it!!.isExternal || isHandheld(it) })?.name ?: "None" }
+
+    fun save() { runCatching { mapFile.writeText(map.text()) }.onFailure { ArmbatLog.w("RioPad", "save: $it") } }
+    val enabled get() = !off
+    fun enable(yes: Boolean) {
+        if (yes) { offFile.delete(); off = false; InputDevice.getDeviceIds().forEach { devices.onInputDeviceAdded(it) } }
+        else { leave(); off = true; runCatching { offFile.writeText("1") } }
+    }
 
     // ---- coming and going ----
 
     private val devices = object : InputManager.InputDeviceListener {
         override fun onInputDeviceAdded(id: Int) {
             val device = InputDevice.getDevice(id)
-            if (isPad(device) && device!!.isExternal) {
-                ArmbatLog.i("RioPad", "connected: ${device.name} (${device.vendorId}:${device.productId})")
-                use()
-            }
+            if (off || !(isPad(device) && device!!.isExternal || isHandheld(device))) return
+            know(device)
+            if (started) android.widget.Toast.makeText(activity, "Controller connected", android.widget.Toast.LENGTH_SHORT).show()
+            use()
         }
         override fun onInputDeviceChanged(id: Int) = Unit
         override fun onInputDeviceRemoved(id: Int) {
@@ -102,10 +136,11 @@ class GamepadBridge(
     }
 
     fun start() {
-        if (off) return
         activity.getSystemService(InputManager::class.java)?.registerInputDeviceListener(devices, null)
         InputDevice.getDeviceIds().forEach { devices.onInputDeviceAdded(it) }
+        started = true
     }
+    private var started = false
 
     private fun use() {
         if (off) return
@@ -124,7 +159,7 @@ class GamepadBridge(
 
     /** Lets go of everything, for when the game leaves the screen. */
     fun release() {
-        keys = 0; hat = 0
+        keys = 0; hat = 0; pulse = 0; combo = false
         lx = 0f; ly = 0f; rx = 0f; ry = 0f; lt = 0f; rt = 0f
         lift()
         if (on) push()
@@ -132,7 +167,7 @@ class GamepadBridge(
 
     /** A touch by a real finger. */
     fun onTouch() {
-        if (on && !sending) leave()
+        if (on && !sending && map[PadMap.STAY] == 0f) leave()
     }
 
     // ---- what the pad does ----
@@ -140,25 +175,24 @@ class GamepadBridge(
     fun onMotion(ev: MotionEvent): Boolean {
         if (off || !ev.isFromSource(InputDevice.SOURCE_CLASS_JOYSTICK) || ev.actionMasked != MotionEvent.ACTION_MOVE) return false
         val device = ev.device
-        fun has(axis: Int) = device?.getMotionRange(axis, ev.source) != null
-        stick(ev.getAxisValue(MotionEvent.AXIS_X), ev.getAxisValue(MotionEvent.AXIS_Y)) { x, y -> lx = x; ly = y }
-        val named = has(MotionEvent.AXIS_LTRIGGER) || has(MotionEvent.AXIS_BRAKE) || has(MotionEvent.AXIS_GAS)
-        var left = maxOf(ev.getAxisValue(MotionEvent.AXIS_LTRIGGER), ev.getAxisValue(MotionEvent.AXIS_BRAKE))
-        var right = maxOf(ev.getAxisValue(MotionEvent.AXIS_RTRIGGER), ev.getAxisValue(MotionEvent.AXIS_GAS))
-        if (!has(MotionEvent.AXIS_Z) && has(MotionEvent.AXIS_RX)) {
-            look(ev.getAxisValue(MotionEvent.AXIS_RX), ev.getAxisValue(MotionEvent.AXIS_RY))
-        } else {
-            look(ev.getAxisValue(MotionEvent.AXIS_Z), ev.getAxisValue(MotionEvent.AXIS_RZ))
-            // Some pads have their triggers on RX and RY, resting at -1.
-            if (!named && has(MotionEvent.AXIS_RX) && has(MotionEvent.AXIS_RY)) {
-                val low = device?.getMotionRange(MotionEvent.AXIS_RX, ev.source)?.min ?: 0f
-                fun level(v: Float) = if (low < -0.5f) (if (v == 0f) 0f else (v + 1f) / 2f) else v
-                left = level(ev.getAxisValue(MotionEvent.AXIS_RX))
-                right = level(ev.getAxisValue(MotionEvent.AXIS_RY))
-            }
+        know(device)
+        fun range(axis: Int) = device?.getMotionRange(axis, ev.source) ?: device?.getMotionRange(axis)
+        fun has(axis: Int) = range(axis) != null
+        // A trigger that rests at -1 says 0 until it has been touched once.
+        fun pull(axis: Int): Float { val v = ev.getAxisValue(axis); return if ((range(axis)?.min ?: 0f) > -0.5f) v else if (v == 0f) 0f else (v + 1f) / 2f }
+        val swap = map[PadMap.SWAP] == 1f
+        val rxy = !has(MotionEvent.AXIS_Z) && has(MotionEvent.AXIS_RX)          // the right stick is on RX and RY
+        val x1 = ev.getAxisValue(MotionEvent.AXIS_X); val y1 = ev.getAxisValue(MotionEvent.AXIS_Y)
+        val x2 = ev.getAxisValue(if (rxy) MotionEvent.AXIS_RX else MotionEvent.AXIS_Z); val y2 = ev.getAxisValue(if (rxy) MotionEvent.AXIS_RY else MotionEvent.AXIS_RZ)
+        map.move(if (swap) x2 else x1, if (swap) y2 else y1).let { lx = it[0]; ly = it[1] }
+        map.look(if (swap) x1 else x2, if (swap) y1 else y2).let { rx = it[0]; ry = it[1] }
+        var left = maxOf(pull(MotionEvent.AXIS_LTRIGGER), pull(MotionEvent.AXIS_BRAKE))
+        var right = maxOf(pull(MotionEvent.AXIS_RTRIGGER), pull(MotionEvent.AXIS_GAS))
+        // Some pads have their triggers on RX and RY.
+        if (!rxy && has(MotionEvent.AXIS_RX) && has(MotionEvent.AXIS_RY) && !has(MotionEvent.AXIS_LTRIGGER) && !has(MotionEvent.AXIS_BRAKE) && !has(MotionEvent.AXIS_GAS)) {
+            left = pull(MotionEvent.AXIS_RX); right = pull(MotionEvent.AXIS_RY)
         }
-        lt = if (left < 0.06f) 0f else left.coerceAtMost(1f)
-        rt = if (right < 0.06f) 0f else right.coerceAtMost(1f)
+        lt = map.pull(left); rt = map.pull(right)
         val hx = ev.getAxisValue(MotionEvent.AXIS_HAT_X)
         val hy = ev.getAxisValue(MotionEvent.AXIS_HAT_Y)
         val before = all()
@@ -171,9 +205,10 @@ class GamepadBridge(
     fun onKey(event: KeyEvent): Boolean {
         if (off || !isPad(event.device)) return false
         // Volume and power keys of a handheld share the pad's device on some models.
-        val bit = codes[event.keyCode] ?: return false
+        val bit = map.placed(codes[event.keyCode] ?: return false)
         if (event.keyCode == KeyEvent.KEYCODE_BACK && !event.isFromSource(InputDevice.SOURCE_GAMEPAD)) return false
         if (event.repeatCount != 0) return true
+        know(event.device)
         if (!on) use()
         val before = all()
         keys = if (event.action == KeyEvent.ACTION_DOWN) keys or bit else keys and bit.inv()
@@ -184,15 +219,34 @@ class GamepadBridge(
     /** Buttons that are down, the triggers counted as buttons too. */
     private fun all(): Int = keys or hat or (if (lt > 0.4f) L2 else 0) or (if (rt > 0.4f) R2 else 0)
 
+    /** Start and Select do their own thing when they are let go, so that both together can mean the mod menu. */
+    private var combo = false
+    private var pulse = 0; private var pulseEnd = 0L
+    private val seat get() = play and 6 != 0
+    /** What the game is told: buttons through the choices of the menu. */
+    private fun told(down: Int) = map.sends((down and (SELECT or START).inv()) or (if (SystemClock.uptimeMillis() < pulseEnd) pulse else 0), seat)
+
     private fun changed(before: Int) {
         val now = all()
         val pressed = now and before.inv()
         val released = before and now.inv()
         val menu = mods()
-        if (menu != null && pressed and (L3 or R3) != 0 && now and L3 != 0 && now and R3 != 0) {
+        listen?.let { catch ->
+            if (pressed and START != 0) { listen = null; combo = true; catch(null) }
+            else PadMap.BUTTONS.firstOrNull { pressed and it != 0 }?.let { listen = null; if (it == SELECT) combo = true; catch(it) }
+            push(); schedule()
+            return
+        }
+        val both = pressed and (L3 or R3) != 0 && now and L3 != 0 && now and R3 != 0
+        val chord = pressed and (START or SELECT) != 0 && now and START != 0 && now and SELECT != 0
+        if (chord) combo = true
+        if (menu != null && (both || chord)) {
             lift(); menu.toggleOpen(); push(); schedule()
             return
         }
+        val alone = !combo
+        if (now and (START or SELECT) == 0) combo = false
+        if (menu != null && (menu.isOpen || menu.inCamera || menu.flying) && pressed and (START or SELECT) != 0) combo = true      // it was meant for the menu
         if (menu != null && menu.isOpen) {
             if (pressed and (B or START) != 0) menu.back() else menu.pad(
                 (if (pressed and DOWN != 0) 1 else 0) - (if (pressed and UP != 0) 1 else 0),
@@ -212,46 +266,48 @@ class GamepadBridge(
             push(); schedule()
             return
         }
-        if (pressed and START != 0) back()
+        if (released and START != 0 && alone) back()
+        if (released and SELECT != 0 && alone && play and 1 != 0) { pulse = SELECT; pulseEnd = SystemClock.uptimeMillis() + 90 }
+        val was = told(before); val tells = told(now)
         if (play and 1 == 0) {
             if (pressed and B != 0) back()
             if (pressed and A != 0) touch(px, py)
             if (released and A != 0) lift()
         } else if (play and 6 == 0) {
             // Aim: a short tap on what is in the middle of the picture locks on or lets go.
-            if (pressed and L2 != 0) touch(0.5f, 0.44f)
-            if (released and L2 != 0) lift()
+            if (tells and was.inv() and PadMap.AIM != 0) touch(0.5f, 0.44f)
+            if (was and tells.inv() and PadMap.AIM != 0) lift()
+            // A door is open to him: the button for things opens it
+            if (tells and was.inv() and X != 0) menu?.enterDoor()
         }
         push()
         schedule()
-    }
-
-    private fun stick(x: Float, y: Float, set: (Float, Float) -> Unit) {
-        val m = sqrt(x * x + y * y)
-        if (m < 0.16f) return set(0f, 0f)
-        val k = ((m - 0.16f) / 0.80f).coerceAtMost(1f) / m
-        set(x * k, y * k)
-    }
-
-    private fun look(x: Float, y: Float) = stick(x, y) { a, b ->
-        val m = sqrt(a * a + b * b)      // fine near the middle, fast at the edge
-        rx = a * (0.35f + 0.65f * m); ry = b * (0.35f + 0.65f * m)
     }
 
     private fun push() {
         // Digital triggers count in full.
         val gas = if (keys and R2 != 0 && rt == 0f) 1f else rt
         val brake = if (keys and L2 != 0 && lt == 0f) 1f else lt
+        // The d-pad as a stick: on pads without one, or where he asks for it
+        val steps = map[PadMap.DMOVE] == 1f || map[PadMap.DMOVE] == 0f && !sticks
+        val held = keys or hat
+        var mx = lx; var my = ly
+        if (steps && held and DPAD != 0 && lx == 0f && ly == 0f) {
+            mx = (if (held and RIGHT != 0) 1f else 0f) - (if (held and LEFT != 0) 1f else 0f); my = (if (held and DOWN != 0) 1f else 0f) - (if (held and UP != 0) 1f else 0f)
+            if (mx != 0f && my != 0f) { mx *= 0.7071f; my *= 0.7071f }
+        }
         val menu = mods()
         val busy = menu != null && (menu.isOpen || menu.inCamera)      // the pad steers the menu or its camera, not the player
         if (busy && menu!!.inCamera) menu.fly(lx, ly, rx, ry, brake, gas)
-        val speed = menu?.padCamera ?: 1f
+        val quiet = listen != null
+        val down = all() and (if (steps) DPAD.inv() else -1)
         val flying = !busy && on && menu?.flying == true
         if (flying) menu!!.flyMe(lx, ly, brake, gas)
         play = runCatching {
-            if (busy) GuestNatives.rioPad(on, 0f, 0f, 0f, 0f, 0f, 0f, 0)
-            else if (flying) GuestNatives.rioPad(on, 0f, 0f, rx * TURN * speed, ry * TILT * speed, 0f, 0f, 0)
-            else GuestNatives.rioPad(on, lx, ly, rx * TURN * speed, ry * TILT * speed, brake, gas, (keys or hat) and 0x1fff)
+            if (busy || quiet) GuestNatives.rioPad(on, 0f, 0f, 0f, 0f, 0f, 0f, 0)
+            else if (flying) GuestNatives.rioPad(on, 0f, 0f, rx * TURN, ry * TILT, 0f, 0f, 0)
+            else GuestNatives.rioPad(on, if (seat) map.steer(mx) else mx, my, rx * TURN, ry * TILT,
+                if (seat) map.level(PadMap.BRAKE, down, true, lt, rt) else 0f, map.level(PadMap.GAS, down, seat, lt, rt), told(down) and 0x1fff)
         }.getOrDefault(play)
     }
 
@@ -301,6 +357,7 @@ class GamepadBridge(
             lastTick = now
             val was = play
             push()
+            shake(now)
             val root = activity.window?.decorView
             val menu = mods()
             if (menu != null && menu.isOpen) {
@@ -324,6 +381,26 @@ class GamepadBridge(
         }
     }
 
+    // ---- the motors: a crash is what takes the speed away at once ----
+
+    private val told = IntArray(12)
+    private var fast = 0f; private var fastAt = 0L
+    private fun shake(now: Long) {
+        val much = map[PadMap.RUMBLE]
+        if (much == 0f || now - fastAt < 50_000_000L) return
+        val gone = now - fastAt > 250_000_000L; fastAt = now
+        runCatching { GuestNatives.rioMenuInfo(told) }
+        val speed = if (play and 2 != 0 && told[0] != 0) Float.fromBits(told[6]) else 0f
+        val lost = fast - speed; fast = speed
+        if (gone || lost < 3.5f || play and 2 == 0) return
+        runCatching {
+            val motors = pad?.vibratorManager ?: return
+            if (motors.vibratorIds.isEmpty()) return
+            val strong = ((70 + lost * 12) * much).toInt().coerceIn(30, 255)
+            motors.vibrate(android.os.CombinedVibration.createParallel(android.os.VibrationEffect.createOneShot((90 + lost * 12).toLong().coerceAtMost(350), strong)))
+        }
+    }
+
     private fun menu(root: View, dt: Float) {
         val held = keys or hat
         var dx = lx * sqrt(abs(lx)) ; var dy = ly * sqrt(abs(ly))
@@ -334,8 +411,9 @@ class GamepadBridge(
             if (held and DOWN != 0) dy = 0.45f
         }
         if (dx != 0f || dy != 0f) {
-            px = (px + dx * dt * 0.75f).coerceIn(0.01f, 0.99f)
-            py = (py + dy * dt * 0.75f * root.width / root.height).coerceIn(0.01f, 0.99f)
+            val fly = 0.75f * map[PadMap.POINTER]
+            px = (px + dx * dt * fly).coerceIn(0.01f, 0.99f)
+            py = (py + dy * dt * fly * root.width / root.height).coerceIn(0.01f, 0.99f)
             if (finger != null && !scrolling) move(px, py)
         }
         showPointer(root)
