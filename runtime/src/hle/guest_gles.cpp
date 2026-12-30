@@ -1,3 +1,4 @@
+#include <sched.h>
 #include <unistd.h>
 #include <cmath>
 #include <chrono>
@@ -1217,6 +1218,27 @@ private:
 // The buffer the city's corners stay in (rio_static.h). On the night of 30 Dec it drew plates over the screen, because only two corners of a piece were looked at; now all of them,
 // every time (0.14 ms for 1.8 MB). files/rio_static 0 = off.
 bool rio_static_on = true;
+std::string RioFile(const char* name);
+// Which cores the game's thread may use. files/rio_big: 0 or no file = all of them, the system chooses; 1 = only the fastest kind; 2 = all but the fastest kind. On the owner's tablet the system
+// keeps the thread on the six middle cores while the two fastest are idle (30 Dec). To measure with; called on the game's own thread, every two seconds.
+void RioCores() {
+    static int now = 0;
+    int want = 0;
+    if (std::FILE* f = std::fopen(RioFile("rio_big").c_str(), "r")) { if (std::fscanf(f, "%d", &want) != 1) want = 0; std::fclose(f); }
+    if (want == now) return;
+    now = want;
+    long top = 0, speed[64] = {};
+    const int count = std::min<int>(64, static_cast<int>(::sysconf(_SC_NPROCESSORS_CONF)));
+    for (int i = 0; i < count; ++i) {
+        char name[96]; std::snprintf(name, sizeof(name), "/sys/devices/system/cpu/cpu%d/cpufreq/cpuinfo_max_freq", i);
+        if (std::FILE* f = std::fopen(name, "r")) { if (std::fscanf(f, "%ld", &speed[i]) != 1) speed[i] = 0; std::fclose(f); }
+        top = std::max(top, speed[i]);
+    }
+    cpu_set_t set; CPU_ZERO(&set); int used = 0;
+    for (int i = 0; i < count; ++i) if (want == 0 || top == 0 || (want == 1) == (speed[i] == top)) { CPU_SET(i, &set); ++used; }
+    const int result = used == 0 ? -1 : ::sched_setaffinity(0, sizeof(set), &set);
+    ARMBAT_LOG_INFO("RioCores", "mode %d: %d of %d cores, fastest %ld kHz, answer %d, now on core %d", want, used, count, top, result, ::sched_getcpu());
+}
 std::atomic<int> rio_second_mode{0};                             // files/rio_second: 0 = one core, 1 = a helper looks at the city's corners ahead, 2 = on trial (rio_second.h)
 thread_local rio_static::Helper* rio_second = nullptr;
 class CityBuffer {
@@ -3541,6 +3563,7 @@ void RioWallsFrame() {                                            // files/rio_h
     const auto now = std::chrono::steady_clock::now();
     if (read && now - checked < std::chrono::seconds(2)) return;
     checked = now;
+    RioCores();
     { int second = 0; if (std::FILE* f = std::fopen(RioFile("rio_second").c_str(), "r")) { if (std::fscanf(f, "%d", &second) != 1) second = 0; std::fclose(f); } rio_second_mode.store(second, std::memory_order_relaxed); }
     rio_walls::Walls& w = RioWalls();
     if (!read) { read = true; there = w.Read(RioFile("rio_walls.bin").c_str()); ARMBAT_LOG_INFO("RioWalls", "%zu walls", w.tri.size()); }
