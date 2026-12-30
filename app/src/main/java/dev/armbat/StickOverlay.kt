@@ -29,6 +29,7 @@ object StickOverlay {
         private val ringArt = picture(context, "stick_ring.png")
         private val knobArt = picture(context, "stick_knob.png")
         private var plain = false
+        private val shape = runCatching { java.io.File(context.filesDir, "rio_aspect").readText().trim().toFloat() }.getOrDefault(0f)
         private val art = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
         private val box = RectF()
         fun original() = ringArt != null && knobArt != null && !plain
@@ -67,8 +68,11 @@ object StickOverlay {
                 if (!resting || !original()) return
                 art.alpha = 165                                                  // at rest
                 // A little nearer to the corner (his wish, 30 Dec): the room between ring and edge is 30 % smaller than the game's own, on every shape of screen
-                val left = homeX * width - radius; val under = (1 - homeY) * height - radius
-                val x = homeX * width - maxOf(left, 0f) * 0.3f; val y = homeY * height + maxOf(under, 0f) * 0.3f
+                // `shape`: the picture of another screen in the middle of this one (files/rio_aspect, only for looking at it here)
+                val w = if (shape > 0f) minOf(width.toFloat(), height * shape) else width.toFloat(); val h = if (shape > 0f) minOf(height.toFloat(), width / shape) else height.toFloat()
+                val radius = ringRadius * h / height
+                val left = homeX * w - radius; val under = (1 - homeY) * h - radius
+                val x = (width - w) / 2 + homeX * w - maxOf(left, 0f) * 0.3f; val y = (height - h) / 2 + homeY * h + maxOf(under, 0f) * 0.3f
                 put(canvas, ringArt!!, x, y, radius * 1.02f); put(canvas, knobArt!!, x, y, radius * 0.58f)
                 return
             }
