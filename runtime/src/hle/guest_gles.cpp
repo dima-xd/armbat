@@ -12,6 +12,7 @@
 #include "rio_static.h"
 #include "rio_walls.h"
 #include "rio_order.h"
+#include "rio_trees.h"
 #include <dynarmic/interface/A32/config.h>
 #include "rio_roofs.h"
 #include "rio_budget.h"
@@ -3512,6 +3513,17 @@ void RioOrderFrame() {
         if (rio_order_mode <= 2) o.Steady(entries, count);
         if (rio_order_mode >= 2) { o.CountAfter(entries, count); o.Runs(entries, count); }
     };
+}
+/** The game is about to open a file: its expansion file gets the trees in one piece first (rio_trees.h). files/rio_trees 0 = as in the original, from the next start on. */
+void RioCityFile(const std::string& path) {
+    if (path.size() < 5 || path.compare(path.size() - 4, 4, ".obb") != 0 || path.find("/main.12030.") == std::string::npos) return;
+    static std::once_flag once;
+    std::call_once(once, [&path] {
+        int on = 1;
+        if (std::FILE* f = std::fopen(RioFile("rio_trees").c_str(), "r")) { if (std::fscanf(f, "%d", &on) != 1) on = 1; std::fclose(f); }
+        const std::string said = rio_trees::Prepare(path, RioFile("rio_trees.old"), RioFile("rio_trees.done"), on != 0);
+        ARMBAT_LOG_INFO("RioTrees", "%s", said.empty() ? (on != 0 ? "in one piece already" : "as in the original") : said.c_str());
+    });
 }
 void RioWallsFrame() {                                            // files/rio_hidden: 0 = everything is drawn
     static bool read = false, there = false;
