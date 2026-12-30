@@ -451,6 +451,14 @@ class GuestLauncher(
          */
         private var guestServicesHosted: GuestServices? = null
 
+        /** Legacy Play licensing service answered locally (see GuestLicensing). */
+        private var guestLicensingHosted: GuestLicensing? = null
+
+        private val guestLicensing: GuestLicensing
+            get() = guestLicensingHosted ?: GuestLicensing { packageName ->
+                guestPackageManager.getPackageInfo(packageName, 0).versionCode.toString()
+            }.also { guestLicensingHosted = it }
+
         /**
          * Host bindings registered through [HostServiceConnection], keyed by
          * the guest connection they forward to.
@@ -471,6 +479,7 @@ class GuestLauncher(
                 microGRuntimeDelegate.value?.destroy()
             }
             guestServicesHosted?.destroyAll()
+            guestLicensingHosted?.destroyAll()
         }
 
         private val microGRuntimeDelegate = lazy {
@@ -1043,25 +1052,7 @@ class GuestLauncher(
                 legacyMode(mode),
             )
 
-        /**
-         * A service of another package that this phone does not have.
-         *
-         * The device the guest is presented with has one package -- the archive
-         * -- and nothing else installed there. A service of the archive itself
-         * is hosted in this process (see GuestServices); a target this phone
-         * does not carry is answered the way such a device answered for an
-         * uninstalled package, because forwarding it would start an application
-         * the guest is not allowed to see. An intent that names no package at
-         * all is rejected by the platform since API 21 with
-         * IllegalArgumentException ("Service Intent must be explicit"); EA's push
-         * helper starts com.google.android.c2dm.intent.REGISTER with an action
-         * alone, and that exception on the guest's main thread ends the process
-         * before the game appears.
-         *
-         * The answer is the one such a device gave when nothing installed
-         * matched the intent: nothing starts, and the caller receives the
-         * null/false of a missing service and carries on.
-         */
+        /** A service this phone does not have answers like a missing service on a device. */
         private fun refuseService(call: String, service: Intent) {
             val component = service.component
             val target = component?.let { "${it.packageName}/${it.className}" }
@@ -1074,32 +1065,31 @@ class GuestLauncher(
             ArmbatLog.i(TAG, "$call refused: $target is not part of this device")
         }
 
-        /**
-         * Whether the service's package exists on this phone.
-         *
-         * The device the guest is presented with was the archive alone, and a
-         * service of any other package was refused. Some archives then ask for
-         * something this phone really has: Modern Combat 4's installer binds
-         * `com.android.vending.licensing.ILicensingService`, and every device
-         * those archives ever ran on answered that bind. Hiding a service that
-         * is installed here protects nothing -- it only sends the guest down
-         * its "no Play" branch, where the game refuses to start. What this
-         * phone does not have is still refused, and so is an intent that names
-         * no package at all: the platform rejects those by itself.
-         */
-        private fun presentOnHost(service: Intent): Boolean {
-            val packageName = service.component?.packageName
-                ?: service.`package`
-                ?: return false
+        /** The explicit host intent for a service this phone has, or null. */
+        private fun hostServiceIntent(service: Intent): Intent? {
+            val component = service.component
+            if (component != null) {
+                val installed = runCatching {
+                    // Not this.getPackageManager: a signature-killer repack
+                    // answers package probes through the guest (GuestPackageManager).
+                    baseContext.packageManager.getApplicationInfo(component.packageName, 0)
+                }.isSuccess
+                return if (installed) service else null
+            }
+            val packageName = service.`package`
+            if (packageName != null) {
+                val installed = runCatching {
+                    baseContext.packageManager.getApplicationInfo(packageName, 0)
+                }.isSuccess
+                if (!installed) return null
+            }
+            val info = runCatching {
+                // The container's API level rejects implicit service intents before resolution.
+                baseContext.packageManager.resolveService(service, 0)?.serviceInfo
+            }.getOrNull() ?: return null
             return runCatching {
-                // Not getPackageInfo: a signature-killer repack replaces the
-                // platform's package manager at attachBaseContext and answers
-                // that one call itself (see GuestPackageManager), so a probe
-                // through it asks the guest instead of the device. Whether a
-                // package exists is a different question with the same answer.
-                baseContext.packageManager.getApplicationInfo(packageName, 0)
-                true
-            }.getOrDefault(false)
+                Intent(service).setComponent(ComponentName(info.packageName, info.name))
+            }.getOrNull()
         }
 
         /**
@@ -1143,6 +1133,9 @@ class GuestLauncher(
         }
 
         override fun bindService(service: Intent, conn: ServiceConnection, flags: Int): Boolean {
+            if (guestLicensing.handles(service)) {
+                return guestLicensing.bind(conn)
+            }
             if (microGTargets(service)) {
                 if (microGRuntime?.bindService(service, conn, flags) == true) return true
                 refuseService("bindService", service)
@@ -1151,7 +1144,8 @@ class GuestLauncher(
             if (guestServices.handles(service)) {
                 return guestServices.bind(service, conn, flags)
             }
-            if (presentOnHost(service)) {
+            val host = hostServiceIntent(service)
+            if (host != null) {
                 var created = false
                 val adapter = synchronized(hostServiceConnections) {
                     hostServiceConnections[conn] ?: HostServiceConnection(conn).also {
@@ -1160,7 +1154,7 @@ class GuestLauncher(
                     }
                 }
                 val bound = runCatching {
-                    super.bindService(service, adapter, flags)
+                    super.bindService(host, adapter, flags)
                 }.getOrDefault(false)
                 if (!bound && created) {
                     synchronized(hostServiceConnections) {
@@ -1176,6 +1170,9 @@ class GuestLauncher(
         }
 
         override fun unbindService(conn: ServiceConnection) {
+            if (guestLicensingHosted?.unbind(conn) == true) {
+                return
+            }
             if (microGRuntimeDelegate.isInitialized() &&
                 microGRuntimeDelegate.value?.unbindService(conn) == true
             ) {
@@ -1204,8 +1201,9 @@ class GuestLauncher(
             if (guestServices.handles(service)) {
                 return guestServices.start(service)
             }
-            if (presentOnHost(service)) {
-                return runCatching { super.startService(service) }.getOrNull()
+            val host = hostServiceIntent(service)
+            if (host != null) {
+                return runCatching { super.startService(host) }.getOrNull()
             }
             refuseService("startService", service)
             return null
@@ -1222,8 +1220,9 @@ class GuestLauncher(
             if (guestServices.handles(service)) {
                 return guestServices.start(service)
             }
-            if (presentOnHost(service)) {
-                return runCatching { super.startForegroundService(service) }.getOrNull()
+            val host = hostServiceIntent(service)
+            if (host != null) {
+                return runCatching { super.startForegroundService(host) }.getOrNull()
             }
             refuseService("startForegroundService", service)
             return null
@@ -1238,8 +1237,9 @@ class GuestLauncher(
             if (guestServices.handles(service)) {
                 return guestServices.stop(service)
             }
-            if (presentOnHost(service)) {
-                return runCatching { super.stopService(service) }.getOrDefault(false)
+            val host = hostServiceIntent(service)
+            if (host != null) {
+                return runCatching { super.stopService(host) }.getOrDefault(false)
             }
             refuseService("stopService", service)
             return false

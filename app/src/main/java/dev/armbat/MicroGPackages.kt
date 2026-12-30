@@ -199,9 +199,8 @@ class MicroGPackages private constructor(
         if (has(componentPackage)) return true
         if (has(intent.`package`)) return true
         val action = intent.action ?: return false
-        return action.startsWith("com.google.android.gms.") ||
-            action.startsWith("com.google.android.gsf.") ||
-            action.startsWith("com.android.vending.")
+        // A prefix does not claim an action when its archive package is absent.
+        return has(actionPackage(action))
     }
 
     /** The explicit component bindService/startService should use, or null. */
@@ -237,6 +236,13 @@ class MicroGPackages private constructor(
         archives[packageName] ?: error("No microG archive for $packageName")
 
     companion object {
+        internal fun actionPackage(action: String): String? = when {
+            action.startsWith("com.google.android.gms.") ||
+                action.startsWith("com.google.android.gsf.") -> MicroGComponents.GMS.packageName
+            action.startsWith("com.android.vending.") -> MicroGComponents.VENDING.packageName
+            else -> null
+        }
+
         fun create(context: Context, base: PackageManager, hostPackage: String): MicroGPackages? {
             val installed = MicroGComponents.active(context) ?: return null
             val hostIdentity = runCatching {
