@@ -71,8 +71,8 @@ object StickOverlay {
                 // `shape`: the picture of another screen in the middle of this one (files/rio_aspect, only for looking at it here)
                 val w = if (shape > 0f) minOf(width.toFloat(), height * shape) else width.toFloat(); val h = if (shape > 0f) minOf(height.toFloat(), width / shape) else height.toFloat()
                 val radius = ringRadius * h / height
-                val left = homeX * w - radius; val under = (1 - homeY) * h - radius
-                val x = (width - w) / 2 + homeX * w - maxOf(left, 0f) * 0.3f; val y = (height - h) / 2 + homeY * h + maxOf(under, 0f) * 0.3f
+                val gap = CORNER * h                                                // the same room to the left and below on every shape (he drew it on a 20:9 picture, 30 Dec)
+                val x = (width - w) / 2 + gap + radius; val y = (height + h) / 2 - gap - radius
                 put(canvas, ringArt!!, x, y, radius * 1.02f); put(canvas, knobArt!!, x, y, radius * 0.58f)
                 return
             }
@@ -91,8 +91,8 @@ object StickOverlay {
         }
     }
 
-    private const val homeX = 0.13f
-    private const val homeY = 0.80f
+    /** Room between the resting stick and the edges, a share of the height. The game's own was 0.11, and up to 0.2 to the left on long phones. */
+    private const val CORNER = 0.05f
     private var popup: PopupWindow? = null
     private var view: StickView? = null
 
