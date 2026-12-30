@@ -28,6 +28,8 @@
 #include "armbat/pvrtc.h"
 #include "armbat/s3tc.h"
 #include "armbat/trace.h"
+#include "generated/guest_gles_auto.h"
+#include "guest_gles_internal.h"
 
 // GLES is forwarded to the host driver. The guest address space is the
 // arena and the arena is ordinary host memory, so a guest pointer is already a
@@ -52,84 +54,6 @@
 
 namespace armbat {
 namespace {
-
-// Extension entry points are not guaranteed to be exported by the GLES libraries;
-// Android resolves them through the driver's eglGetProcAddress.
-using EglProc = void (*)(void);
-
-EglProc HostEglProcAddress(const char* name) {
-    using GetProcAddress = EglProc (*)(const char*);
-    static void* library = dlopen("libEGL.so", RTLD_NOW | RTLD_LOCAL);
-    static const auto get_proc_address = reinterpret_cast<GetProcAddress>(
-        library != nullptr ? ::dlsym(library, "eglGetProcAddress") : nullptr);
-    return get_proc_address != nullptr ? get_proc_address(name) : nullptr;
-}
-
-// The ES 3.0 entry points are exported by libGLESv3.so; libGLESv2.so carries the
-// ES 2.0 set and, depending on the platform build, an incomplete copy of the 3.0
-// one. Resolving through the ES 2.0 library alone left every 3.0 call null --
-// glTexStorage2D, glBindSampler, glDrawBuffers, glMapBufferRange and the rest --
-// and a null entry point is silently dropped by the handlers below. An engine on
-// the 3.0 path then draws from textures that never received storage and presents
-// a black frame with no error anywhere in the log. Both libraries are asked, the
-// 3.0 one first.
-EglProc FindEsSymbol(const char* name) {
-    static void* es3 = dlopen("libGLESv3.so", RTLD_NOW | RTLD_LOCAL);
-    static void* es2 = dlopen("libGLESv2.so", RTLD_NOW | RTLD_LOCAL);
-    if (es3 != nullptr) {
-        if (void* symbol = ::dlsym(es3, name)) {
-            return reinterpret_cast<EglProc>(symbol);
-        }
-    }
-    if (es2 != nullptr) {
-        if (void* symbol = ::dlsym(es2, name)) {
-            return reinterpret_cast<EglProc>(symbol);
-        }
-    }
-    return nullptr;
-}
-
-void ReportMissingSymbol(const char* name, bool es1) {
-    static std::mutex reported_mutex;
-    static std::set<std::string> reported;
-    const std::lock_guard lock(reported_mutex);
-    const std::string key = (es1 ? "es1:" : "es:") + std::string(name);
-    if (reported.insert(key).second) {
-        ARMBAT_LOG_WARN("Armbat", "gles: %sentry point %s is not on this driver",
-                        es1 ? "ES1 " : "", name);
-    }
-}
-
-EglProc GlSymbol(const char* name) {
-    if (EglProc symbol = FindEsSymbol(name)) {
-        return symbol;
-    }
-    ReportMissingSymbol(name, false);
-    return nullptr;
-}
-
-// Extension entry points may exist only through the driver's EGL resolver, and
-// a non-null result still requires the extension to be supported by the context.
-EglProc GlExtensionSymbol(const char* name) {
-    if (EglProc symbol = FindEsSymbol(name)) {
-        return symbol;
-    }
-    if (EglProc symbol = HostEglProcAddress(name)) {
-        return symbol;
-    }
-    ReportMissingSymbol(name, false);
-    return nullptr;
-}
-
-template <typename Function>
-Function Gl(const char* name) {
-    return reinterpret_cast<Function>(GlSymbol(name));
-}
-
-template <typename Function>
-Function GlExtension(const char* name) {
-    return reinterpret_cast<Function>(GlExtensionSymbol(name));
-}
 
 // Extension entry points used by ES 2 engines may be aliases of core functions.
 template <typename Function>
@@ -331,48 +255,6 @@ Function GlProgramBinaryEntry(const char* extension, const char* core) {
     return GlExtension<Function>(extension);
 }
 
-// GLES 1.x entry points live in a different host library than the ES2 ones, and
-// the fixed-function calls below exist only there. The guest asks EGL for a 1.0
-// context, so the driver state those calls touch is the state its draw uses.
-EglProc FindEs1Symbol(const char* name) {
-    static void* library = dlopen("libGLESv1_CM.so", RTLD_NOW | RTLD_LOCAL);
-    if (library != nullptr) {
-        if (void* symbol = ::dlsym(library, name)) {
-            return reinterpret_cast<EglProc>(symbol);
-        }
-    }
-    return nullptr;
-}
-
-EglProc Gl1Symbol(const char* name) {
-    if (EglProc symbol = FindEs1Symbol(name)) {
-        return symbol;
-    }
-    ReportMissingSymbol(name, true);
-    return nullptr;
-}
-
-EglProc Gl1ExtensionSymbol(const char* name) {
-    if (EglProc symbol = FindEs1Symbol(name)) {
-        return symbol;
-    }
-    if (EglProc symbol = HostEglProcAddress(name)) {
-        return symbol;
-    }
-    ReportMissingSymbol(name, true);
-    return nullptr;
-}
-
-template <typename Function>
-Function Gl1(const char* name) {
-    return reinterpret_cast<Function>(Gl1Symbol(name));
-}
-
-template <typename Function>
-Function Gl1Extension(const char* name) {
-    return reinterpret_cast<Function>(Gl1ExtensionSymbol(name));
-}
-
 // Client version of the EGL context that is current on this thread, or 0 when
 // EGL cannot say. The context is usually created by the guest's Java half,
 // which talks to the host EGL directly, so the container never sees that
@@ -484,13 +366,6 @@ void* CurrentEglContext() {
     return get_context != nullptr ? get_context() : nullptr;
 }
 
-float FloatArg(HleCall& call, std::size_t index) {
-    const std::uint32_t bits = call.Arg(index);
-    float value = 0.0f;
-    std::memcpy(&value, &bits, sizeof(value));
-    return value;
-}
-
 // A guest range the driver is about to read or write. `valid` is false when the
 // guest passed a non-null address whose range is not mapped: that is a guest
 // bug, and calling the driver with it would be a host crash, so the call is
@@ -514,22 +389,6 @@ Buffer GuestBuffer(HleCall& call, std::uint32_t address, std::size_t length) {
     }
     void* bytes = lease.data();
     return Buffer{std::move(lease), bytes, true};
-}
-
-// Draws and uploads the container refused. A rejected draw is a black frame
-// that still counts as a draw, so the total is reported next to the graphics
-// counters in the watchdog line: an engine that drops every scene draw looks
-// exactly like an engine that draws nothing at all, and neither is a bug the
-// driver can see.
-std::atomic<std::uint64_t> g_rejected_buffers{0};
-
-void RejectBuffer(const char* name, std::uint32_t address, std::size_t length) {
-    g_rejected_buffers.fetch_add(1, std::memory_order_relaxed);
-    static std::atomic<int> reported{0};
-    if (reported.fetch_add(1) < 32) {
-        ARMBAT_LOG_WARN("Armbat", "gles: %s got unmapped guest range 0x%08x+%zu", name, address,
-                        length);
-    }
 }
 
 // An engine that reflects a program it could not build passes handle 0 to the
@@ -3247,110 +3106,6 @@ std::vector<std::string> AdvertisedExtensions() {
     return out;
 }
 
-constexpr std::uint64_t kGlesInvalidLength = ~std::uint64_t{0};
-
-std::uint64_t GlesLenParam(HleCall& call, std::size_t index, bool is_signed) {
-    const std::uint32_t bits = call.Arg(index);
-    if (!is_signed) {
-        return bits;
-    }
-    const std::int32_t value = static_cast<std::int32_t>(bits);
-    return value < 0 ? kGlesInvalidLength : static_cast<std::uint64_t>(value);
-}
-
-[[maybe_unused]] std::uint64_t GlesLenAdd(std::uint64_t left, std::uint64_t right) {
-    if (left == kGlesInvalidLength || right == kGlesInvalidLength ||
-        right > kGlesInvalidLength - left) {
-        return kGlesInvalidLength;
-    }
-    return left + right;
-}
-
-[[maybe_unused]] std::uint64_t GlesLenSub(std::uint64_t left, std::uint64_t right) {
-    if (left == kGlesInvalidLength || right == kGlesInvalidLength || right > left) {
-        return kGlesInvalidLength;
-    }
-    return left - right;
-}
-
-std::uint64_t GlesLenMul(std::uint64_t left, std::uint64_t right) {
-    if (left == kGlesInvalidLength || right == kGlesInvalidLength) {
-        return kGlesInvalidLength;
-    }
-    if (left != 0 && right > kGlesInvalidLength / left) {
-        return kGlesInvalidLength;
-    }
-    return left * right;
-}
-
-std::uint64_t GlesLenDiv(std::uint64_t left, std::uint64_t right) {
-    if (left == kGlesInvalidLength || right == kGlesInvalidLength || right == 0) {
-        return kGlesInvalidLength;
-    }
-    return left / right;
-}
-
-std::uint32_t GlesFloatBits(float value) {
-    std::uint32_t bits = 0;
-    std::memcpy(&bits, &value, sizeof(bits));
-    return bits;
-}
-
-struct GlesLeaseBuffer {
-    GuestArena::ReadLease lease;
-    void* data = nullptr;
-    bool ok = false;
-};
-
-GlesLeaseBuffer GlesBuffer(HleCall& call, const char* name, std::uint32_t address,
-                           std::uint64_t bytes, bool required) {
-    GlesLeaseBuffer result;
-    if (bytes == kGlesInvalidLength) {
-        RejectBuffer(name, address, 0);
-        return result;
-    }
-    if (address == 0) {
-        if (required && bytes != 0) {
-            RejectBuffer(name, address, static_cast<std::size_t>(bytes));
-            return result;
-        }
-        result.ok = true;
-        return result;
-    }
-    if (bytes == 0) {
-        result.ok = true;
-        return result;
-    }
-    result.lease = call.Lease(address, bytes);
-    if (!result.lease.ok() || result.lease.data() == nullptr) {
-        RejectBuffer(name, address, static_cast<std::size_t>(bytes));
-        return result;
-    }
-    result.data = result.lease.data();
-    result.ok = true;
-    return result;
-}
-
-GlesLeaseBuffer GlesString(HleCall& call, const char* name, std::uint32_t address) {
-    GlesLeaseBuffer result;
-    if (address == 0) {
-        RejectBuffer(name, address, 1);
-        return result;
-    }
-    result.lease = call.LeaseString(address);
-    if (!result.lease.ok() || result.lease.data() == nullptr) {
-        RejectBuffer(name, address, 1);
-        return result;
-    }
-    result.data = result.lease.data();
-    result.ok = true;
-    return result;
-}
-
-// Mechanical handlers generated from the Khronos registry. Included inside the
-// anonymous namespace so Gl<>/FloatArg and the lease helpers stay private.
-#include "generated/guest_gles_auto.inc"
-
 // ---- uniform precision across the two stages -------------------------------
 //
 // GLSL ES 1.00 section 4.3.4: uniforms with the same name must match in type and
@@ -3504,12 +3259,6 @@ void QueueHostGlError(unsigned error) {
 
 void SetGuestS3tcTextures(bool declared) {
     g_s3tc_textures.store(declared, std::memory_order_relaxed);
-}
-
-// Defined outside the anonymous namespace: the watchdog reads it through the
-// header, so the symbol has to stay external.
-std::uint64_t GraphicsRejectedBuffers() {
-    return g_rejected_buffers.load(std::memory_order_relaxed);
 }
 
 bool CurrentContextIsEs3() {

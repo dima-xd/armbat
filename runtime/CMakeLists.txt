@@ -18,6 +18,15 @@ add_library(armbat_core STATIC
     src/hle/guest_input.cpp
     src/hle/guest_sensors.cpp
     src/hle/guest_gles.cpp
+    src/hle/guest_gles_helpers.cpp
+    src/hle/generated/guest_gles_auto_0.cpp
+    src/hle/generated/guest_gles_auto_1.cpp
+    src/hle/generated/guest_gles_auto_2.cpp
+    src/hle/generated/guest_gles_auto_3.cpp
+    src/hle/generated/guest_gles_auto_4.cpp
+    src/hle/generated/guest_gles_auto_5.cpp
+    src/hle/generated/guest_gles_auto_6.cpp
+    src/hle/generated/guest_gles_auto_7.cpp
     src/hle/guest_pvrtc.cpp
     src/hle/guest_s3tc.cpp
     src/hle/image_enhance.cpp
