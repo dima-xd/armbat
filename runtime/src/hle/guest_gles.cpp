@@ -1217,6 +1217,8 @@ private:
 // The buffer the city's corners stay in (rio_static.h). On the night of 30 Dec it drew plates over the screen, because only two corners of a piece were looked at; now all of them,
 // every time (0.14 ms for 1.8 MB). files/rio_static 0 = off.
 bool rio_static_on = true;
+std::atomic<int> rio_second_mode{1};                             // files/rio_second: 0 = one core, 1 = a helper looks at the city's corners ahead, 2 = on trial (rio_second.h)
+thread_local rio_static::Helper* rio_second = nullptr;
 class CityBuffer {
 public:
     static constexpr std::size_t kSize = std::size_t{96} << 20;
@@ -1226,9 +1228,13 @@ public:
         if (picture != picture_) {
             picture_ = picture;
             if (!refused_ && !Alive()) Make();
+            store.helper.mode = rio_second_mode.load(std::memory_order_relaxed); rio_second = &store.helper;
             if (picture % 600 == 0 && store.Ready()) {
                 ARMBAT_LOG_INFO("RioStatic", "600 pictures: %llu draws from the buffer, %llu as before, %llu KB written", static_cast<unsigned long long>(store.used), static_cast<unsigned long long>(store.refused), static_cast<unsigned long long>(store.written >> 10));
                 store.used = store.refused = store.written = 0;
+                rio_static::Helper& h = store.helper;
+                if (h.mode != 0) ARMBAT_LOG_INFO("RioSecond", "600 pictures, mode %d: %llu pieces known from the second core or from before, %llu looked at here, %llu wrong", h.mode, static_cast<unsigned long long>(h.saved), static_cast<unsigned long long>(h.looked), static_cast<unsigned long long>(h.wrong));
+                h.saved = h.looked = h.wrong = 0;
             }
         }
         return store.Ready();
@@ -3525,6 +3531,7 @@ void RioCityFile(const std::string& path) {
         ARMBAT_LOG_INFO("RioTrees", "%s", said.empty() ? (on != 0 ? "in one piece already" : "as in the original") : said.c_str());
     });
 }
+void RioSecondBegin() { if (rio_second != nullptr) rio_second->Begin(g_rio_pictures.load(std::memory_order_relaxed)); }     // the game begins to choose what is seen
 void RioWallsFrame() {                                            // files/rio_hidden: 0 = everything is drawn
     static bool read = false, there = false;
     static std::chrono::steady_clock::time_point checked{};
@@ -3534,6 +3541,7 @@ void RioWallsFrame() {                                            // files/rio_h
     const auto now = std::chrono::steady_clock::now();
     if (read && now - checked < std::chrono::seconds(2)) return;
     checked = now;
+    { int second = 1; if (std::FILE* f = std::fopen(RioFile("rio_second").c_str(), "r")) { if (std::fscanf(f, "%d", &second) != 1) second = 1; std::fclose(f); } rio_second_mode.store(second, std::memory_order_relaxed); }
     rio_walls::Walls& w = RioWalls();
     if (!read) { read = true; there = w.Read(RioFile("rio_walls.bin").c_str()); ARMBAT_LOG_INFO("RioWalls", "%zu walls", w.tri.size()); }
     if (!there) return;
@@ -3543,7 +3551,7 @@ void RioWallsFrame() {                                            // files/rio_h
     if (std::FILE* f = std::fopen(RioFile("rio_tiny").c_str(), "r")) { if (std::fscanf(f, "%f", &tiny) != 1) tiny = 0; std::fclose(f); }
     w.tiny = std::clamp(tiny, 0.0f, 60.0f);
     w.reach = on > 1 ? static_cast<float>(std::clamp(on, 50, 800)) * 100 : 30000;
-    Dynarmic::A32::revival_hidden = on != 0 ? +[](const unsigned char* frustum, const float* box) { return RioWalls().Hidden(frustum, box); } : nullptr;
+    Dynarmic::A32::revival_hidden = on != 0 ? +[](const unsigned char* frustum, const float* box) { RioSecondBegin(); return RioWalls().Hidden(frustum, box); } : nullptr;
     static int turn = 0;
     if (++turn % 5 == 0 && pictures > 0) ARMBAT_LOG_INFO("RioWalls", "a picture: %d pieces, %d behind walls, %d too small, %d walls drawn, %.2f ms", w.asked / pictures, w.left_out / pictures, w.too_small / pictures, w.drawn, w.spent * 1000 / pictures);
     if (static int told = 0; w.looks > 0 && told < 3 && turn % 5 == 0) {

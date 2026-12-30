@@ -9,6 +9,7 @@
 #include <cstdint>
 #include <cstring>
 #include <vector>
+#include "rio_second.h"
 namespace rio_static {
 constexpr unsigned kPiece = 16;
 constexpr std::uint32_t kRest = 5;
@@ -21,6 +22,7 @@ struct Stream {              // one array of a draw: where the game has it, and 
 
 class Store {
 public:
+    Helper helper;                                           // the second core (rio_second.h)
     std::uint64_t written = 0, used = 0, refused = 0;        // bytes copied, draws served, draws that went the old way
     void Reset(std::byte* pool, std::size_t size) { pool_ = pool; size_ = size; taken_ = 0; areas_.clear(); closed_ = 0; }
     bool Ready() const { return pool_ != nullptr; }
@@ -33,6 +35,8 @@ public:
             areas_.clear(); taken_ = 0; closed_ = 0;
         }
         const std::uint32_t pieces = top / kPiece + 1;
+        helper.Begin(picture);                                                        // if nobody has yet
+        const bool plain = helper.mode == 0;
         Area* area[8];
         if (n > 8) return false;
         for (int s = 0; s < n; ++s) {
@@ -49,7 +53,7 @@ public:
             bool all = true;
             const std::size_t size = std::size_t{kPiece} * streams[s].stride;
             for (std::size_t i = 0; i < list_.size(); ++i) {
-                if (i + 4 < list_.size()) { const std::byte* const soon = streams[s].data + list_[i + 4] * size; for (std::size_t o = 0; o < size; o += 64) __builtin_prefetch(soon + o); }     // the time goes into waiting for the memory
+                if (i + 4 < list_.size() && (plain || !Known(area[s]->pieces[list_[i + 4]], picture))) { const std::byte* const soon = streams[s].data + list_[i + 4] * size; for (std::size_t o = 0; o < size; o += 64) __builtin_prefetch(soon + o); }     // the time goes into waiting for the memory
                 all = Look(*area[s], streams[s], list_[i], picture) && all;
             }
             if (!all) Trouble(*area[s], picture);
@@ -65,19 +69,9 @@ public:
     }
 
 private:
-    struct Piece { std::uint64_t whole = 0; std::uint32_t drawn = 0; bool good = false, ever = false; };
+    struct Piece { std::uint64_t whole = 0; std::uint32_t drawn = 0, job = Helper::kNone, made = 0, noted = 0xffffffff; bool good = false, ever = false; };
     struct Area { std::uint32_t base, stride; std::size_t at; std::vector<Piece> pieces; std::uint32_t off = 0, since = 0, seen = 0; int trouble = 0; };
 
-    static std::uint64_t Word(const std::byte* p) { std::uint64_t v; std::memcpy(&v, p, 8); return v; }
-    static std::uint64_t Whole(const std::byte* p, std::size_t size) {                 // four rows side by side: 32 bytes in the time of one step
-        std::uint64_t h[4] = {0x9e3779b97f4a7c15ull, 0xc2b2ae3d27d4eb4full, 0x165667b19e3779f9ull, 0x27d4eb2f165667c5ull}; std::size_t i = 0;
-        const auto step = [&h](int k, std::uint64_t v) { h[k] = (h[k] ^ v) * 0xff51afd7ed558ccdull; h[k] ^= h[k] >> 32; };
-        for (; i + 32 <= size; i += 32) { step(0, Word(p + i)); step(1, Word(p + i + 8)); step(2, Word(p + i + 16)); step(3, Word(p + i + 24)); }
-        for (; i + 8 <= size; i += 8) step(0, Word(p + i));
-        for (; i < size; ++i) step(1, static_cast<unsigned char>(p[i]));
-        for (int k = 1; k < 4; ++k) step(0, h[k] + static_cast<std::uint64_t>(k));
-        return h[0];
-    }
     Area* Get(const Stream& s, std::uint32_t pieces, std::uint32_t picture) {
         Area* found = nullptr;
         for (Area& a : areas_) if (a.base == s.base && a.stride == s.stride) { found = &a; break; }
@@ -90,11 +84,21 @@ private:
         found->pieces.assign(room, {}); found->seen = picture; found->trouble = 0;
         return found;
     }
+    /** Looked at in this picture already, here or by the helper. */
+    bool Known(const Piece& piece, std::uint32_t picture) const { return helper.mode != 0 && piece.good && (piece.noted == picture || helper.Same(piece.job, piece.made, picture)); }
+    void Noted(Piece& piece, const std::byte* from, std::size_t size, std::uint32_t picture) {
+        if (helper.mode == 0 || piece.noted == picture) return;
+        piece.noted = picture; piece.job = helper.Note(from, size, piece.whole); piece.made = picture;
+    }
     /** One piece: still the same, or written now if the chip is done with it. */
     bool Look(Area& a, const Stream& s, std::uint32_t p, std::uint32_t picture) {
         Piece& piece = a.pieces[p]; const std::size_t size = std::size_t{kPiece} * a.stride; const std::byte* const from = s.data + p * size;
         if (piece.good) {
-            if (Whole(from, size) == piece.whole) return true;
+            const bool known = Known(piece, picture);
+            if (known && helper.mode == 1) { ++helper.saved; Noted(piece, from, size, picture); return true; }
+            ++helper.looked;
+            if (Whole(from, size) == piece.whole) { helper.saved += known; Noted(piece, from, size, picture); return true; }
+            helper.wrong += known;
             piece.good = false;
         }
         if (piece.ever && picture - piece.drawn <= kRest) return false;
@@ -102,7 +106,8 @@ private:
         std::memcpy(copy, from, size);                                                // what is noted is what was written, even if the loader is at work right now
         piece.whole = Whole(copy, size);
         std::memcpy(pool_ + a.at + p * size, copy, size);
-        written += size; piece.good = true; piece.ever = true; piece.drawn = picture - kRest - 1;
+        written += size; piece.good = true; piece.ever = true; piece.drawn = picture - kRest - 1; piece.noted = 0xffffffff;
+        Noted(piece, from, size, picture);
         return true;
     }
     /** An array that changes all the time is not a street: it goes the old way for a while without being looked at. */
