@@ -144,6 +144,7 @@ const Slot kObjectSlots[] = {
     {1, "sl.object.Resume"},
     {2, "sl.object.GetState"},
     {3, "sl.object.GetInterface"},
+    {4, "sl.object.RegisterCallback"},
     {5, "sl.object.AbortAsyncOperation"},
     {6, "sl.object.Destroy"},
     {7, "sl.object.SetPriority"},
@@ -385,12 +386,16 @@ private:
 // the order the guest's mixer expects. The buffer queue is the exception and
 // runs on the platform's thread -- see RunCallbackHere.
 struct CallbackRequest {
+    enum class Type { Simple, Event, Object };
     std::uint32_t callback = 0;
     std::uint32_t itf = 0;
     std::uint32_t context = 0;
     std::uint32_t event = 0;
     std::uint64_t generation = 0;
-    bool has_event = false;
+    Type type = Type::Simple;
+    SLresult result = SL_RESULT_SUCCESS;
+    SLuint32 param = 0;
+    std::uint32_t interface_address = 0;
 };
 
 GuestCallRunner g_guest_call;
@@ -445,7 +450,10 @@ bool RunCallbackHere(const CallbackRequest& request) {
         g_callback_idle.notify_all();
         return false;
     }
-    if (request.has_event) {
+    if (request.type == CallbackRequest::Type::Object) {
+        runner(request.callback, {request.itf, request.context, request.event, request.result,
+                                  request.param, request.interface_address}, nullptr);
+    } else if (request.type == CallbackRequest::Type::Event) {
         runner(request.callback, {request.itf, request.context, request.event}, nullptr);
     } else {
         runner(request.callback, {request.itf, request.context}, nullptr);
@@ -752,6 +760,38 @@ bool ClaimCallback(std::uint32_t self, CallbackRequest* request) {
     return true;
 }
 
+void ObjectCallback(SLObjectItf caller, const void* context, SLuint32 event,
+                    SLresult result, SLuint32 param, void* interface) {
+    CallbackRequest request;
+    if (!ClaimCallback(ContextBlock(context), &request)) {
+        return;
+    }
+    request.type = CallbackRequest::Type::Object;
+    request.event = event;
+    request.result = result;
+    request.param = param;
+    // Only return a handle the guest knows. A host interface pointer is
+    // neither a guest address nor safe to retain after the callback.
+    if (interface != nullptr) {
+        const std::lock_guard lock(g_mutex);
+        const auto object = g_objects.find(request.itf);
+        if (object == g_objects.end() || object->second->host != caller) {
+            return;
+        }
+        if (interface == caller) {
+            request.interface_address = request.itf;
+        } else {
+            for (const auto& [key, block] : object->second->interfaces) {
+                if (block->host == interface) {
+                    request.interface_address = block->address;
+                    break;
+                }
+            }
+        }
+    }
+    PostCallback(request);
+}
+
 void QueueCallback(SLAndroidSimpleBufferQueueItf queue, void* context) {
     (void)queue;
     CallbackRequest request;
@@ -765,7 +805,7 @@ void PlayCallback(SLPlayItf caller, void* context, SLuint32 event) {
     CallbackRequest request;
     if (ClaimCallback(ContextBlock(context), &request)) {
         request.event = event;
-        request.has_event = true;
+        request.type = CallbackRequest::Type::Event;
         PostCallback(request);
     }
 }
@@ -775,7 +815,7 @@ void PrefetchCallback(SLPrefetchStatusItf caller, void* context, SLuint32 event)
     CallbackRequest request;
     if (ClaimCallback(ContextBlock(context), &request)) {
         request.event = event;
-        request.has_event = true;
+        request.type = CallbackRequest::Type::Event;
         PostCallback(request);
     }
 }
@@ -785,7 +825,7 @@ void RecordCallback(SLRecordItf caller, void* context, SLuint32 event) {
     CallbackRequest request;
     if (ClaimCallback(ContextBlock(context), &request)) {
         request.event = event;
-        request.has_event = true;
+        request.type = CallbackRequest::Type::Event;
         PostCallback(request);
     }
 }
@@ -807,11 +847,6 @@ void ObjectRealize(HleCall& call) {
         return;
     }
     const std::uint32_t async = call.Arg(1);
-    if (async != 0) {
-        // The platform would report completion through an object callback, and
-        // that callback carries six arguments this container does not deliver.
-        LogOnce("opensles-async", "opensles: async realize not reported to the guest");
-    }
     call.Return((*object->host)
                     ->Realize(object->host,
                               async != 0 ? SL_BOOLEAN_TRUE : SL_BOOLEAN_FALSE));
@@ -1491,6 +1526,28 @@ bool SetCallback(std::uint32_t self, std::uint32_t callback, std::uint32_t conte
     block->second->callback = callback;
     block->second->context = context;
     return true;
+}
+
+void ObjectRegisterCallback(HleCall& call) {
+    const std::uint32_t self = call.Arg(0);
+    const auto object = InterfaceOf<SLObjectItf>(self, kKeyObject);
+    if (object == nullptr) {
+        call.Return(SL_RESULT_PARAMETER_INVALID);
+        return;
+    }
+    if (call.Arg(1) == 0) {
+        call.Return(ClearCallback(self) ? SL_RESULT_SUCCESS : SL_RESULT_PARAMETER_INVALID);
+        return;
+    }
+    if (!SetCallback(self, call.Arg(1), call.Arg(2))) {
+        call.Return(SL_RESULT_PARAMETER_INVALID);
+        return;
+    }
+    const SLresult result = (*object)->RegisterCallback(object, &ObjectCallback, BlockContext(self));
+    if (result != SL_RESULT_SUCCESS) {
+        ClearCallback(self);
+    }
+    call.Return(result);
 }
 
 void PlaySetPlayState(HleCall& call) {
@@ -2582,6 +2639,7 @@ void RegisterOpenslesFunctions(HleRegistry& registry) {
     add("sl.object.Resume", ObjectResume);
     add("sl.object.GetState", ObjectGetState);
     add("sl.object.GetInterface", ObjectGetInterface);
+    add("sl.object.RegisterCallback", ObjectRegisterCallback);
     add("sl.object.AbortAsyncOperation", ObjectAbortAsyncOperation);
     add("sl.object.Destroy", ObjectDestroy);
     add("sl.object.SetPriority", ObjectSetPriority);

@@ -561,7 +561,8 @@ set(_guest_tests_so "${_guest_lib_dir}/libguesttests.so")
 set(_guest_tests_apk "${_guest_lib_dir}/guest-tests.apk")
 armbat_guest_module("${_guest_tests_so}" libguesttest.so
     "${PROJECT_SOURCE_DIR}/tests/guest/timers.c"
-    "${CMAKE_C_COMPILER}" "${ARMBAT_GUEST_LINKED_FLAGS}")
+    "${CMAKE_C_COMPILER}" "${ARMBAT_GUEST_LINKED_FLAGS};-lOpenSLES"
+    "${PROJECT_SOURCE_DIR}/tests/guest/opensles.c")
 add_custom_command(
     OUTPUT "${_guest_tests_apk}"
     COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/tools/make_test_apk.py"
