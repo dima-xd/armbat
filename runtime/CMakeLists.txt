@@ -333,6 +333,20 @@ armbat_embed_binary("${_guest_stdio_so}" "${_guest_stdio_header}" guest_stdio kS
 add_custom_target(guest_stdio DEPENDS "${_guest_stdio_header}")
 add_dependencies(armbat_core guest_stdio)
 
+# --- Guest API 26 compatibility shim ----------------------------------------
+# The API 24 guest libc lacks these symbols; the global shim satisfies dlopen.
+set(_guest_compat_so "${_guest_lib_dir}/libarmbat_compat.so")
+set(_guest_compat_flags ${ARMBAT_GUEST_LINKED_FLAGS} "-Wl,-z,global")
+armbat_guest_module("${_guest_compat_so}" "libarmbat_compat.so"
+    "${PROJECT_SOURCE_DIR}/runtime/guest/compat.c"
+    "${CMAKE_C_COMPILER}" "${_guest_compat_flags}")
+
+set(_guest_compat_header "${CMAKE_BINARY_DIR}/generated/guest_compat.h")
+armbat_embed_binary("${_guest_compat_so}" "${_guest_compat_header}" guest_compat kCompat)
+
+add_custom_target(guest_compat DEPENDS "${_guest_compat_header}")
+add_dependencies(armbat_core guest_compat)
+
 # --- Guest bionic sysroot ----------------------------------------------------
 # The guest runs the real Android userland: the linker from the ARMv7 system
 # image plus the libc/libm/libdl family it loads. The files are extracted from

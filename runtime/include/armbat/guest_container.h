@@ -179,6 +179,9 @@ public:
     // it was resized and that it needs to redraw, in the platform's order.
     std::string ResizeNativeWindow();
 
+    // The window asks for a redraw without a resize.
+    std::string RedrawNativeWindow();
+
     // "libminecraftpe.so+0x12345 in SomeSymbol", for crash reports.
     std::string DescribeAddress(std::uint32_t address) const;
 

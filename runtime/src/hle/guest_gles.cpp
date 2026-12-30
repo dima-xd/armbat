@@ -147,6 +147,171 @@ int CurrentContextVersion();
 
 bool DriverHasExtension(const char* name);
 
+
+bool ShaderNameChar(char c) {
+    return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+           (c >= '0' && c <= '9') || c == '_';
+}
+
+bool ShaderWordAt(const std::string& text, std::size_t at, const char* word) {
+    const std::size_t length = std::strlen(word);
+    if (at + length > text.size() || text.compare(at, length, word) != 0) {
+        return false;
+    }
+    return (at == 0 || !ShaderNameChar(text[at - 1])) &&
+           (at + length == text.size() || !ShaderNameChar(text[at + length]));
+}
+
+bool ShaderContainsToken(const std::string& text, const char* token) {
+    const std::size_t length = std::strlen(token);
+    for (std::size_t i = 0; i + length <= text.size(); ++i) {
+        if (ShaderWordAt(text, i, token)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool ShaderDirective(const std::string& code, const char* directive) {
+    std::size_t at = 0;
+    while (at < code.size() && (code[at] == ' ' || code[at] == '\t' || code[at] == '\r')) {
+        ++at;
+    }
+    if (at >= code.size() || code[at] != '#') {
+        return false;
+    }
+    ++at;
+    while (at < code.size() && (code[at] == ' ' || code[at] == '\t')) {
+        ++at;
+    }
+    return ShaderWordAt(code, at, directive);
+}
+
+// Ignores depth writes when the driver lacks GL_EXT_frag_depth.
+std::string IgnoreFragmentDepth(const std::string& source) {
+    static constexpr const char kDepth[] = "gl_FragDepthEXT";
+    static constexpr const char kReplacement[] = "armbatFragDepthEXT";
+    constexpr std::size_t kLength = sizeof(kDepth) - 1;
+    std::string out;
+    out.reserve(source.size() + 32);
+    std::size_t insert_at = 0;
+    bool insert_pending = false;
+    bool in_block_comment = false;
+    bool uses_depth = false;
+    bool changed = false;
+    std::size_t pos = 0;
+    while (pos < source.size()) {
+        std::size_t end = source.find('\n', pos);
+        if (end == std::string::npos) {
+            end = source.size();
+        }
+        const std::string line = source.substr(pos, end - pos);
+        std::string rewritten;
+        std::string code;
+        std::string comments;
+        rewritten.reserve(line.size());
+        code.reserve(line.size());
+        comments.reserve(line.size());
+        std::size_t line_insert = std::string::npos;
+        bool line_comment = false;
+        std::size_t i = 0;
+        while (i < line.size()) {
+            if (in_block_comment) {
+                if (line[i] == '*' && i + 1 < line.size() && line[i + 1] == '/') {
+                    rewritten.append("*/");
+                    code.append("  ");
+                    comments.append("*/");
+                    in_block_comment = false;
+                    i += 2;
+                    if (insert_pending) {
+                        line_insert = rewritten.size();
+                    }
+                } else {
+                    rewritten.push_back(line[i]);
+                    code.push_back(' ');
+                    comments.push_back(line[i++]);
+                }
+                continue;
+            }
+            if (line_comment) {
+                rewritten.push_back(line[i]);
+                code.push_back(' ');
+                comments.push_back(line[i++]);
+                continue;
+            }
+            if (line[i] == '/' && i + 1 < line.size() && line[i + 1] == '*') {
+                rewritten.append("/*");
+                code.append("  ");
+                comments.append("/*");
+                in_block_comment = true;
+                i += 2;
+                continue;
+            }
+            if (line[i] == '/' && i + 1 < line.size() && line[i + 1] == '/') {
+                rewritten.append("//");
+                code.append("  ");
+                comments.append("//");
+                line_comment = true;
+                i += 2;
+                continue;
+            }
+            if (line.compare(i, kLength, kDepth) == 0 &&
+                (i == 0 || !ShaderNameChar(line[i - 1])) &&
+                (i + kLength == line.size() || !ShaderNameChar(line[i + kLength]))) {
+                rewritten += kReplacement;
+                code += kReplacement;
+                uses_depth = true;
+                changed = true;
+                i += kLength;
+                continue;
+            }
+            rewritten.push_back(line[i]);
+            code.push_back(line[i++]);
+        }
+        const bool is_extension = ShaderDirective(code, "extension");
+        const bool is_version = ShaderDirective(code, "version");
+        const bool drop = is_extension && ShaderContainsToken(code, "GL_EXT_frag_depth");
+        const std::size_t before = out.size();
+        if (drop) {
+            changed = true;
+            out += comments;
+        } else {
+            out += rewritten;
+        }
+        if (end < source.size()) {
+            out.push_back('\n');
+        }
+        if (is_version || (is_extension && !drop)) {
+            insert_pending = true;
+        }
+        if (insert_pending && !in_block_comment) {
+            if (drop) {
+                insert_at = out.size();
+            } else if (line_insert != std::string::npos) {
+                insert_at = before + line_insert;
+            } else {
+                insert_at = out.size();
+            }
+            insert_pending = false;
+        }
+        if (end == source.size()) {
+            break;
+        }
+        pos = end + 1;
+    }
+    if (!changed) {
+        return source;
+    }
+    if (uses_depth) {
+        if (insert_at > 0 && out[insert_at - 1] != '\n') {
+            out.insert(insert_at, 1, '\n');
+            ++insert_at;
+        }
+        out.insert(insert_at, "highp float armbatFragDepthEXT;\n");
+    }
+    return out;
+}
+
 // GLES 2.0 exposes program binaries only through OES when the extension is present;
 // core entry points are valid in an ES 3 context alone.
 template <typename Function>
@@ -4473,6 +4638,19 @@ void RegisterGlesFunctions(HleRegistry& registry) {
             ARMBAT_LOG_WARN("Armbat",
                                 "gles: glShaderSource shader=%u got an empty source, count=%d",
                                 call.Arg(0), count);
+        }
+        if (!DriverHasExtension("GL_EXT_frag_depth")) {
+            std::string rewritten = IgnoreFragmentDepth(source);
+            if (rewritten != source) {
+                static std::atomic<unsigned> reported{0};
+                if (reported.fetch_add(1, std::memory_order_relaxed) < 4) {
+                    ARMBAT_LOG_INFO(
+                        "Armbat",
+                        "gles: ignored GL_EXT_frag_depth depth writes for shader %u",
+                        call.Arg(0));
+                }
+                source = std::move(rewritten);
+            }
         }
         const char* text = source.c_str();
         function(call.Arg(0), 1, &text, nullptr);

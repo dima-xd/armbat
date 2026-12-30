@@ -32,7 +32,7 @@ class GuestContentProviders(
     private val context: Context,
     private val loader: ClassLoader,
     private val packageName: String,
-    declared: Array<ProviderInfo>?,
+    private val declared: Array<ProviderInfo>?,
 ) : GuestContentProviderSource {
     /** Authority to declaration; a declaration can answer several authorities. */
     private val declarations: Map<String, ProviderInfo> = buildMap {
@@ -75,6 +75,21 @@ class GuestContentProviders(
     override fun owns(transport: Any?): Boolean {
         if (transport == null) return false
         synchronized(this) { return transports.containsValue(transport) }
+    }
+
+    /** Starts the main-process providers in the order the platform installs them. */
+    fun start() {
+        val mainProcess = context.applicationInfo.processName ?: packageName
+        val started = HashSet<String>()
+        declared.orEmpty()
+            .filter { it.isEnabled && (it.processName ?: mainProcess) == mainProcess }
+            .sortedByDescending { it.initOrder }
+            .forEach { info ->
+                val name = info.name ?: return@forEach
+                val authority = info.authority?.split(';')?.firstOrNull { it.isNotEmpty() }
+                    ?: return@forEach
+                if (started.add(name)) acquire(authority)
+            }
     }
 
     private fun host(info: ProviderInfo, name: String): Any {

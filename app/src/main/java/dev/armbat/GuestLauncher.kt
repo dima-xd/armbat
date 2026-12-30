@@ -432,6 +432,10 @@ class GuestLauncher(
             GuestContentProviders(this, guestLoader, guestPackage, guestProviders)
         }
 
+        fun startGuestContentProviders() {
+            guestContentProviders.start()
+        }
+
         /**
          * The services the archive declares, hosted in this process (see
          * GuestServices).
@@ -4734,6 +4738,8 @@ class GuestLauncher(
             // from inside its own onCreate as well, so publish it before that call.
             context.guestApplication = application
             GuestActivityThread.bind(application)
+            // Manifest providers run after the process is attached and before Application.onCreate.
+            context.startGuestContentProviders()
             // The dex a protector unpacks in attachBaseContext is what the
             // activity is then resolved from; onCreate may fail after that
             // (see above) without undoing it, so the failure is logged and the

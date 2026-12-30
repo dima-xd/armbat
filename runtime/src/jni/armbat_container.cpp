@@ -898,6 +898,23 @@ Java_dev_armbat_GuestNatives_windowResized(JNIEnv*, jobject /*self*/) {
     LogLines(g_container->ResizeNativeWindow());
 }
 
+// The activity asks for a redraw without a size change.
+extern "C" JNIEXPORT void JNICALL
+Java_dev_armbat_GuestNatives_windowRedrawNeeded(JNIEnv*, jobject /*self*/) {
+    const std::lock_guard lock(g_mutex);
+    if (!g_host.library.empty()) {
+        if (g_host.activity != nullptr && g_host.callbacks != nullptr &&
+            g_host.callbacks->onNativeWindowRedrawNeeded != nullptr) {
+            g_host.callbacks->onNativeWindowRedrawNeeded(g_host.activity, g_host.window);
+        }
+        return;
+    }
+    if (g_container == nullptr || !g_container->Started()) {
+        return;
+    }
+    LogLines(g_container->RedrawNativeWindow());
+}
+
 // A native activity reads its touches from the window's input queue, and the
 // platform hands that queue over when the window becomes active -- whatever
 // view the archive chose to put in it. The stand-in for android.app.NativeActivity

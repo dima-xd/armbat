@@ -14,6 +14,7 @@
 #include "armbat/log.h"
 
 #include "guest_boot.h"
+#include "guest_compat.h"
 #include "guest_net.h"
 #include "guest_props.h"
 #include "guest_stdio.h"
@@ -112,6 +113,8 @@ const Image kImages[] = {
     // empty. The shim wraps stream creation and fills that legacy slot.
     {"libarmbat_stdio.so", "/system/lib/libarmbat_stdio.so", guest_stdio::kStdioImage,
      guest_stdio::kStdioSize},
+    {"libarmbat_compat.so", "/system/lib/libarmbat_compat.so", guest_compat::kCompatImage,
+     guest_compat::kCompatSize},
 };
 
 bool FileSize(const std::string& path, std::uint32_t* size) {

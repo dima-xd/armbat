@@ -1990,6 +1990,13 @@ std::string GuestContainer::ResizeNativeWindow() {
     return report;
 }
 
+std::string GuestContainer::RedrawNativeWindow() {
+    if (impl_->native_window == 0) {
+        return std::string();
+    }
+    return NotifyNative(9, impl_->native_window, true);   // redraw needed
+}
+
 std::string GuestContainer::SetNativeInputQueue() {
     if (impl_->native_input_queue == 0) {
         return std::string();
@@ -2643,6 +2650,18 @@ std::string GuestContainer::LoadApk(const std::string& apk_path, const std::stri
         ARMBAT_LOG_WARN("Armbat", "stdio shim loaded but fopen is not exported");
     } else {
         ARMBAT_LOG_INFO("Armbat", "stdio: legacy stream layout compatibility loaded");
+    }
+
+    // API 26 symbols absent from the API 24 libc bind here before the app loads.
+    const std::uint32_t compat_handle =
+        impl_->bionic->Dlopen("/system/lib/libarmbat_compat.so", 2 /*RTLD_NOW*/);
+    if (compat_handle == 0) {
+        ARMBAT_LOG_WARN("Armbat", "compat shim not loaded: %s",
+                        impl_->bionic->LastError().c_str());
+    } else if (impl_->bionic->Dlsym(compat_handle, "nl_langinfo") == 0) {
+        ARMBAT_LOG_WARN("Armbat", "compat shim loaded but nl_langinfo is not exported");
+    } else {
+        ARMBAT_LOG_INFO("Armbat", "compat: API 26 symbols loaded");
     }
 
     // Every archive's libraries go into this one directory. On a device it only

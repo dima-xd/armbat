@@ -280,6 +280,9 @@ internal object GuestNatives {
      */
     external fun windowResized()
 
+    /** The surface needs a redraw without changing size. */
+    external fun windowRedrawNeeded()
+
     /**
      * The window is active: the archive gets onInputQueueCreated, the way the
      * platform hands a native activity the queue it reads its touches from.
