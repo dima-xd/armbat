@@ -76,6 +76,17 @@ struct Order {
             if (a != out_before.end() && b != out_before.end() && a->second > b->second) ++after;
         }
     }
+    int lists = 0, near_things = 0, near_runs = 0, far_things = 0, far_runs = 0;
+    void Runs(const Entry* list, std::uint32_t count) {             // how often the thing or its material changes from one to the next: each time is a draw
+        std::vector<const Entry*> v;
+        for (std::uint32_t i = 0; i < count; ++i) v.push_back(&list[i]);
+        std::sort(v.begin(), v.end(), [](const Entry* a, const Entry* b) { return a->priority != b->priority ? a->priority > b->priority : a->distance > b->distance; });
+        ++lists;
+        for (std::size_t i = 0; i < v.size(); ++i) {
+            const bool nearer = v[i]->distance < 1e8f, fresh = i == 0 || v[i]->node != v[i - 1]->node || v[i]->material != v[i - 1]->material;
+            ++(nearer ? near_things : far_things); if (fresh) ++(nearer ? near_runs : far_runs);
+        }
+    }
     void Picture() { before.swap(now); now.clear(); out_before.swap(out_now); out_now.clear(); ++pictures; }
 };
 }  // namespace rio_order

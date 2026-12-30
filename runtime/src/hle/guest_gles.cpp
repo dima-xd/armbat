@@ -3465,27 +3465,36 @@ void RioSheetsFrame() {
 // ---- revival: what stands behind big walls is not drawn (rio_walls.h) ------
 rio_walls::Walls& RioWalls() { static rio_walls::Walls* const one = new rio_walls::Walls; return *one; }
 int rio_order_mode = 1;                                           // files/rio_order: 0 = as before, 1 = steady, 2 = steady and counted, 3 = only counted
-rio_order::Order& RioOrders() { static rio_order::Order* const one = new rio_order::Order; return *one; }
+rio_order::Order (&RioOrders())[4] { static auto* const all = new rio_order::Order[4]; return *reinterpret_cast<rio_order::Order(*)[4]>(all); }     // a picture has more than one list (the mirror, the map): each by itself
+int rio_order_list = 0;
+struct RioDrawCounts { int all = 0, cars = 0, city = 0, gathered = 0, pictures = 0; } rio_draws_seen;
 void RioOrderFrame() {
     static std::chrono::steady_clock::time_point checked{};
     const auto now = std::chrono::steady_clock::now();
-    rio_order::Order& o = RioOrders();
-    if (rio_order_mode >= 2) o.Picture();
-    o.NewPicture();
+    rio_order_list = 0;
+    ++rio_draws_seen.pictures;
+    for (rio_order::Order& o : RioOrders()) { if (rio_order_mode >= 2) o.Picture(); o.NewPicture(); }
     if (now - checked < std::chrono::seconds(2)) return;
     checked = now;
-    if (rio_order_mode >= 2 && o.pictures > 0) {
-        ARMBAT_LOG_INFO("RioOrder", "%d pictures: %d pairs as good as equally far; places changed %d times in the game, %d times as drawn", o.pictures, o.close, o.flips, o.after);
-        o.pictures = o.close = o.flips = o.after = 0; o.widest = 0;
+    if (rio_order_mode >= 2) {
+        int k = 0;
+        for (rio_order::Order& o : RioOrders()) {
+            if (o.lists > 0) ARMBAT_LOG_INFO("RioOrder", "list %d, %d times: places changed %d times in the game, %d as drawn; see-through things nearer than 100 m %d in %d runs, further %d in %d runs", k, o.lists, o.flips, o.after, o.near_things / o.lists, o.near_runs / o.lists, o.far_things / o.lists, o.far_runs / o.lists);
+            o.pictures = o.close = o.flips = o.after = o.lists = o.near_things = o.near_runs = o.far_things = o.far_runs = 0; ++k;
+        }
+        RioDrawCounts& d = rio_draws_seen;
+        ARMBAT_LOG_INFO("RioOrder", "draws a picture: %d, of them cars %d, city from its buffer %d, gathered %d", d.all / d.pictures, d.cars / d.pictures, d.city / d.pictures, d.gathered / d.pictures);
     }
+    rio_draws_seen = {};
     int mode = 1;
     if (std::FILE* f = std::fopen(RioFile("rio_order").c_str(), "r")) { if (std::fscanf(f, "%d", &mode) != 1) mode = 1; std::fclose(f); }
     rio_order_mode = mode;
     Dynarmic::A32::revival_order = mode == 0 ? nullptr : +[](unsigned char* list, unsigned int count) {
         auto* const entries = reinterpret_cast<rio_order::Entry*>(list);
-        if (rio_order_mode >= 2) RioOrders().Count(entries, count);
-        if (rio_order_mode <= 2) RioOrders().Steady(entries, count);
-        if (rio_order_mode >= 2) RioOrders().CountAfter(entries, count);
+        rio_order::Order& o = RioOrders()[std::min(rio_order_list++, 3)];
+        if (rio_order_mode >= 2) o.Count(entries, count);
+        if (rio_order_mode <= 2) o.Steady(entries, count);
+        if (rio_order_mode >= 2) { o.CountAfter(entries, count); o.Runs(entries, count); }
     };
 }
 void RioWallsFrame() {                                            // files/rio_hidden: 0 = everything is drawn
@@ -6864,12 +6873,14 @@ void RegisterGlesFunctions(HleRegistry& registry) {
         if (count < 0 || rio_past_world) {
             return;
         }
+        ++rio_draws_seen.all;
         std::uint32_t buffer = 0;
         {
             const std::lock_guard lock(state->mutex);
             buffer = state->element_buffer;
         }
         if (rio_vehicles::Draw(call, state, call.Arg(0), count, call.Arg(2), call.Arg(3))) {
+            ++rio_draws_seen.cars;
             return;
         }
         const std::size_t index_size = IndexSize(call.Arg(2));
@@ -6949,10 +6960,12 @@ void RegisterGlesFunctions(HleRegistry& registry) {
             }
         }
         if (noted_bounded && buffer == 0 && DrawStatic(call, state, call.Arg(0), count, call.Arg(2), indices, noted_max)) {
+            ++rio_draws_seen.city;
             return;
         }
         if (noted_bounded && buffer == 0 && g_rio_compact.load(std::memory_order_relaxed) &&
             DrawCompact(call, state, call.Arg(0), count, call.Arg(2), indices, noted_max)) {
+            ++rio_draws_seen.gathered;
             return;
         }
         SettleArrays(call, state);
