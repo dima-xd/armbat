@@ -3491,8 +3491,10 @@ class GuestLauncher(private val host: Activity) {
             return if (landscape) long to short else short to long
         }
         val panel = host.resources.displayMetrics
-        val ratio = maxOf(panel.widthPixels, panel.heightPixels).toFloat() /
-            minOf(panel.widthPixels, panel.heightPixels)
+        // files/rio_aspect: another screen's shape (2.222 = a 20:9 phone, 1.333 = 4:3), to look at the interface of phones on a tablet.
+        val asked = runCatching { java.io.File(host.filesDir, "rio_aspect").readText().trim().toFloat() }.getOrNull()?.takeIf { it in 1f..3f }
+        val ratio = asked ?: (maxOf(panel.widthPixels, panel.heightPixels).toFloat() /
+            minOf(panel.widthPixels, panel.heightPixels))
         val wide = (short * ratio).toInt()
         return if (landscape) wide to short else short to wide
     }
