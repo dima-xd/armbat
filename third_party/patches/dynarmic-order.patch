@@ -60,7 +60,7 @@
      });
      for (size_t from = 0; from < pieces.size();) {
          size_t to = from + 1;
-@@ -1179,6 +1186,57 @@
+@@ -1179,6 +1186,58 @@
      }
  };
  
@@ -90,7 +90,8 @@
 +        }
 +        const u32 now = (camera * 0x9E3779B1u & 0xFFF00000u) | (frame & 0x3FFFFu) << 2;
 +        u32& known = answers[piece];
-+        if (known >> 2 == (now - 4) >> 2 && (known & 1) != 0) {
++        // Every piece in its own turn, half of them in each picture.
++        if (((piece + frame) & 1) != 0 && known >> 2 == (now - 4) >> 2 && (known & 1) != 0) {
 +            if ((known & 2) == 0) {
 +                return false;
 +            }
@@ -118,7 +119,7 @@
  static bool RegisterPiece(u8* memory, u32* regs, u32 pc) {
      const CityNode g{memory};
      const u32 base = pc - 0x413E58;
-@@ -1200,20 +1258,9 @@
+@@ -1200,20 +1259,9 @@
      }
      const u32 info = info_node - 0x18;
  
@@ -142,7 +143,7 @@
      }
  
      // SBatch::isTransparent with CMaterial::getTechnique
-@@ -1324,6 +1371,69 @@
+@@ -1324,6 +1372,69 @@
      return true;
  }
  
@@ -212,7 +213,7 @@
  // Revival: the two loops of CCustomCuller::cullStart over the numbers of the city pieces in one cell of the grid, at
  // 0x4666e4 (cells wholly in view) and 0x466a94 (cells partly in view) of libgl2jni.so. Most numbers lead to nothing: seen
  // in another cell already, not loaded, or outside the view. This runs over those and stops at the first piece that has to
-@@ -1395,7 +1505,14 @@
+@@ -1395,7 +1506,14 @@
          }
          if ((g.Get(word) & bit) == 0) {
              if (const u32 segment = g.FindValue(mesh + 100, piece); segment != 0) {
@@ -228,7 +229,7 @@
                      const u32 step = at + 1;  // the game steps on from the number's first byte
                      if constexpr (partly) {
                          regs[6] = at;
-@@ -1413,9 +1530,10 @@
+@@ -1413,9 +1531,10 @@
                          regs[14] = base + 0x466748;
                      }
                      return true;

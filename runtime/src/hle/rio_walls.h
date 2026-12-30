@@ -30,7 +30,7 @@ struct Walls {
     int drawn = 0, asked = 0, left_out = 0, too_small = 0, looks = 0;
     double spent = 0;
     int now_asked = 0; bool few = false;                                     // few pieces, as on the preset Low: the check would cost more than it spares (measured 29 Dec: 50 -> 58 ms, slowed)
-    void Next() { few = now_asked < (few ? 3000 : 2400); now_asked = 0; }     // once a picture
+    void Next() { few = now_asked < (few ? 800 : 600); now_asked = 0; }        // once a picture; half of the pieces ask in each, and since the trees are in one piece there are fewer (3000 and 2400 before)
 
     bool Read(const char* path) {                                            // "RIOW", n, 1025 starts, n triangles
         std::FILE* const f = std::fopen(path, "rb");
