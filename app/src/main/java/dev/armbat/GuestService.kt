@@ -82,6 +82,9 @@ open class GuestService : Service() {
                 acquire()
             }
         }
+        val ready = foregroundCallback
+        foregroundCallback = null
+        ready?.invoke()
         // A guest cannot be resumed after the process is gone: restarting the
         // service alone would leave a notification for an application that is
         // no longer running.
@@ -140,21 +143,34 @@ open class GuestService : Service() {
         private const val CLOSE_REQUEST = 1
         private const val EXTRA_HOST = "host"
 
-        fun start(context: Context, host: Class<*>, service: Class<out Service>): Boolean {
+        private var foregroundCallback: (() -> Unit)? = null
+
+        fun start(
+            context: Context,
+            host: Class<*>,
+            service: Class<out Service>,
+            onForeground: (() -> Unit)? = null,
+        ): Boolean {
             val intent = Intent(context, service)
                 .putExtra(EXTRA_HOST, host.name)
+            foregroundCallback = onForeground
             return try {
                 context.startForegroundService(intent)
                 true
             } catch (error: IllegalStateException) {
                 // Starting a foreground service from the background is refused;
                 // the guest runs anyway, it just loses the protection.
+                foregroundCallback = null
                 ArmbatLog.w("Armbat", "guest service not started: ${error.message}")
                 false
+            } catch (error: Throwable) {
+                foregroundCallback = null
+                throw error
             }
         }
 
         fun stop(context: Context, service: Class<out Service>) {
+            foregroundCallback = null
             context.stopService(Intent(context, service))
         }
     }

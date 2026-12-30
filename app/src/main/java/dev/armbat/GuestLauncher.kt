@@ -1904,6 +1904,17 @@ class GuestLauncher(
     private var serviceClass: Class<out Service>? = null
     private var serviceConnection: ServiceConnection? = null
 
+    /** Whether the foreground service reached startForeground, or could not start. */
+    private var serviceForeground = false
+
+    /** Guest start waiting for the service callback before it blocks the main thread. */
+    private var pendingStart: (() -> Unit)? = null
+
+    /** A launch whose preparation is still pending; invalidated by destroy and failure. */
+    private var launchActive = false
+    @Volatile
+    private var launchToken = 0
+
 
     /**
      * Activity requests the archive made, in the order it made them.
@@ -2167,7 +2178,8 @@ class GuestLauncher(
         val libraryDir: String?,
     )
 
-    private fun prepare(apkPath: String): Prepared {
+    private fun prepare(apkPath: String, token: Int): Prepared? {
+        if (token != launchToken) return null
         val activity = launchableActivity(apkPath)
             ?: throw IllegalStateException(host.getString(R.string.error_no_activity))
         val name = activity.name
@@ -2184,13 +2196,20 @@ class GuestLauncher(
         GuestBundles.restore(apkPath, archivePackage)
         ArmbatLog.i(TAG, "guest package: $archivePackage")
         ArmbatLog.i(TAG, "guest activity: $name theme=0x${archiveTheme(activity).toString(16)}")
+        // A closed launch must not rotate the host or build more resources.
+        if (token != launchToken) return null
         // The window is rotated while the archive is being prepared, not once
         // it starts: mapping its libraries takes seconds and the platform
         // rotates asynchronously, so asking here means the guest opens on a
         // window that already has the shape its manifest asked for.
         if (activity.screenOrientation != ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED) {
-            ArmbatLog.i(TAG, "guest requests orientation ${activity.screenOrientation}")
-            host.requestedOrientation = activity.screenOrientation
+            val orientation = activity.screenOrientation
+            Handler(Looper.getMainLooper()).post {
+                if (token == launchToken) {
+                    ArmbatLog.i(TAG, "guest requests orientation $orientation")
+                    host.requestedOrientation = orientation
+                }
+            }
         }
 
         // The archive's own target SDK, read before its dex is prepared and
@@ -2203,17 +2222,18 @@ class GuestLauncher(
             archivePackage,
             GuestStorage.dataDir(archivePackage),
             GuestStorage.obbDir(archivePackage),
-            onStage = ::stage,
+            onStage = { value -> stage(value, token) },
             legacyWebView = targetSdk < 18,
             legacySparseArrays = GuestDex.wantsLegacySparseArrays(targetSdk),
         )
+        if (token != launchToken) return null
         if (dexFiles.isEmpty()) {
             throw IllegalStateException(host.getString(R.string.error_no_dex))
         }
         val screens = activity.applicationInfo?.flags ?: 0
         val builtForXLarge = screens and ApplicationInfo.FLAG_SUPPORTS_XLARGE_SCREENS != 0 &&
             (targetSdk < Build.VERSION_CODES.GINGERBREAD || screens and SMALLER_SCREENS == 0)
-        stage(LaunchStage.NATIVE)
+        stage(LaunchStage.NATIVE, token)
         val native = nativeLibraries(apkPath)
         // The directory the archive's libraries really live in on this host:
         // the guest's extracted images, or the 64-bit copies this process runs.
@@ -2276,7 +2296,7 @@ class GuestLauncher(
                 " source=${if (overlay != null) "launch" else "prefs"}",
         )
         val screen = ApkResources.Screen(virtualWidth, virtualHeight, densityDpi)
-        stage(LaunchStage.RESOURCES)
+        stage(LaunchStage.RESOURCES, token)
         // A failed attach is fatal: serving the container's own resources would
         // hand the guest the wrong package's assets and hide the real reason
         // behind a screen that never loads.
@@ -2299,6 +2319,7 @@ class GuestLauncher(
             ?.asSequence()
             ?.mapNotNull { it.processName }
             ?.firstOrNull { it != mainProcess }
+        if (token != launchToken) return null
         return Prepared(
             name = name,
             activityActivity = activity,
@@ -2467,21 +2488,6 @@ class GuestLauncher(
             } else {
                 ArmbatLog.w(TAG, "guest process: $guestProcess was not applied")
             }
-        }
-        // From here on the process carries an application: it has to keep the
-        // importance a running one has, or being covered by another window is
-        // enough for the platform to end it. The notification closes this
-        // activity, whichever one hosts the guest (see GuestActivity). The
-        // service lives in the host's own process: importance is per process,
-        // and the world is in this one.
-        val service = if (host is GuestActivity) {
-            GuestServiceGuest::class.java
-        } else {
-            GuestService::class.java
-        }
-        if (GuestService.start(host, host.javaClass, service)) {
-            serviceClass = service
-            connectService(service)
         }
         stage(LaunchStage.SURFACE)
         val targetSdk = prepared.targetSdk
@@ -3682,12 +3688,14 @@ class GuestLauncher(
         // process -- the library and a standalone guest activity (see
         // GuestActivity) -- so the claim is process-wide, not per activity.
         val owner = worldOwner
-        if (owner != null && owner !== this) {
+        if ((owner != null && owner !== this) || launchActive || session != null) {
             ArmbatLog.w(TAG, "launch refused: a guest world is already running")
             onResult(host.getString(R.string.error_app_running))
             return
         }
         worldOwner = this
+        launchActive = true
+        val token = ++launchToken
         // The host window must not take focus before the guest's first activity
         // is on screen. A guest onCreate can block the main thread for longer
         // than the input dispatcher's five seconds (Shrek's splash sleeps in
@@ -3696,41 +3704,117 @@ class GuestLauncher(
         // guest's frame is actually shown, matching the point where a device
         // resumes the activity and its window becomes focusable.
         host.window.addFlags(WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE)
-        stage(LaunchStage.PREPARE)
+        stage(LaunchStage.PREPARE, token)
+        // The service has to reach startForeground before the main thread blocks
+        // in guest code, or Android 12 kills the app on its 20 second timeout.
+        serviceForeground = false
+        pendingStart = null
+        val service = if (host is GuestActivity) {
+            GuestServiceGuest::class.java
+        } else {
+            GuestService::class.java
+        }
+        val started = try {
+            GuestService.start(host, host.javaClass, service) {
+                if (token != launchToken) {
+                    return@start
+                }
+                serviceForeground = true
+                val pending = pendingStart
+                pendingStart = null
+                if (pending != null) {
+                    // Leave onStartCommand before guest code blocks the main thread.
+                    Handler(Looper.getMainLooper()).post(pending)
+                }
+            }
+        } catch (error: Throwable) {
+            launchActive = false
+            launchToken++
+            releaseWorld()
+            resetHostWindow()
+            ArmbatLog.e(TAG, "guest launch failed", error)
+            val reason = error.message ?: host.getString(R.string.error_no_message)
+            onResult("${error.javaClass.simpleName}: $reason")
+            return
+        }
+        if (started) {
+            serviceClass = service
+            connectService(service)
+        } else {
+            serviceForeground = true
+        }
         Thread({
             var prepared: Prepared? = null
             var failure: String? = null
             try {
-                prepared = prepare(apkPath)
+                prepared = prepare(apkPath, token)
             } catch (error: Throwable) {
                 ArmbatLog.e(TAG, "guest launch failed", error)
                 failure = "${error.javaClass.simpleName}: ${error.message ?: host.getString(R.string.error_no_message)}"
             }
             val ready = prepared
+            if (token != launchToken) {
+                return@Thread
+            }
             host.runOnUiThread {
+                if (token != launchToken) {
+                    return@runOnUiThread
+                }
                 // The activity may have gone away while the guest booted; putting
                 // its view back at that point would resurrect a destroyed window.
                 if (host.isDestroyed || host.isFinishing) {
+                    cancelLaunch()
                     return@runOnUiThread
                 }
                 if (ready == null) {
                     // Nothing was built, so the claim goes away with the failure.
-                    releaseWorld()
-                    host.window.clearFlags(WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE)
+                    cancelLaunch()
                     onResult(failure)
                     return@runOnUiThread
                 }
-                onResult(try {
-                    start(ready)
-                    null
-                } catch (error: Throwable) {
-                    restoreThreadPolicy()
-                    ArmbatLog.e(TAG, "guest launch failed", error)
-                    host.window.clearFlags(WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE)
-                    launchFailureMessage(error)
-                })
+                val begin = {
+                    if (token == launchToken) {
+                        if (host.isDestroyed || host.isFinishing) {
+                            cancelLaunch()
+                        } else {
+                            val error = try {
+                                start(ready)
+                                null
+                            } catch (error: Throwable) {
+                                restoreThreadPolicy()
+                                ArmbatLog.e(TAG, "guest launch failed", error)
+                                stopGuestService()
+                                resetHostWindow()
+                                launchFailureMessage(error)
+                            }
+                            launchActive = false
+                            onResult(error)
+                        }
+                    }
+                }
+                if (serviceForeground) {
+                    begin()
+                } else {
+                    pendingStart = begin
+                }
             }
         }, "armbat-launch").start()
+    }
+
+    /** Drops a launch that has not built a session, including a pending service start. */
+    private fun cancelLaunch() {
+        launchToken++
+        launchActive = false
+        stopGuestService()
+        releaseWorld()
+        resetHostWindow()
+    }
+
+    /** Restores the host window after a launch that did not reach a session. */
+    private fun resetHostWindow() {
+        if (host.isDestroyed || host.isFinishing) return
+        host.window.clearFlags(WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE)
+        runCatching { host.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED }
     }
 
     /** Shows a microG hint when the launch error is a missing Google package query. */
@@ -3751,10 +3835,11 @@ class GuestLauncher(
         return host.getString(message)
     }
 
-    private fun stage(value: LaunchStage) {
+    private fun stage(value: LaunchStage, token: Int = launchToken) {
+        if (token != launchToken) return
         ArmbatLog.i(TAG, "launch stage: $value")
         host.runOnUiThread {
-            if (!host.isDestroyed && !host.isFinishing) {
+            if (token == launchToken && !host.isDestroyed && !host.isFinishing) {
                 onStage?.invoke(value)
             }
         }
@@ -3787,8 +3872,8 @@ class GuestLauncher(
         }
     }
 
-    /** Whether an archive is loaded and holding this process's window. */
-    fun isRunning(): Boolean = session != null
+    /** Whether an archive is loaded or starting in this process. */
+    fun isRunning(): Boolean = session != null || launchActive
 
     /**
      * The platform's back action, delivered where the archive actually reads it.
@@ -3947,6 +4032,11 @@ class GuestLauncher(
     }
 
     fun destroy() {
+        launchToken++
+        launchActive = false
+        runCatching {
+            host.window.clearFlags(WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE)
+        }
         displayListener?.let { listener ->
             runCatching {
                 val displays = host.getSystemService(DisplayManager::class.java)
@@ -3980,17 +4070,7 @@ class GuestLauncher(
             panel.preferredRefreshRate = 0f
             host.window.attributes = panel
         }
-        val service = serviceClass
-        if (service != null) {
-            serviceClass = null
-            val connection = serviceConnection
-            serviceConnection = null
-            if (connection != null) {
-                runCatching { host.unbindService(connection) }
-                    .onFailure { ArmbatLog.w(TAG, "guest service not unbound: ${it.message}") }
-            }
-            GuestService.stop(host, service)
-        }
+        stopGuestService()
         // The bounds check is process-wide: a process that outlives the session
         // goes back to the value ActivityThread set from the container's target.
         if (sparseBoundsApplied) {
@@ -4052,6 +4132,21 @@ class GuestLauncher(
         if (!worldLoaded && worldOwner === this) {
             worldOwner = null
         }
+    }
+
+    /** Stops and unbinds the foreground service started for this launch. */
+    private fun stopGuestService() {
+        pendingStart = null
+        serviceForeground = false
+        val service = serviceClass ?: return
+        serviceClass = null
+        val connection = serviceConnection
+        serviceConnection = null
+        if (connection != null) {
+            runCatching { host.unbindService(connection) }
+                .onFailure { ArmbatLog.w(TAG, "guest service not unbound: ${it.message}") }
+        }
+        GuestService.stop(host, service)
     }
 
     /**
