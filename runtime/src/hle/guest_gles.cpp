@@ -86,6 +86,7 @@ std::atomic<std::uint64_t> g_rio_compact_before{0};
 std::atomic<std::uint64_t> g_rio_compact_after{0};
 std::atomic<std::uint32_t> g_rio_compact_draws{0};
 
+std::string RioFile(const char* name);
 namespace {
 
 // The ES 3.0 entry points are exported by libGLESv3.so; libGLESv2.so carries the
@@ -1218,7 +1219,6 @@ private:
 // The buffer the city's corners stay in (rio_static.h). On the night of 30 Dec it drew plates over the screen, because only two corners of a piece were looked at; now all of them,
 // every time (0.14 ms for 1.8 MB). files/rio_static 0 = off.
 bool rio_static_on = true;
-std::string RioFile(const char* name);
 // Which cores the game's thread may use. files/rio_big: 0 or no file = all of them, the system chooses; 1 = only the fastest kind; 2 = all but the fastest kind. On the owner's tablet the system
 // keeps the thread on the six middle cores while the two fastest are idle (30 Dec). To measure with; called on the game's own thread, every two seconds.
 void RioCores() {
