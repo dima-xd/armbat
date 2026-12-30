@@ -22,7 +22,6 @@
 #include "hle_format.h"
 
 namespace armbat {
-void RioCityFile(const std::string& path);
 namespace {
 
 constexpr std::uint32_t kMaxStreams = 64;
@@ -190,7 +189,6 @@ void GuestStdio::State::Register() {
             call.Return(0);
             return;
         }
-        RioCityFile(path);
         std::FILE* stream = std::fopen(path.c_str(), mode.c_str());
         if (stream == nullptr) {
             self.Fail(call, errno);

@@ -64,6 +64,7 @@
 #include "armbat/trace.h"
 
 namespace armbat {
+void RioCityFile(const std::string& path);
 namespace {
 
 constexpr std::uint32_t kSyscallSvc = 0;
@@ -2351,6 +2352,7 @@ std::int32_t GuestKernel::Dispatch(std::uint32_t number, const std::uint32_t* ar
                 return -ENOENT;
             }
         }
+            RioCityFile(host_path);
 
         const int fd = with_directory
                            ? ::openat(static_cast<int>(args[0]), host_path.c_str(), flags, mode)

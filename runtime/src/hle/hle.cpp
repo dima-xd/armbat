@@ -28,7 +28,6 @@
 #include "hle_format.h"
 
 namespace armbat {
-void RioCityFile(const std::string& path);
 namespace {
 
 constexpr std::uint32_t kStubSize = 8;
@@ -1195,7 +1194,6 @@ void RegisterStandardFunctions(HleRegistry& registry) {
         // legacy ARM encoding), so the flags pass through unchanged. Masking
         // 0x8000 here stripped O_NOFOLLOW, not O_LARGEFILE.
         const int flags = static_cast<int>(call.Arg(1));
-        RioCityFile(path);
         const int fd = ::open(path.c_str(), flags, static_cast<int>(call.Arg(2)));
         if (fd < 0) {
             const int error = errno;
