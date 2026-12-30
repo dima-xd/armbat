@@ -78,6 +78,10 @@
     <string name="error_permission">تم رفض إذن READ_PHONE_STATE</string>
     <string name="storage_access_title">الوصول إلى التخزين</string>
     <string name="storage_access_detail">اسمح بالوصول إلى جميع الملفات حتى تتمكن الحاوية من استخدام /sdcard/armbat.</string>
+    <string name="old_saves_title">حفظات من قبل 0.3.0</string>
+    <string name="old_saves_detail">لهذه اللعبة حفظات من قبل Armbat 0.3.0 وأخرى أحدث. أيها تستخدم اللعبة؟ يتم الاحتفاظ بالأخرى.</string>
+    <string name="old_saves_use">الحفظات الأقدم</string>
+    <string name="old_saves_keep">الحفظات الأحدث</string>
     <string name="error_no_activity">لا يوجد Activity في البيان</string>
     <string name="error_no_dex">لا يوجد classes.dex في APK</string>
     <string name="error_not_activity">%1$s ليس Activity</string>

@@ -78,6 +78,10 @@
     <string name="error_permission">READ_PHONE_STATE अनुमति अस्वीकृत</string>
     <string name="storage_access_title">फ़ाइलों तक पहुँच</string>
     <string name="storage_access_detail">/sdcard/armbat इस्तेमाल करने के लिए सभी फ़ाइलों तक पहुँच दें।</string>
+    <string name="old_saves_title">0.3.0 से पहले के सेव</string>
+    <string name="old_saves_detail">इस गेम में Armbat 0.3.0 से पहले के और उससे नए, दोनों सेव हैं। गेम कौन से इस्तेमाल करे? बाकी सुरक्षित रहेंगे।</string>
+    <string name="old_saves_use">पुराने सेव</string>
+    <string name="old_saves_keep">नए सेव</string>
     <string name="error_no_activity">मैनिफ़ेस्ट में कोई गतिविधि नहीं</string>
     <string name="error_no_dex">APK में classes.dex नहीं है</string>
     <string name="error_not_activity">%1$s कोई गतिविधि नहीं है</string>

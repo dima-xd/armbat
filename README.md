@@ -125,6 +125,12 @@ An imported archive is stored as `<packageName>-<versionName>.apk`, for example
 deletes the previous file, so the library keeps one copy per package. An APK
 copied into the folder by hand is picked up as well.
 
+Saves from before 0.3.0 were kept elsewhere and are taken over when the game
+first starts. If it has newer saves as well, Armbat asks which ones to use and
+moves the replaced ones to `replaced-saves/` in the game's folder. A game whose
+large data is still in `files/` keeps using that folder as its external one too;
+an empty `.one-folder` file marks it.
+
 Data can be put in place before the first launch: these directories are created
 when the archive is imported, and again whenever the guest asks for one. An obb
 only has to be copied into `android/obb/<package>/`, a save into `files/` or

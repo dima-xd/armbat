@@ -78,6 +78,10 @@
     <string name="error_permission">Izin READ_PHONE_STATE ditolak</string>
     <string name="storage_access_title">Akses penyimpanan</string>
     <string name="storage_access_detail">Izinkan akses ke semua file agar kontainer dapat menggunakan /sdcard/armbat.</string>
+    <string name="old_saves_title">Simpanan sebelum 0.3.0</string>
+    <string name="old_saves_detail">Game ini punya simpanan dari sebelum Armbat 0.3.0 dan yang lebih baru. Mana yang dipakai? Yang lain tetap disimpan.</string>
+    <string name="old_saves_use">Simpanan lama</string>
+    <string name="old_saves_keep">Simpanan baru</string>
     <string name="error_no_activity">Tidak ada activity di manifest</string>
     <string name="error_no_dex">Tidak ada classes.dex di APK</string>
     <string name="error_not_activity">%1$s bukan Activity</string>

@@ -39,6 +39,9 @@ where the archive belongs:
 | External files | `<data>/external/files`, the game's `getExternalFilesDir()` |
 | Data folder | `<data>`, for an archive that starts with `files/`, `cache/` or `shared_prefs/` |
 
+A game with an empty `.one-folder` file in `<data>` has one folder for both: what
+is external lands in `<data>/files` there.
+
 "As packed" splits the archive by what it carries: an expansion file lands in
 the obb tree, while any other entry is treated as game data. The other three
 are addresses inside a game, so the game is the second half of

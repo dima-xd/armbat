@@ -81,6 +81,10 @@
     <string name="error_permission">READ_PHONE_STATE permission denied</string>
     <string name="storage_access_title">Storage access</string>
     <string name="storage_access_detail">Allow access to all files so the container can use /sdcard/armbat.</string>
+    <string name="old_saves_title">Saves from before 0.3.0</string>
+    <string name="old_saves_detail">This game has saves from before Armbat 0.3.0 and newer ones. Which ones should it use? The others are kept.</string>
+    <string name="old_saves_use">Older saves</string>
+    <string name="old_saves_keep">Newer saves</string>
     <string name="error_no_activity">No activity in the manifest</string>
     <string name="error_no_dex">No classes.dex in the APK</string>
     <string name="error_not_activity">%1$s is not an Activity</string>
