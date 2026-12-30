@@ -144,7 +144,7 @@
             android:name=".MainActivity"
             android:exported="true"
             android:launchMode="singleTop"
-            android:configChanges="orientation|screenSize|keyboardHidden"
+            android:configChanges="mcc|mnc|touchscreen|keyboard|keyboardHidden|navigation|orientation|screenLayout|uiMode|screenSize|smallestScreenSize|density|layoutDirection|colorMode|grammaticalGender|fontScale|fontWeightAdjustment|assetsPaths"
             android:theme="@style/Theme.Armbat">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
@@ -203,7 +203,7 @@
             android:launchMode="singleTask"
             android:taskAffinity="${applicationId}.guest"
             android:process=":guest"
-            android:configChanges="orientation|screenSize|keyboardHidden"
+            android:configChanges="mcc|mnc|touchscreen|keyboard|keyboardHidden|navigation|orientation|screenLayout|uiMode|screenSize|smallestScreenSize|density|layoutDirection|colorMode|grammaticalGender|fontScale|fontWeightAdjustment|assetsPaths"
             android:theme="@style/Theme.Armbat.Guest" />
 
         <!--
