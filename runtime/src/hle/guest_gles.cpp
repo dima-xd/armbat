@@ -4455,9 +4455,9 @@ bool Patch(std::string& source) {
     if (a.w <= 0.0) break;
     highp vec3 v = (rioD.xyz - a.xyz) * 0.01;
     mediump float d = dot(v, b.xyz);
-    if (d > 0.1 && d < 34.0) {
+    if (d > 0.45 && d < 34.0) {
       mediump float x = v.x * b.y - v.y * b.x, up = (v.z - d * b.z) / d, w = 0.30 + 0.17 * d, l = (x - b.w) / w, r = (x + b.w) / w;
-      sum += a.w * (exp(-l * l) + exp(-r * r)) * smoothstep(0.09, -0.03, up) * smoothstep(-1.1, -0.28, up) / (1.0 + 0.012 * d * d) * smoothstep(34.0, 18.0, d);
+      sum += a.w * (exp(-l * l) + exp(-r * r)) * smoothstep(0.09, -0.03, up) * smoothstep(-1.1, -0.28, up) / (1.0 + 0.012 * d * d) * smoothstep(34.0, 18.0, d) * smoothstep(0.45, 1.2, d);
     }
   }
   return c + (c * 3.6 + 0.035) * vec3(1.0, 0.93, 0.78) * (sum * (1.0 - 0.6 * clamp(max(c.r, max(c.g, c.b)), 0.0, 1.0)));
