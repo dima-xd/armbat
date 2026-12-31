@@ -3499,13 +3499,37 @@ class GuestLauncher(private val host: Activity) {
         if (!GuestScreen.widescreen(host)) {
             return if (landscape) long to short else short to long
         }
-        val panel = host.resources.displayMetrics
+        val (panelWidth, panelHeight) = windowSize()
+        // The game draws 1440 lines. On a smaller screen most of that is thrown away again (a 960 line handheld got 2.25 times its
+        // own pixels, 31 Dec), so the 3D picture is held at a fifth more than the screen has. Read by RioQualityApply; rio_panel_off = as before.
+        runCatching {
+            val off = java.io.File(host.filesDir, "rio_panel_off").exists()
+            val share = if (off) 1f else (minOf(panelWidth, panelHeight) * 1.2f / short).coerceIn(0.5f, 1f)
+            java.io.File(host.filesDir, "rio_panel").writeText(share.toString())
+        }
         // files/rio_aspect: another screen's shape (2.222 = a 20:9 phone, 1.333 = 4:3), to look at the interface of phones on a tablet.
         val asked = runCatching { java.io.File(host.filesDir, "rio_aspect").readText().trim().toFloat() }.getOrNull()?.takeIf { it in 1f..3f }
-        val ratio = asked ?: (maxOf(panel.widthPixels, panel.heightPixels).toFloat() /
-            minOf(panel.widthPixels, panel.heightPixels))
-        val wide = (short * ratio).toInt()
+        val ratio = asked ?: (maxOf(panelWidth, panelHeight).toFloat() / minOf(panelWidth, panelHeight))
+        val wide = Math.round(short * ratio)
         return if (landscape) wide to short else short to wide
+    }
+
+    /**
+     * The whole window, bars included. The display metrics of the resources leave the navigation bar out where the device has one, although it is
+     * hidden while a game runs: a 1280x960 handheld got the shape of 1280x912 and black strips above and below (31 Dec).
+     */
+    private fun windowSize(): Pair<Int, Int> {
+        val manager = host.getSystemService(WindowManager::class.java)
+        if (Build.VERSION.SDK_INT >= 30) {
+            val bounds = runCatching { manager?.currentWindowMetrics?.bounds }.getOrNull()
+            if (bounds != null && bounds.width() > 0 && bounds.height() > 0) return bounds.width() to bounds.height()
+        } else {
+            val real = android.util.DisplayMetrics()
+            @Suppress("DEPRECATION")
+            runCatching { manager?.defaultDisplay?.getRealMetrics(real) }
+            if (real.widthPixels > 0 && real.heightPixels > 0) return real.widthPixels to real.heightPixels
+        }
+        return host.resources.displayMetrics.let { it.widthPixels to it.heightPixels }
     }
 
     /**

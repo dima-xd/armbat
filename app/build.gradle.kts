@@ -34,8 +34,8 @@ android {
         // 10 for the small handhelds (30 Dec); what is newer is asked for by version where it is used
         minSdk = 29
         targetSdk = 36
-        versionCode = 9
-        versionName = "1.0.1"
+        versionCode = 10
+        versionName = "1.0.2"
         ndk {
             abiFilters += "arm64-v8a"
         }
