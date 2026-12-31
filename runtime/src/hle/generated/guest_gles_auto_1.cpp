@@ -5,30 +5,6 @@
 namespace armbat {
 
 void RegisterGlesGeneratedFunctionsPart1(HleRegistry& registry) {
-    registry.Add("glCoverFillPathNV", [](HleCall& call) {
-        using Fn = void (*)(unsigned int, unsigned int);
-        static const Fn function = GlExtension<Fn>("glCoverFillPathNV");
-        if (function == nullptr) {
-            return;
-        }
-        function(call.Arg(0), static_cast<unsigned int>(call.Arg(1)));
-    });
-    registry.Add("glCoverStrokePathNV", [](HleCall& call) {
-        using Fn = void (*)(unsigned int, unsigned int);
-        static const Fn function = GlExtension<Fn>("glCoverStrokePathNV");
-        if (function == nullptr) {
-            return;
-        }
-        function(call.Arg(0), static_cast<unsigned int>(call.Arg(1)));
-    });
-    registry.Add("glCoverageMaskNV", [](HleCall& call) {
-        using Fn = void (*)(unsigned char);
-        static const Fn function = GlExtension<Fn>("glCoverageMaskNV");
-        if (function == nullptr) {
-            return;
-        }
-        function(static_cast<unsigned char>(call.Arg(0)));
-    });
     registry.Add("glCoverageModulationNV", [](HleCall& call) {
         using Fn = void (*)(unsigned int);
         static const Fn function = GlExtension<Fn>("glCoverageModulationNV");
@@ -736,6 +712,22 @@ void RegisterGlesGeneratedFunctionsPart1(HleRegistry& registry) {
     registry.Add("glFinish", [](HleCall& call) {
         using Fn = void (*)();
         static const Fn function = Gl<Fn>("glFinish");
+        if (function == nullptr) {
+            return;
+        }
+        function();
+    });
+    registry.Add("glFinishFenceNV", [](HleCall& call) {
+        using Fn = void (*)(unsigned int);
+        static const Fn function = GlExtension<Fn>("glFinishFenceNV");
+        if (function == nullptr) {
+            return;
+        }
+        function(call.Arg(0));
+    });
+    registry.Add("glFlush", [](HleCall& call) {
+        using Fn = void (*)();
+        static const Fn function = Gl<Fn>("glFlush");
         if (function == nullptr) {
             return;
         }

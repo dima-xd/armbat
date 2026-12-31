@@ -159,14 +159,6 @@ void RegisterGlesGeneratedFunctionsPart0(HleRegistry& registry) {
         }
         function(call.Arg(0));
     });
-    registry.Add("glBindRenderbuffer", [](HleCall& call) {
-        using Fn = void (*)(unsigned int, unsigned int);
-        static const Fn function = Gl<Fn>("glBindRenderbuffer");
-        if (function == nullptr) {
-            return;
-        }
-        function(static_cast<unsigned int>(call.Arg(0)), call.Arg(1));
-    });
     registry.Add("glBindSampler", [](HleCall& call) {
         using Fn = void (*)(unsigned int, unsigned int);
         static const Fn function = Gl<Fn>("glBindSampler");
@@ -255,22 +247,6 @@ void RegisterGlesGeneratedFunctionsPart0(HleRegistry& registry) {
         }
         function(FloatArg(call, 0), FloatArg(call, 1), FloatArg(call, 2), FloatArg(call, 3));
     });
-    registry.Add("glBlendEquation", [](HleCall& call) {
-        using Fn = void (*)(unsigned int);
-        static const Fn function = Gl<Fn>("glBlendEquation");
-        if (function == nullptr) {
-            return;
-        }
-        function(static_cast<unsigned int>(call.Arg(0)));
-    });
-    registry.Add("glBlendEquationSeparate", [](HleCall& call) {
-        using Fn = void (*)(unsigned int, unsigned int);
-        static const Fn function = Gl<Fn>("glBlendEquationSeparate");
-        if (function == nullptr) {
-            return;
-        }
-        function(static_cast<unsigned int>(call.Arg(0)), static_cast<unsigned int>(call.Arg(1)));
-    });
     registry.Add("glBlendEquationSeparatei", [](HleCall& call) {
         using Fn = void (*)(unsigned int, unsigned int, unsigned int);
         static const Fn function = Gl<Fn>("glBlendEquationSeparatei");
@@ -326,14 +302,6 @@ void RegisterGlesGeneratedFunctionsPart0(HleRegistry& registry) {
             return;
         }
         function(static_cast<unsigned int>(call.Arg(0)), static_cast<unsigned int>(call.Arg(1)));
-    });
-    registry.Add("glBlendFuncSeparate", [](HleCall& call) {
-        using Fn = void (*)(unsigned int, unsigned int, unsigned int, unsigned int);
-        static const Fn function = Gl<Fn>("glBlendFuncSeparate");
-        if (function == nullptr) {
-            return;
-        }
-        function(static_cast<unsigned int>(call.Arg(0)), static_cast<unsigned int>(call.Arg(1)), static_cast<unsigned int>(call.Arg(2)), static_cast<unsigned int>(call.Arg(3)));
     });
     registry.Add("glBlendFuncSeparatei", [](HleCall& call) {
         using Fn = void (*)(unsigned int, unsigned int, unsigned int, unsigned int, unsigned int);
@@ -430,15 +398,6 @@ void RegisterGlesGeneratedFunctionsPart0(HleRegistry& registry) {
             return;
         }
         function(static_cast<int>(call.Arg(0)), static_cast<int>(call.Arg(1)), static_cast<int>(call.Arg(2)), static_cast<int>(call.Arg(3)), static_cast<int>(call.Arg(4)), static_cast<int>(call.Arg(5)), static_cast<int>(call.Arg(6)), static_cast<int>(call.Arg(7)), static_cast<unsigned int>(call.Arg(8)), static_cast<unsigned int>(call.Arg(9)));
-    });
-    registry.Add("glCheckFramebufferStatus", [](HleCall& call) {
-        using Fn = unsigned int (*)(unsigned int);
-        static const Fn function = Gl<Fn>("glCheckFramebufferStatus");
-        if (function == nullptr) {
-            call.Return(0);
-            return;
-        }
-        call.Return(static_cast<std::uint32_t>(function(static_cast<unsigned int>(call.Arg(0)))));
     });
     registry.Add("glClear", [](HleCall& call) {
         using Fn = void (*)(unsigned int);
@@ -748,6 +707,30 @@ void RegisterGlesGeneratedFunctionsPart0(HleRegistry& registry) {
             return;
         }
         function(call.Arg(0), call.Arg(1), static_cast<int>(call.Arg(2)), static_cast<int>(call.Arg(3)));
+    });
+    registry.Add("glCoverFillPathNV", [](HleCall& call) {
+        using Fn = void (*)(unsigned int, unsigned int);
+        static const Fn function = GlExtension<Fn>("glCoverFillPathNV");
+        if (function == nullptr) {
+            return;
+        }
+        function(call.Arg(0), static_cast<unsigned int>(call.Arg(1)));
+    });
+    registry.Add("glCoverStrokePathNV", [](HleCall& call) {
+        using Fn = void (*)(unsigned int, unsigned int);
+        static const Fn function = GlExtension<Fn>("glCoverStrokePathNV");
+        if (function == nullptr) {
+            return;
+        }
+        function(call.Arg(0), static_cast<unsigned int>(call.Arg(1)));
+    });
+    registry.Add("glCoverageMaskNV", [](HleCall& call) {
+        using Fn = void (*)(unsigned char);
+        static const Fn function = GlExtension<Fn>("glCoverageMaskNV");
+        if (function == nullptr) {
+            return;
+        }
+        function(static_cast<unsigned char>(call.Arg(0)));
     });
 }
 

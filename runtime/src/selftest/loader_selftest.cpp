@@ -148,7 +148,7 @@ SuiteReport RunLoaderSelftest() {
                                            : "missing: " + missing_blend_oes);
     const std::string missing_host = MissingHostExtensionCalls();
     report.Check("gles.extension_host_calls", missing_host.empty(),
-                 missing_host.empty() ? "the host has the blend and mipmap functions of both contexts"
+                 missing_host.empty() ? "the host has the OES and core functions of both contexts"
                                       : "missing on the host: " + missing_host);
 
     hle.Add("__armbat_probe_missing", [](HleCall& call) { call.Return(0); });

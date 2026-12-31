@@ -14,6 +14,7 @@
 #include <set>
 #include <string>
 #include <string_view>
+#include <type_traits>
 #include <unordered_map>
 #include <vector>
 
@@ -866,6 +867,42 @@ constexpr ExtensionCall kBlendEquation = {"glBlendEquationOES", "glBlendEquation
 constexpr ExtensionCall kBlendEquationSeparate = {"glBlendEquationSeparateOES",
                                                   "glBlendEquationSeparate",
                                                   "GL_OES_blend_equation_separate"};
+constexpr ExtensionCall kGenFramebuffers = {"glGenFramebuffersOES", "glGenFramebuffers",
+                                            "GL_OES_framebuffer_object"};
+constexpr ExtensionCall kDeleteFramebuffers = {"glDeleteFramebuffersOES",
+                                               "glDeleteFramebuffers",
+                                               "GL_OES_framebuffer_object"};
+constexpr ExtensionCall kBindFramebuffer = {"glBindFramebufferOES", "glBindFramebuffer",
+                                            "GL_OES_framebuffer_object"};
+constexpr ExtensionCall kIsFramebuffer = {"glIsFramebufferOES", "glIsFramebuffer",
+                                          "GL_OES_framebuffer_object"};
+constexpr ExtensionCall kCheckFramebufferStatus = {"glCheckFramebufferStatusOES",
+                                                   "glCheckFramebufferStatus",
+                                                   "GL_OES_framebuffer_object"};
+constexpr ExtensionCall kFramebufferTexture2D = {"glFramebufferTexture2DOES",
+                                                 "glFramebufferTexture2D",
+                                                 "GL_OES_framebuffer_object"};
+constexpr ExtensionCall kFramebufferRenderbuffer = {"glFramebufferRenderbufferOES",
+                                                    "glFramebufferRenderbuffer",
+                                                    "GL_OES_framebuffer_object"};
+constexpr ExtensionCall kGenRenderbuffers = {"glGenRenderbuffersOES", "glGenRenderbuffers",
+                                             "GL_OES_framebuffer_object"};
+constexpr ExtensionCall kDeleteRenderbuffers = {"glDeleteRenderbuffersOES",
+                                                "glDeleteRenderbuffers",
+                                                "GL_OES_framebuffer_object"};
+constexpr ExtensionCall kBindRenderbuffer = {"glBindRenderbufferOES", "glBindRenderbuffer",
+                                             "GL_OES_framebuffer_object"};
+constexpr ExtensionCall kIsRenderbuffer = {"glIsRenderbufferOES", "glIsRenderbuffer",
+                                           "GL_OES_framebuffer_object"};
+constexpr ExtensionCall kRenderbufferStorage = {"glRenderbufferStorageOES",
+                                                "glRenderbufferStorage",
+                                                "GL_OES_framebuffer_object"};
+constexpr ExtensionCall kGetFramebufferAttachmentParameteriv = {
+    "glGetFramebufferAttachmentParameterivOES", "glGetFramebufferAttachmentParameteriv",
+    "GL_OES_framebuffer_object"};
+constexpr ExtensionCall kGetRenderbufferParameteriv = {
+    "glGetRenderbufferParameterivOES", "glGetRenderbufferParameteriv",
+    "GL_OES_framebuffer_object"};
 
 // A driver error the container caused itself, held until the guest asks. Objects
 // of this live in GlesState, one per context, because the host error state is per
@@ -977,20 +1014,28 @@ public:
           extension_(call.extension) {}
 
     template <typename... Arguments>
-    void operator()(PendingGlError& pending, Arguments... arguments) const {
+    auto operator()(PendingGlError& pending, Arguments... arguments) const
+        -> std::invoke_result_t<Function, Arguments...> {
+        using Result = std::invoke_result_t<Function, Arguments...>;
         const bool legacy = CurrentContextVersion() == 1;
         if (legacy && !DriverHasExtension(extension_)) {
             StashHostError(pending);
             PushGlError(pending, 0x0502u /* GL_INVALID_OPERATION */);
-            return;
+            if constexpr (std::is_void_v<Result>) {
+                return;
+            } else {
+                return Result{};
+            }
         }
         const Function function = legacy ? legacy_ : core_;
         if (function != nullptr) {
-            function(arguments...);
-            return;
+            return function(arguments...);
         }
         StashHostError(pending);
         PushGlError(pending, 0x0502u /* GL_INVALID_OPERATION */);
+        if constexpr (!std::is_void_v<Result>) {
+            return Result{};
+        }
     }
 
 private:
@@ -2455,8 +2500,8 @@ constexpr SafeExtension kCoreExtensions[] = {
     {"GL_OES_vertex_half_float", 3},
 };
 
-// A name the guest must not hear, and the highest context version it is hidden
-// on (`max_version` 0 = everywhere it would otherwise appear).
+// A name the guest must not hear, and the highest context version that may see
+// it (`max_version` 0 = hidden on every version).
 struct WithheldExtension {
     const char* name;
     int max_version;
@@ -3001,7 +3046,7 @@ std::vector<std::string> AdvertisedExtensions() {
             if (std::strcmp(entry.name, name) != 0) {
                 continue;
             }
-            return entry.max_version == 0 || version <= entry.max_version;
+            return entry.max_version == 0 || version > entry.max_version;
         }
         return false;
     };
@@ -3421,8 +3466,13 @@ void MatchUniformPrecision(unsigned int program, void (*link)(unsigned int)) {
 
 std::string MissingHostExtensionCalls() {
     std::string missing;
-    for (const ExtensionCall& call :
-         {kGenerateMipmap, kBlendFuncSeparate, kBlendEquation, kBlendEquationSeparate}) {
+    for (const ExtensionCall& call : {
+             kGenerateMipmap, kBlendFuncSeparate, kBlendEquation, kBlendEquationSeparate,
+             kGenFramebuffers, kDeleteFramebuffers, kBindFramebuffer, kIsFramebuffer,
+             kCheckFramebufferStatus, kFramebufferTexture2D, kFramebufferRenderbuffer,
+             kGenRenderbuffers, kDeleteRenderbuffers, kBindRenderbuffer, kIsRenderbuffer,
+             kRenderbufferStorage, kGetFramebufferAttachmentParameteriv,
+             kGetRenderbufferParameteriv}) {
         if (Gl1ExtensionSymbol(call.oes) == nullptr) {
             missing += std::string(missing.empty() ? "" : ", ") + call.oes;
         }
@@ -4127,183 +4177,208 @@ void RegisterGlesFunctions(HleRegistry& registry) {
     registry.Add("glFlushMappedBufferRange", flush_mapped_range);
     registry.Add("glFlushMappedBufferRangeEXT", flush_mapped_range);
 
-    // ---- GL_OES_framebuffer_object (GLES 1.x extension) -------------------
-    // These names must go through libGLESv1_CM.so: the guest can be running an
-    // ES 1.x context, where the OES extension is the API and the GLES 2.0 core
-    // entry points are not a valid substitute. Keep the same guest-buffer
-    // checks as the core handlers above before passing pointers to the driver.
-    registry.Add("glGenFramebuffersOES", [](HleCall& call) {
-        const GuestArena::ReadLease call_lock = call.LockForRead();
-        static const auto function =
-            Gl1<void (*)(int, unsigned int*)>("glGenFramebuffersOES");
-        if (function == nullptr) {
-            return;
-        }
-        const int count = static_cast<int>(call.Arg(0));
-        if (count < 0 || count > 65536) {
-            return;
-        }
-        const std::size_t length = static_cast<std::size_t>(count) * sizeof(unsigned int);
-        const Buffer out = GuestBuffer(call, call.Arg(1), length);
-        if (!RequireArray("glGenFramebuffersOES", call.Arg(1), out, length, count)) {
-            return;
-        }
-        function(count, static_cast<unsigned int*>(out.bytes));
-    });
-    registry.Add("glDeleteFramebuffersOES", [](HleCall& call) {
-        const GuestArena::ReadLease call_lock = call.LockForRead();
-        static const auto function =
-            Gl1<void (*)(int, const unsigned int*)>("glDeleteFramebuffersOES");
-        if (function == nullptr) {
-            return;
-        }
-        const int count = static_cast<int>(call.Arg(0));
-        if (count < 0 || count > 65536) {
-            return;
-        }
-        const std::size_t length = static_cast<std::size_t>(count) * sizeof(unsigned int);
-        const Buffer names = GuestBuffer(call, call.Arg(1), length);
-        if (!RequireArray("glDeleteFramebuffersOES", call.Arg(1), names, length, count)) {
-            return;
-        }
-        function(count, static_cast<const unsigned int*>(names.bytes));
-    });
-    registry.Add("glBindFramebufferOES", [](HleCall& call) {
-        static const auto function =
-            Gl1<void (*)(unsigned int, unsigned int)>("glBindFramebufferOES");
-        if (function != nullptr) function(call.Arg(0), call.Arg(1));
-	});
-    registry.Add("glIsFramebufferOES", [](HleCall& call) {
-        static const auto function = Gl1<unsigned char (*)(unsigned int)>("glIsFramebufferOES");
-        call.Return(function != nullptr ? function(call.Arg(0)) : 0);
-    });
-    registry.Add("glCheckFramebufferStatusOES", [](HleCall& call) {
-        static const auto function =
-            Gl1<unsigned int (*)(unsigned int)>("glCheckFramebufferStatusOES");
-        call.Return(function != nullptr ? function(call.Arg(0)) : 0);
-    });
-    registry.Add("glFramebufferTexture2DOES", [](HleCall& call) {
-        static const auto function =
-            Gl1<void (*)(unsigned int, unsigned int, unsigned int, unsigned int, int)>(
-                "glFramebufferTexture2DOES");
-        if (function != nullptr) {
-            function(call.Arg(0), call.Arg(1), call.Arg(2), call.Arg(3),
-                     static_cast<int>(call.Arg(4)));
-        }
-    });
-    registry.Add("glFramebufferRenderbufferOES", [](HleCall& call) {
-        static const auto function =
-            Gl1<void (*)(unsigned int, unsigned int, unsigned int, unsigned int)>(
-                "glFramebufferRenderbufferOES");
-        if (function != nullptr) {
-            function(call.Arg(0), call.Arg(1), call.Arg(2), call.Arg(3));
-        }
-    });
-    registry.Add("glGenRenderbuffersOES", [](HleCall& call) {
-        const GuestArena::ReadLease call_lock = call.LockForRead();
-        static const auto function =
-            Gl1<void (*)(int, unsigned int*)>("glGenRenderbuffersOES");
-        if (function == nullptr) {
-            return;
-        }
-        const int count = static_cast<int>(call.Arg(0));
-        if (count < 0 || count > 65536) {
-            return;
-        }
-        const std::size_t length = static_cast<std::size_t>(count) * sizeof(unsigned int);
-        const Buffer out = GuestBuffer(call, call.Arg(1), length);
-        if (!RequireArray("glGenRenderbuffersOES", call.Arg(1), out, length, count)) {
-            return;
-        }
-        function(count, static_cast<unsigned int*>(out.bytes));
-    });
-    registry.Add("glDeleteRenderbuffersOES", [](HleCall& call) {
-        const GuestArena::ReadLease call_lock = call.LockForRead();
-        static const auto function =
-            Gl1<void (*)(int, const unsigned int*)>("glDeleteRenderbuffersOES");
-        if (function == nullptr) {
-            return;
-        }
-        const int count = static_cast<int>(call.Arg(0));
-        if (count < 0 || count > 65536) {
-            return;
-        }
-        const std::size_t length = static_cast<std::size_t>(count) * sizeof(unsigned int);
-        const Buffer names = GuestBuffer(call, call.Arg(1), length);
-        if (!RequireArray("glDeleteRenderbuffersOES", call.Arg(1), names, length, count)) {
-            return;
-        }
-        function(count, static_cast<const unsigned int*>(names.bytes));
-    });
-    registry.Add("glBindRenderbufferOES", [](HleCall& call) {
-        static const auto function =
-            Gl1<void (*)(unsigned int, unsigned int)>("glBindRenderbufferOES");
-        if (function != nullptr) function(call.Arg(0), call.Arg(1));
-    });
-    registry.Add("glIsRenderbufferOES", [](HleCall& call) {
-        static const auto function =
-            Gl1<unsigned char (*)(unsigned int)>("glIsRenderbufferOES");
-        call.Return(function != nullptr ? function(call.Arg(0)) : 0);
-    });
-    registry.Add("glRenderbufferStorageOES", [](HleCall& call) {
-        static const auto function =
-            Gl1<void (*)(unsigned int, unsigned int, int, int)>("glRenderbufferStorageOES");
-        if (function != nullptr) {
-            function(call.Arg(0), call.Arg(1), static_cast<int>(call.Arg(2)),
-                     static_cast<int>(call.Arg(3)));
-        }
-    });
-    registry.Add("glGetFramebufferAttachmentParameterivOES", [](HleCall& call) {
-        const GuestArena::ReadLease call_lock = call.LockForRead();
-        static const auto function =
-            Gl1<void (*)(unsigned int, unsigned int, unsigned int, int*)>(
-                "glGetFramebufferAttachmentParameterivOES");
-        if (function == nullptr) {
-            return;
-        }
-        int* out = reinterpret_cast<int*>(call.Mapped(call.Arg(3), sizeof(int)));
-        if (out == nullptr) {
-            RejectBuffer("glGetFramebufferAttachmentParameterivOES", call.Arg(3), sizeof(int));
-            return;
-        }
-        function(call.Arg(0), call.Arg(1), call.Arg(2), out);
-    });
-    registry.Add("glGetRenderbufferParameterivOES", [](HleCall& call) {
-        const GuestArena::ReadLease call_lock = call.LockForRead();
-        static const auto function =
-            Gl1<void (*)(unsigned int, unsigned int, int*)>("glGetRenderbufferParameterivOES");
-        if (function == nullptr) {
-            return;
-        }
-        int* out = reinterpret_cast<int*>(call.Mapped(call.Arg(2), sizeof(int)));
-        if (out == nullptr) {
-            RejectBuffer("glGetRenderbufferParameterivOES", call.Arg(2), sizeof(int));
-            return;
-        }
-        function(call.Arg(0), call.Arg(1), out);
-    });
-    registry.Add("glGenerateMipmapOES", [state](HleCall& call) {
-        static const HostExtension<void (*)(unsigned int)> function(kGenerateMipmap);
-        function(state->pending_error, call.Arg(0));
-    });
+    // ---- GL_OES_framebuffer_object and its core GLES 2.0 names -------------
+    // The same operation has an OES name in a 1.x context and a core name in
+    // later ones; HostExtension picks the entry point that context actually has.
+    for (const char* name : {"glGenFramebuffersOES", "glGenFramebuffers"}) {
+        registry.Add(name, [state, name](HleCall& call) {
+            const GuestArena::ReadLease call_lock = call.LockForRead();
+            static const HostExtension<void (*)(int, unsigned int*)> function(
+                kGenFramebuffers);
+            const int count = static_cast<int>(call.Arg(0));
+            if (count < 0 || count > 65536) {
+                return;
+            }
+            const std::size_t length =
+                static_cast<std::size_t>(count) * sizeof(unsigned int);
+            const Buffer out = GuestBuffer(call, call.Arg(1), length);
+            if (!RequireArray(name, call.Arg(1), out, length, count)) {
+                return;
+            }
+            function(state->pending_error, count, static_cast<unsigned int*>(out.bytes));
+        });
+    }
+    for (const char* name : {"glDeleteFramebuffersOES", "glDeleteFramebuffers"}) {
+        registry.Add(name, [state, name](HleCall& call) {
+            const GuestArena::ReadLease call_lock = call.LockForRead();
+            static const HostExtension<void (*)(int, const unsigned int*)> function(
+                kDeleteFramebuffers);
+            const int count = static_cast<int>(call.Arg(0));
+            if (count < 0 || count > 65536) {
+                return;
+            }
+            const std::size_t length =
+                static_cast<std::size_t>(count) * sizeof(unsigned int);
+            const Buffer names = GuestBuffer(call, call.Arg(1), length);
+            if (!RequireArray(name, call.Arg(1), names, length, count)) {
+                return;
+            }
+            function(state->pending_error, count,
+                     static_cast<const unsigned int*>(names.bytes));
+        });
+    }
+    for (const char* name : {"glBindFramebufferOES", "glBindFramebuffer"}) {
+        registry.Add(name, [state](HleCall& call) {
+            static const HostExtension<void (*)(unsigned int, unsigned int)> function(
+                kBindFramebuffer);
+            // The window may be an offscreen frame the container interposes.
+            function(state->pending_error, call.Arg(0), image::FramebufferFor(call.Arg(1)));
+        });
+    }
+    for (const char* name : {"glIsFramebufferOES", "glIsFramebuffer"}) {
+        registry.Add(name, [state](HleCall& call) {
+            static const HostExtension<unsigned char (*)(unsigned int)> function(
+                kIsFramebuffer);
+            call.Return(function(state->pending_error, call.Arg(0)));
+        });
+    }
+    for (const char* name :
+         {"glCheckFramebufferStatusOES", "glCheckFramebufferStatus"}) {
+        registry.Add(name, [state](HleCall& call) {
+            static const HostExtension<unsigned int (*)(unsigned int)> function(
+                kCheckFramebufferStatus);
+            call.Return(function(state->pending_error, call.Arg(0)));
+        });
+    }
+    for (const char* name : {"glFramebufferTexture2DOES", "glFramebufferTexture2D"}) {
+        registry.Add(name, [state](HleCall& call) {
+            static const HostExtension<void (*)(unsigned int, unsigned int, unsigned int,
+                                                unsigned int, int)>
+                function(kFramebufferTexture2D);
+            function(state->pending_error, call.Arg(0), call.Arg(1), call.Arg(2),
+                     call.Arg(3), static_cast<int>(call.Arg(4)));
+        });
+    }
+    for (const char* name :
+         {"glFramebufferRenderbufferOES", "glFramebufferRenderbuffer"}) {
+        registry.Add(name, [state](HleCall& call) {
+            static const HostExtension<void (*)(unsigned int, unsigned int, unsigned int,
+                                                unsigned int)>
+                function(kFramebufferRenderbuffer);
+            function(state->pending_error, call.Arg(0), call.Arg(1), call.Arg(2),
+                     call.Arg(3));
+        });
+    }
+    for (const char* name : {"glGenRenderbuffersOES", "glGenRenderbuffers"}) {
+        registry.Add(name, [state, name](HleCall& call) {
+            const GuestArena::ReadLease call_lock = call.LockForRead();
+            static const HostExtension<void (*)(int, unsigned int*)> function(
+                kGenRenderbuffers);
+            const int count = static_cast<int>(call.Arg(0));
+            if (count < 0 || count > 65536) {
+                return;
+            }
+            const std::size_t length =
+                static_cast<std::size_t>(count) * sizeof(unsigned int);
+            const Buffer out = GuestBuffer(call, call.Arg(1), length);
+            if (!RequireArray(name, call.Arg(1), out, length, count)) {
+                return;
+            }
+            function(state->pending_error, count, static_cast<unsigned int*>(out.bytes));
+        });
+    }
+    for (const char* name : {"glDeleteRenderbuffersOES", "glDeleteRenderbuffers"}) {
+        registry.Add(name, [state, name](HleCall& call) {
+            const GuestArena::ReadLease call_lock = call.LockForRead();
+            static const HostExtension<void (*)(int, const unsigned int*)> function(
+                kDeleteRenderbuffers);
+            const int count = static_cast<int>(call.Arg(0));
+            if (count < 0 || count > 65536) {
+                return;
+            }
+            const std::size_t length =
+                static_cast<std::size_t>(count) * sizeof(unsigned int);
+            const Buffer names = GuestBuffer(call, call.Arg(1), length);
+            if (!RequireArray(name, call.Arg(1), names, length, count)) {
+                return;
+            }
+            function(state->pending_error, count,
+                     static_cast<const unsigned int*>(names.bytes));
+        });
+    }
+    for (const char* name : {"glBindRenderbufferOES", "glBindRenderbuffer"}) {
+        registry.Add(name, [state](HleCall& call) {
+            static const HostExtension<void (*)(unsigned int, unsigned int)> function(
+                kBindRenderbuffer);
+            function(state->pending_error, call.Arg(0), call.Arg(1));
+        });
+    }
+    for (const char* name : {"glIsRenderbufferOES", "glIsRenderbuffer"}) {
+        registry.Add(name, [state](HleCall& call) {
+            static const HostExtension<unsigned char (*)(unsigned int)> function(
+                kIsRenderbuffer);
+            call.Return(function(state->pending_error, call.Arg(0)));
+        });
+    }
+    for (const char* name : {"glRenderbufferStorageOES", "glRenderbufferStorage"}) {
+        registry.Add(name, [state](HleCall& call) {
+            static const HostExtension<void (*)(unsigned int, unsigned int, int, int)>
+                function(kRenderbufferStorage);
+            function(state->pending_error, call.Arg(0), call.Arg(1),
+                     static_cast<int>(call.Arg(2)), static_cast<int>(call.Arg(3)));
+        });
+    }
+    for (const char* name : {"glGetFramebufferAttachmentParameterivOES",
+                             "glGetFramebufferAttachmentParameteriv"}) {
+        registry.Add(name, [state, name](HleCall& call) {
+            const GuestArena::ReadLease call_lock = call.LockForRead();
+            static const HostExtension<void (*)(unsigned int, unsigned int, unsigned int,
+                                                int*)>
+                function(kGetFramebufferAttachmentParameteriv);
+            int* out = reinterpret_cast<int*>(call.Mapped(call.Arg(3), sizeof(int)));
+            if (out == nullptr) {
+                RejectBuffer(name, call.Arg(3), sizeof(int));
+                return;
+            }
+            function(state->pending_error, call.Arg(0), call.Arg(1), call.Arg(2), out);
+        });
+    }
+    for (const char* name :
+         {"glGetRenderbufferParameterivOES", "glGetRenderbufferParameteriv"}) {
+        registry.Add(name, [state, name](HleCall& call) {
+            const GuestArena::ReadLease call_lock = call.LockForRead();
+            static const HostExtension<void (*)(unsigned int, unsigned int, int*)> function(
+                kGetRenderbufferParameteriv);
+            int* out = reinterpret_cast<int*>(call.Mapped(call.Arg(2), sizeof(int)));
+            if (out == nullptr) {
+                RejectBuffer(name, call.Arg(2), sizeof(int));
+                return;
+            }
+            function(state->pending_error, call.Arg(0), call.Arg(1), out);
+        });
+    }
+    for (const char* name : {"glGenerateMipmapOES", "glGenerateMipmap"}) {
+        registry.Add(name, [state](HleCall& call) {
+            static const HostExtension<void (*)(unsigned int)> function(kGenerateMipmap);
+            function(state->pending_error, call.Arg(0));
+        });
+    }
 
     // Blend state beyond glBlendFunc is an extension on GLES 1.x, so its names
     // differ from the ES 2 ones.
-    registry.Add("glBlendFuncSeparateOES", [state](HleCall& call) {
-        static const HostExtension<void (*)(unsigned int, unsigned int, unsigned int,
-                                            unsigned int)>
-            function(kBlendFuncSeparate);
-        function(state->pending_error, call.Arg(0), call.Arg(1), call.Arg(2), call.Arg(3));
-    });
-    registry.Add("glBlendEquationOES", [state](HleCall& call) {
-        static const HostExtension<void (*)(unsigned int)> function(kBlendEquation);
-        function(state->pending_error, call.Arg(0));
-    });
-    registry.Add("glBlendEquationSeparateOES", [state](HleCall& call) {
-        static const HostExtension<void (*)(unsigned int, unsigned int)> function(
-            kBlendEquationSeparate);
-        function(state->pending_error, call.Arg(0), call.Arg(1));
-    });
+    for (const char* name : {"glBlendFuncSeparateOES", "glBlendFuncSeparate"}) {
+        registry.Add(name, [state](HleCall& call) {
+            static const HostExtension<void (*)(unsigned int, unsigned int, unsigned int,
+                                                unsigned int)>
+                function(kBlendFuncSeparate);
+            function(state->pending_error, call.Arg(0), call.Arg(1), call.Arg(2),
+                     call.Arg(3));
+        });
+    }
+    for (const char* name : {"glBlendEquationOES", "glBlendEquation"}) {
+        registry.Add(name, [state](HleCall& call) {
+            static const HostExtension<void (*)(unsigned int)> function(kBlendEquation);
+            function(state->pending_error, call.Arg(0));
+        });
+    }
+    for (const char* name :
+         {"glBlendEquationSeparateOES", "glBlendEquationSeparate"}) {
+        registry.Add(name, [state](HleCall& call) {
+            static const HostExtension<void (*)(unsigned int, unsigned int)> function(
+                kBlendEquationSeparate);
+            function(state->pending_error, call.Arg(0), call.Arg(1));
+        });
+    }
 
 
     // ---- shaders and programs ---------------------------------------------
@@ -6530,91 +6605,6 @@ void RegisterGlesFunctions(HleRegistry& registry) {
         }
     });
 
-    // ---- framebuffer objects (core in GLES 2.0) ---------------------------
-
-    registry.Add("glGenFramebuffers", [](HleCall& call) {
-        const GuestArena::ReadLease call_lock = call.LockForRead();
-        static const auto function =
-            Gl<void (*)(int, unsigned int*)>("glGenFramebuffers");
-        if (function == nullptr) {
-            return;
-        }
-        const int count = static_cast<int>(call.Arg(0));
-        if (count < 0 || count > 65536) {
-            return;
-        }
-        const std::size_t length = static_cast<std::size_t>(count) * sizeof(unsigned int);
-        const Buffer out = GuestBuffer(call, call.Arg(1), length);
-        if (!RequireArray("glGenFramebuffers", call.Arg(1), out, length, count)) {
-            return;
-        }
-        function(count, static_cast<unsigned int*>(out.bytes));
-    });
-    registry.Add("glDeleteFramebuffers", [](HleCall& call) {
-        const GuestArena::ReadLease call_lock = call.LockForRead();
-        static const auto function =
-            Gl<void (*)(int, const unsigned int*)>("glDeleteFramebuffers");
-        if (function == nullptr) {
-            return;
-        }
-        const int count = static_cast<int>(call.Arg(0));
-        if (count < 0 || count > 65536) {
-            return;
-        }
-        const std::size_t length = static_cast<std::size_t>(count) * sizeof(unsigned int);
-        const Buffer names = GuestBuffer(call, call.Arg(1), length);
-        if (!RequireArray("glDeleteFramebuffers", call.Arg(1), names, length, count)) {
-            return;
-        }
-        function(count, static_cast<const unsigned int*>(names.bytes));
-    });
-    registry.Add("glBindFramebuffer", [](HleCall& call) {
-        static const auto function =
-            Gl<void (*)(unsigned int, unsigned int)>("glBindFramebuffer");
-        if (function == nullptr) {
-            return;
-        }
-        // The window may be an offscreen frame the container interposes so the
-        // finished picture can be sharpened on its way to the panel. The guest
-        // asked for its window and gets it; only the id underneath differs.
-        function(call.Arg(0), image::FramebufferFor(call.Arg(1)));
-    });
-    registry.Add("glGenRenderbuffers", [](HleCall& call) {
-        const GuestArena::ReadLease call_lock = call.LockForRead();
-        static const auto function =
-            Gl<void (*)(int, unsigned int*)>("glGenRenderbuffers");
-        if (function == nullptr) {
-            return;
-        }
-        const int count = static_cast<int>(call.Arg(0));
-        if (count < 0 || count > 65536) {
-            return;
-        }
-        const std::size_t length = static_cast<std::size_t>(count) * sizeof(unsigned int);
-        const Buffer out = GuestBuffer(call, call.Arg(1), length);
-        if (!RequireArray("glGenRenderbuffers", call.Arg(1), out, length, count)) {
-            return;
-        }
-        function(count, static_cast<unsigned int*>(out.bytes));
-    });
-    registry.Add("glDeleteRenderbuffers", [](HleCall& call) {
-        const GuestArena::ReadLease call_lock = call.LockForRead();
-        static const auto function =
-            Gl<void (*)(int, const unsigned int*)>("glDeleteRenderbuffers");
-        if (function == nullptr) {
-            return;
-        }
-        const int count = static_cast<int>(call.Arg(0));
-        if (count < 0 || count > 65536) {
-            return;
-        }
-        const std::size_t length = static_cast<std::size_t>(count) * sizeof(unsigned int);
-        const Buffer names = GuestBuffer(call, call.Arg(1), length);
-        if (!RequireArray("glDeleteRenderbuffers", call.Arg(1), names, length, count)) {
-            return;
-        }
-        function(count, static_cast<const unsigned int*>(names.bytes));
-    });
     // ES 3's object factories all share one shape: a count and a guest array of
     // GLuint names the driver fills. The names are the only thing that crosses
     // the boundary, so the handler validates the range and hands the arena
@@ -6749,36 +6739,6 @@ void RegisterGlesFunctions(HleRegistry& registry) {
         function(call.Arg(0), call.Arg(1), size, length, elements, type,
                  static_cast<char*>(name.bytes));
     });
-    registry.Add("glGetFramebufferAttachmentParameteriv", [](HleCall& call) {
-        const GuestArena::ReadLease call_lock = call.LockForRead();
-        static const auto function =
-            Gl<void (*)(unsigned int, unsigned int, unsigned int, int*)>(
-                "glGetFramebufferAttachmentParameteriv");
-        if (function == nullptr) {
-            return;
-        }
-        int* out = reinterpret_cast<int*>(call.Mapped(call.Arg(3), sizeof(int)));
-        if (out == nullptr) {
-            RejectBuffer("glGetFramebufferAttachmentParameteriv", call.Arg(3), sizeof(int));
-            return;
-        }
-        function(call.Arg(0), call.Arg(1), call.Arg(2), out);
-    });
-    registry.Add("glGetRenderbufferParameteriv", [](HleCall& call) {
-        const GuestArena::ReadLease call_lock = call.LockForRead();
-        static const auto function =
-            Gl<void (*)(unsigned int, unsigned int, int*)>("glGetRenderbufferParameteriv");
-        if (function == nullptr) {
-            return;
-        }
-        int* out = reinterpret_cast<int*>(call.Mapped(call.Arg(2), sizeof(int)));
-        if (out == nullptr) {
-            RejectBuffer("glGetRenderbufferParameteriv", call.Arg(2), sizeof(int));
-            return;
-        }
-        function(call.Arg(0), call.Arg(1), out);
-    });
-
     // ---- readback and synchronisation -------------------------------------
 
     registry.Add("glReadPixels", [state](HleCall& call) {

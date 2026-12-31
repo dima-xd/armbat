@@ -5,28 +5,6 @@
 namespace armbat {
 
 void RegisterGlesGeneratedFunctionsPart6(HleRegistry& registry) {
-    registry.Add("glScissorIndexedvOES", [](HleCall& call) {
-        using Fn = void (*)(unsigned int, const int*);
-        static const Fn function = GlExtension<Fn>("glScissorIndexedvOES");
-        if (function == nullptr) {
-            return;
-        }
-        auto p1 = GlesBuffer(call, "glScissorIndexedvOES", call.Arg(1),
-                                  GlesLenMul(std::uint64_t{4}, std::uint64_t{4}), true);
-        if (!p1.ok) { return; }
-        function(call.Arg(0), static_cast<const int*>(p1.data));
-    });
-    registry.Add("glSelectPerfMonitorCountersAMD", [](HleCall& call) {
-        using Fn = void (*)(unsigned int, unsigned char, unsigned int, int, unsigned int*);
-        static const Fn function = GlExtension<Fn>("glSelectPerfMonitorCountersAMD");
-        if (function == nullptr) {
-            return;
-        }
-        auto p4 = GlesBuffer(call, "glSelectPerfMonitorCountersAMD", call.Arg(4),
-                                  GlesLenMul(GlesLenParam(call, 3, true), std::uint64_t{4}), true);
-        if (!p4.ok) { return; }
-        function(call.Arg(0), static_cast<unsigned char>(call.Arg(1)), call.Arg(2), static_cast<int>(call.Arg(3)), static_cast<unsigned int*>(p4.data));
-    });
     registry.Add("glSetFenceNV", [](HleCall& call) {
         using Fn = void (*)(unsigned int, unsigned int);
         static const Fn function = GlExtension<Fn>("glSetFenceNV");
@@ -745,6 +723,17 @@ void RegisterGlesGeneratedFunctionsPart6(HleRegistry& registry) {
                                   GlesLenMul(GlesLenMul(GlesLenParam(call, 1, true), std::uint64_t{4}), std::uint64_t{8}), true);
         if (!p2.ok) { return; }
         function(static_cast<int>(call.Arg(0)), static_cast<int>(call.Arg(1)), static_cast<const std::int64_t*>(p2.data));
+    });
+    registry.Add("glUniform4iv", [](HleCall& call) {
+        using Fn = void (*)(int, int, const int*);
+        static const Fn function = Gl<Fn>("glUniform4iv");
+        if (function == nullptr) {
+            return;
+        }
+        auto p2 = GlesBuffer(call, "glUniform4iv", call.Arg(2),
+                                  GlesLenMul(GlesLenMul(GlesLenParam(call, 1, true), std::uint64_t{4}), std::uint64_t{4}), true);
+        if (!p2.ok) { return; }
+        function(static_cast<int>(call.Arg(0)), static_cast<int>(call.Arg(1)), static_cast<const int*>(p2.data));
     });
 }
 

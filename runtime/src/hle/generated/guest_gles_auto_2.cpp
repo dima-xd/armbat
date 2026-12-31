@@ -5,22 +5,6 @@
 namespace armbat {
 
 void RegisterGlesGeneratedFunctionsPart2(HleRegistry& registry) {
-    registry.Add("glFinishFenceNV", [](HleCall& call) {
-        using Fn = void (*)(unsigned int);
-        static const Fn function = GlExtension<Fn>("glFinishFenceNV");
-        if (function == nullptr) {
-            return;
-        }
-        function(call.Arg(0));
-    });
-    registry.Add("glFlush", [](HleCall& call) {
-        using Fn = void (*)();
-        static const Fn function = Gl<Fn>("glFlush");
-        if (function == nullptr) {
-            return;
-        }
-        function();
-    });
     registry.Add("glFogf", [](HleCall& call) {
         using Fn = void (*)(unsigned int, float);
         static const Fn function = Gl1<Fn>("glFogf");
@@ -112,14 +96,6 @@ void RegisterGlesGeneratedFunctionsPart2(HleRegistry& registry) {
         }
         function(call.Arg(0), static_cast<int>(call.Arg(1)));
     });
-    registry.Add("glFramebufferRenderbuffer", [](HleCall& call) {
-        using Fn = void (*)(unsigned int, unsigned int, unsigned int, unsigned int);
-        static const Fn function = Gl<Fn>("glFramebufferRenderbuffer");
-        if (function == nullptr) {
-            return;
-        }
-        function(static_cast<unsigned int>(call.Arg(0)), static_cast<unsigned int>(call.Arg(1)), static_cast<unsigned int>(call.Arg(2)), call.Arg(3));
-    });
     registry.Add("glFramebufferShadingRateEXT", [](HleCall& call) {
         using Fn = void (*)(unsigned int, unsigned int, unsigned int, int, int, int, int);
         static const Fn function = GlExtension<Fn>("glFramebufferShadingRateEXT");
@@ -135,14 +111,6 @@ void RegisterGlesGeneratedFunctionsPart2(HleRegistry& registry) {
             return;
         }
         function(static_cast<unsigned int>(call.Arg(0)), static_cast<unsigned int>(call.Arg(1)), call.Arg(2), static_cast<int>(call.Arg(3)));
-    });
-    registry.Add("glFramebufferTexture2D", [](HleCall& call) {
-        using Fn = void (*)(unsigned int, unsigned int, unsigned int, unsigned int, int);
-        static const Fn function = Gl<Fn>("glFramebufferTexture2D");
-        if (function == nullptr) {
-            return;
-        }
-        function(static_cast<unsigned int>(call.Arg(0)), static_cast<unsigned int>(call.Arg(1)), static_cast<unsigned int>(call.Arg(2)), call.Arg(3), static_cast<int>(call.Arg(4)));
     });
     registry.Add("glFramebufferTexture2DDownsampleIMG", [](HleCall& call) {
         using Fn = void (*)(unsigned int, unsigned int, unsigned int, unsigned int, int, int, int);
@@ -316,14 +284,6 @@ void RegisterGlesGeneratedFunctionsPart2(HleRegistry& registry) {
                                   GlesLenMul(GlesLenParam(call, 0, true), std::uint64_t{4}), true);
         if (!p1.ok) { return; }
         function(static_cast<int>(call.Arg(0)), static_cast<unsigned int*>(p1.data));
-    });
-    registry.Add("glGenerateMipmap", [](HleCall& call) {
-        using Fn = void (*)(unsigned int);
-        static const Fn function = Gl<Fn>("glGenerateMipmap");
-        if (function == nullptr) {
-            return;
-        }
-        function(static_cast<unsigned int>(call.Arg(0)));
     });
     registry.Add("glGetClipPlanefOES", [](HleCall& call) {
         using Fn = void (*)(unsigned int, float*);
@@ -749,6 +709,28 @@ void RegisterGlesGeneratedFunctionsPart2(HleRegistry& registry) {
                                   GlesLenMul(GlesLenDiv(GlesLenParam(call, 2, true), std::uint64_t{4}), std::uint64_t{4}), true);
         if (!p3.ok) { return; }
         function(call.Arg(0), static_cast<int>(call.Arg(1)), static_cast<int>(call.Arg(2)), static_cast<float*>(p3.data));
+    });
+    registry.Add("glGetnUniformfvKHR", [](HleCall& call) {
+        using Fn = void (*)(unsigned int, int, int, float*);
+        static const Fn function = GlExtension<Fn>("glGetnUniformfvKHR");
+        if (function == nullptr) {
+            return;
+        }
+        auto p3 = GlesBuffer(call, "glGetnUniformfvKHR", call.Arg(3),
+                                  GlesLenMul(GlesLenDiv(GlesLenParam(call, 2, true), std::uint64_t{4}), std::uint64_t{4}), true);
+        if (!p3.ok) { return; }
+        function(call.Arg(0), static_cast<int>(call.Arg(1)), static_cast<int>(call.Arg(2)), static_cast<float*>(p3.data));
+    });
+    registry.Add("glGetnUniformiv", [](HleCall& call) {
+        using Fn = void (*)(unsigned int, int, int, int*);
+        static const Fn function = Gl<Fn>("glGetnUniformiv");
+        if (function == nullptr) {
+            return;
+        }
+        auto p3 = GlesBuffer(call, "glGetnUniformiv", call.Arg(3),
+                                  GlesLenMul(GlesLenDiv(GlesLenParam(call, 2, true), std::uint64_t{4}), std::uint64_t{4}), true);
+        if (!p3.ok) { return; }
+        function(call.Arg(0), static_cast<int>(call.Arg(1)), static_cast<int>(call.Arg(2)), static_cast<int*>(p3.data));
     });
 }
 

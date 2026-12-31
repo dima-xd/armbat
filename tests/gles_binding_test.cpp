@@ -136,6 +136,59 @@ bool BlendsThroughOesNames(Guest& guest) {
            glGetError() == GL_NO_ERROR;
 }
 
+// Creates, attaches and queries a framebuffer object through either the OES
+// names or the core names.
+bool FramebufferThroughNames(Guest& guest, bool oes) {
+    const auto pick = [oes](const char* base) {
+        return oes ? std::string(base) + "OES" : std::string(base);
+    };
+    const auto gen_framebuffers = pick("glGenFramebuffers");
+    const auto delete_framebuffers = pick("glDeleteFramebuffers");
+    const auto bind_framebuffer = pick("glBindFramebuffer");
+    const auto check_framebuffer = pick("glCheckFramebufferStatus");
+    const auto is_framebuffer = pick("glIsFramebuffer");
+    const auto framebuffer_renderbuffer = pick("glFramebufferRenderbuffer");
+    const auto gen_renderbuffers = pick("glGenRenderbuffers");
+    const auto delete_renderbuffers = pick("glDeleteRenderbuffers");
+    const auto bind_renderbuffer = pick("glBindRenderbuffer");
+    const auto is_renderbuffer = pick("glIsRenderbuffer");
+    const auto renderbuffer_storage = pick("glRenderbufferStorage");
+    const auto get_attachment = pick("glGetFramebufferAttachmentParameteriv");
+    const auto get_renderbuffer = pick("glGetRenderbufferParameteriv");
+
+    guest.Call(gen_framebuffers.c_str(), {1, kData});
+    std::uint32_t framebuffer = 0;
+    memcpy(&framebuffer, guest.Host(kData), sizeof(framebuffer));
+    guest.Call(gen_renderbuffers.c_str(), {1, kData});
+    std::uint32_t renderbuffer = 0;
+    memcpy(&renderbuffer, guest.Host(kData), sizeof(renderbuffer));
+    guest.Call(bind_renderbuffer.c_str(), {GL_RENDERBUFFER, renderbuffer});
+    guest.Call(renderbuffer_storage.c_str(), {GL_RENDERBUFFER, GL_RGBA4, 4, 4});
+    guest.Call(bind_framebuffer.c_str(), {GL_FRAMEBUFFER, framebuffer});
+    guest.Call(framebuffer_renderbuffer.c_str(),
+               {GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER, renderbuffer});
+    const bool complete =
+        guest.Call(check_framebuffer.c_str(), {GL_FRAMEBUFFER}) == GL_FRAMEBUFFER_COMPLETE;
+    const bool is_fb = guest.Call(is_framebuffer.c_str(), {framebuffer}) == GL_TRUE;
+    const bool is_rb = guest.Call(is_renderbuffer.c_str(), {renderbuffer}) == GL_TRUE;
+    guest.Call(get_renderbuffer.c_str(), {GL_RENDERBUFFER, GL_RENDERBUFFER_WIDTH, kData});
+    int width = 0;
+    memcpy(&width, guest.Host(kData), sizeof(width));
+    guest.Call(get_attachment.c_str(),
+               {GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_FRAMEBUFFER_ATTACHMENT_OBJECT_NAME,
+                kData + 8});
+    int attached = 0;
+    memcpy(&attached, guest.Host(kData + 8), sizeof(attached));
+    guest.Call(bind_framebuffer.c_str(), {GL_FRAMEBUFFER, 0});
+    guest.Put(0, framebuffer);
+    guest.Call(delete_framebuffers.c_str(), {1, kData});
+    guest.Put(0, renderbuffer);
+    guest.Call(delete_renderbuffers.c_str(), {1, kData});
+    const bool no_error = guest.Call("glGetError", {}) == GL_NO_ERROR;
+    return framebuffer != 0 && renderbuffer != 0 && complete && is_fb && is_rb &&
+           width == 4 && static_cast<std::uint32_t>(attached) == renderbuffer && no_error;
+}
+
 struct Triangle {
     float corners[9] = {-1, -1, 0, 3, -1, 0, -1, 3, 0};
 };
@@ -266,7 +319,16 @@ int main() {
     Check(BlendsThroughOesNames(guest), "set the state of a GLES 3 context");
     eglMakeCurrent(display, fixed_surface, fixed_surface, fixed);
     Check(BlendsThroughOesNames(guest), "set the state of a GLES 1.x context");
+    printf("framebuffer objects through both sets of names\n");
+    Check(FramebufferThroughNames(guest, true),
+          "create one through the OES names in a GLES 1.x context");
+    Check(FramebufferThroughNames(guest, false),
+          "create one through the core names in a GLES 1.x context");
     eglMakeCurrent(display, surface, surface, first);
+    Check(FramebufferThroughNames(guest, true),
+          "create one through the OES names in a GLES 3 context");
+    Check(FramebufferThroughNames(guest, false),
+          "create one through the core names in a GLES 3 context");
 
     if (CheckOesVertexArrays(guest, "GLES 3")) {
         Check(DrawsTwoOesVertexArrays(guest), "draw what each of two was given");

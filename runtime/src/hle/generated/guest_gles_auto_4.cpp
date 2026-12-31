@@ -5,46 +5,6 @@
 namespace armbat {
 
 void RegisterGlesGeneratedFunctionsPart4(HleRegistry& registry) {
-    registry.Add("glMultiTexCoord4xOES", [](HleCall& call) {
-        using Fn = void (*)(unsigned int, int, int, int, int);
-        static const Fn function = Gl1Extension<Fn>("glMultiTexCoord4xOES");
-        if (function == nullptr) {
-            return;
-        }
-        function(static_cast<unsigned int>(call.Arg(0)), static_cast<int>(call.Arg(1)), static_cast<int>(call.Arg(2)), static_cast<int>(call.Arg(3)), static_cast<int>(call.Arg(4)));
-    });
-    registry.Add("glNamedFramebufferTextureMultiviewOVR", [](HleCall& call) {
-        using Fn = void (*)(unsigned int, unsigned int, unsigned int, int, int, int);
-        static const Fn function = GlExtension<Fn>("glNamedFramebufferTextureMultiviewOVR");
-        if (function == nullptr) {
-            return;
-        }
-        function(call.Arg(0), static_cast<unsigned int>(call.Arg(1)), call.Arg(2), static_cast<int>(call.Arg(3)), static_cast<int>(call.Arg(4)), static_cast<int>(call.Arg(5)));
-    });
-    registry.Add("glNamedRenderbufferStorageMultisampleAdvancedAMD", [](HleCall& call) {
-        using Fn = void (*)(unsigned int, int, int, unsigned int, int, int);
-        static const Fn function = GlExtension<Fn>("glNamedRenderbufferStorageMultisampleAdvancedAMD");
-        if (function == nullptr) {
-            return;
-        }
-        function(call.Arg(0), static_cast<int>(call.Arg(1)), static_cast<int>(call.Arg(2)), static_cast<unsigned int>(call.Arg(3)), static_cast<int>(call.Arg(4)), static_cast<int>(call.Arg(5)));
-    });
-    registry.Add("glNormal3f", [](HleCall& call) {
-        using Fn = void (*)(float, float, float);
-        static const Fn function = Gl1<Fn>("glNormal3f");
-        if (function == nullptr) {
-            return;
-        }
-        function(FloatArg(call, 0), FloatArg(call, 1), FloatArg(call, 2));
-    });
-    registry.Add("glNormal3x", [](HleCall& call) {
-        using Fn = void (*)(int, int, int);
-        static const Fn function = Gl1<Fn>("glNormal3x");
-        if (function == nullptr) {
-            return;
-        }
-        function(static_cast<int>(call.Arg(0)), static_cast<int>(call.Arg(1)), static_cast<int>(call.Arg(2)));
-    });
     registry.Add("glNormal3xOES", [](HleCall& call) {
         using Fn = void (*)(int, int, int);
         static const Fn function = Gl1Extension<Fn>("glNormal3xOES");
@@ -747,6 +707,25 @@ void RegisterGlesGeneratedFunctionsPart4(HleRegistry& registry) {
                                   GlesLenMul(GlesLenMul(GlesLenParam(call, 2, true), std::uint64_t{3}), std::uint64_t{8}), true);
         if (!p3.ok) { return; }
         function(call.Arg(0), static_cast<int>(call.Arg(1)), static_cast<int>(call.Arg(2)), static_cast<const std::uint64_t*>(p3.data));
+    });
+    registry.Add("glProgramUniform3uiEXT", [](HleCall& call) {
+        using Fn = void (*)(unsigned int, int, unsigned int, unsigned int, unsigned int);
+        static const Fn function = GlExtension<Fn>("glProgramUniform3uiEXT");
+        if (function == nullptr) {
+            return;
+        }
+        function(call.Arg(0), static_cast<int>(call.Arg(1)), call.Arg(2), call.Arg(3), call.Arg(4));
+    });
+    registry.Add("glProgramUniform3uiv", [](HleCall& call) {
+        using Fn = void (*)(unsigned int, int, int, const unsigned int*);
+        static const Fn function = Gl<Fn>("glProgramUniform3uiv");
+        if (function == nullptr) {
+            return;
+        }
+        auto p3 = GlesBuffer(call, "glProgramUniform3uiv", call.Arg(3),
+                                  GlesLenMul(GlesLenMul(GlesLenParam(call, 2, true), std::uint64_t{3}), std::uint64_t{4}), true);
+        if (!p3.ok) { return; }
+        function(call.Arg(0), static_cast<int>(call.Arg(1)), static_cast<int>(call.Arg(2)), static_cast<const unsigned int*>(p3.data));
     });
 }
 

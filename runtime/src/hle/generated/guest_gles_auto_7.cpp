@@ -5,17 +5,6 @@
 namespace armbat {
 
 void RegisterGlesGeneratedFunctionsPart7(HleRegistry& registry) {
-    registry.Add("glUniform4iv", [](HleCall& call) {
-        using Fn = void (*)(int, int, const int*);
-        static const Fn function = Gl<Fn>("glUniform4iv");
-        if (function == nullptr) {
-            return;
-        }
-        auto p2 = GlesBuffer(call, "glUniform4iv", call.Arg(2),
-                                  GlesLenMul(GlesLenMul(GlesLenParam(call, 1, true), std::uint64_t{4}), std::uint64_t{4}), true);
-        if (!p2.ok) { return; }
-        function(static_cast<int>(call.Arg(0)), static_cast<int>(call.Arg(1)), static_cast<const int*>(p2.data));
-    });
     registry.Add("glUniform4ui", [](HleCall& call) {
         using Fn = void (*)(int, unsigned int, unsigned int, unsigned int, unsigned int);
         static const Fn function = Gl<Fn>("glUniform4ui");
