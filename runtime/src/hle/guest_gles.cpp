@@ -9103,7 +9103,20 @@ void RegisterGlesFunctions(HleRegistry& registry) {
         static const auto function =
             Gl<void (*)(unsigned int, unsigned int, int, int)>("glRenderbufferStorage");
         if (function != nullptr) {
-            function(call.Arg(0), call.Arg(1), static_cast<int>(call.Arg(2)),
+            // The picture is drawn beside the screen when it is smaller than 1440 lines. With 16 bits of depth, near 0.4 m, two walls less than 40 cm apart change places at 100 m: "trees, some textures in
+            // background flicker" (issue 10, 31 Dec; he had 50 %; that he had 16 bits is a guess, the log says it from now on). The window has had 24 since December.
+            static const bool fine = [] {                       // 24 bits belong to every OpenGL ES from 3.0 on
+                const auto get = Gl<void (*)(unsigned int, int*)>("glGetIntegerv");
+                const auto error = Gl<unsigned int (*)()>("glGetError");
+                int major = 0;
+                if (get != nullptr) get(0x821B, &major);
+                if (major < 3 && error != nullptr) error();
+                return major >= 3;
+            }();
+            const unsigned int asked = call.Arg(1), given = asked == 0x81A5 && fine ? 0x81A6 : asked;
+            static std::atomic<int> said{0};
+            if (said.fetch_add(1) < 12) ARMBAT_LOG_INFO("RioDepth", "buffer beside the screen %ux%u: asked %x, given %x", call.Arg(2), call.Arg(3), asked, given);
+            function(call.Arg(0), given, static_cast<int>(call.Arg(2)),
                      static_cast<int>(call.Arg(3)));
         }
     });
