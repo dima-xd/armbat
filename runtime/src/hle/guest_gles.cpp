@@ -4452,7 +4452,8 @@ bool Patch(std::string& source) {
            "      if (m > 0.66) { mediump float to = 0.66 + 0.30 * (1.0 - exp(-(m - 0.66) * 2.2)); c = mix(c * (to / m), vec3(to), clamp((m - 1.0) * 0.5, 0.0, 0.3)); }\n    }\n"
            // the menu's own: brightness, contrast, strength of the colours, warmth (files/rio_look, all 1 1 1 0 = as made)
            "    c *= rioAir[17].x * vec3(1.0 + 0.10 * rioAir[17].w, 1.0, 1.0 - 0.12 * rioAir[17].w);\n"
-           "    c = max((c - 0.42) * rioAir[17].y + 0.42, 0.0);\n    c = max(mix(vec3(dot(c, vec3(0.30, 0.59, 0.11))), c, rioAir[17].z), 0.0);\n";
+           // Lights that are added to the picture (sun, lamps, flares) end in black, and black has to stay black: with little contrast it became grey, a pale square round the sun (issue 6, 31 Dec)
+           "#ifndef AB\n    c = max((c - 0.42) * rioAir[17].y + 0.42, 0.0);\n#endif\n    c = max(mix(vec3(dot(c, vec3(0.30, 0.59, 0.11))), c, rioAir[17].z), 0.0);\n";
     end += "#ifdef AB\n    gl_FragColor.rgb = c * (1.0 - f);\n#else\n    gl_FragColor.rgb = mix(c, rioAir[0].rgb, f);\n#endif\n  }\n}\n";
     std::string before = lamps || sea ? "" : kAir;
     before += "varying highp vec4 rioD;\n";
