@@ -141,7 +141,6 @@ std::int32_t SliceWait(A32Machine& machine, std::int64_t timeout_nanoseconds,
 // the one blocking call whose only wakeup is the container's own host signal,
 // so it re-wakes itself instead of trusting that signal to arrive.
 constexpr long kSleepSliceNanoseconds = 20 * 1000 * 1000;
-constexpr std::uint32_t kOLargeFile = 0x8000;  // 32-bit-only flag
 constexpr std::uint32_t kAtEmptyPath = 0x1000;
 
 // Whether a peer is outside the machine. A guest that was told to stay offline
@@ -2487,8 +2486,7 @@ std::int32_t GuestKernel::Dispatch(std::uint32_t number, const std::uint32_t* ar
             return -EFAULT;
         }
 
-        int flags = static_cast<int>(args[with_directory ? 2 : 1]);
-        flags &= ~static_cast<int>(kOLargeFile);
+        const int flags = static_cast<int>(args[with_directory ? 2 : 1]);
         const int mode = static_cast<int>(args[with_directory ? 3 : 2]);
         const int directory = with_directory ? static_cast<int>(args[0]) : AT_FDCWD;
         // A relative name is relative to the guest's working directory; an

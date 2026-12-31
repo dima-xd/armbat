@@ -577,6 +577,7 @@ armbat_guest_module("${_guest_tests_so}" libguesttest.so
     "${PROJECT_SOURCE_DIR}/tests/guest/timers.c"
     "${CMAKE_C_COMPILER}" "${ARMBAT_GUEST_LINKED_FLAGS};-lOpenSLES"
     "${PROJECT_SOURCE_DIR}/tests/guest/cpu.c"
+    "${PROJECT_SOURCE_DIR}/tests/guest/open.c"
     "${PROJECT_SOURCE_DIR}/tests/guest/opensles.c")
 add_custom_command(
     OUTPUT "${_guest_tests_apk}"
