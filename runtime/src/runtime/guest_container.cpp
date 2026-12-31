@@ -1,5 +1,6 @@
 #include "armbat/guest_container.h"
 
+#include <charconv>
 #include <chrono>
 #include <algorithm>
 #include <atomic>
@@ -223,6 +224,47 @@ bool WriteTextFile(const std::string& path, const std::string& text) {
     }
     ::close(fd);
     return true;
+}
+
+// Some kernels report different hardware limits to different reader threads.
+// A guest sizing a worker pool should see the same cores before and after a
+// thread is named. Take the limits at boot, alongside the online CPU list.
+// If the set is incomplete, keep the host's behaviour for the entire set.
+std::map<std::string, std::string> SnapshotCpuMaxFreq(const std::string& cache_dir, int cores) {
+    std::map<std::string, std::string> paths;
+    for (int cpu = 0; cpu < cores; ++cpu) {
+        const std::string name = "cpu" + std::to_string(cpu);
+        const std::string path = "/sys/devices/system/cpu/" + name + "/cpufreq/cpuinfo_max_freq";
+        // cpuN/cpufreq usually links to a policy shared by several cores.
+        // Both spellings should reach the same read-only file.
+        std::error_code ec;
+        const auto policy = std::filesystem::canonical(path, ec);
+        const auto [entry, first] =
+            paths.emplace(ec ? path : policy.string(), cache_dir + "/" + name + "-max-freq");
+        const std::string& file = entry->second;
+        paths.emplace(path, file);
+        if (!first) {
+            continue;
+        }
+
+        const auto bytes = ReadWholeFile(path);
+        std::string value(bytes.begin(), bytes.end());
+        if (value.ends_with('\n')) {
+            value.pop_back();
+        }
+        unsigned khz = 0;
+        const char* end = value.data() + value.size();
+        const auto [ptr, error] = std::from_chars(value.data(), end, khz);
+        if (error != std::errc{} || ptr != end || khz == 0) {
+            return {};
+        }
+        // Replace the previous boot's read-only copy.
+        if ((::unlink(file.c_str()) != 0 && errno != ENOENT) ||
+            !WriteTextFile(file, value + "\n") || ::chmod(file.c_str(), 0444) != 0) {
+            return {};
+        }
+    }
+    return paths;
 }
 
 }  // namespace
@@ -1281,7 +1323,8 @@ struct GuestContainer::Impl {
             "/data/user/0/" + guest_package + "/lib", data_root + "/lib"};
         kernel->SetPathMapper([this, host_data_dir, data_alias, lib_links, cache_dir,
                                cpu_info_path, proc_stat_path, cpu_topology_path, guest_package,
-                               shared_storage](const std::string& path) -> std::string {
+                               shared_storage, cpu_max_freq = SnapshotCpuMaxFreq(cache_dir, cores)](
+                                   const std::string& path) -> std::string {
             // A library name resolved through the guest's class loader lands in
             // the container's stand-in directory, whose files are 64-bit: a
             // guest that resolves a name itself and hands the path to its own
@@ -1329,6 +1372,12 @@ struct GuestContainer::Impl {
                                                     "/sys/devices/system/cpu/online"}) {
                 if (path == topology) {
                     return cpu_topology_path;
+                }
+            }
+            if (path.ends_with("/cpuinfo_max_freq")) {
+                const auto limit = cpu_max_freq.find(path);
+                if (limit != cpu_max_freq.end()) {
+                    return limit->second;
                 }
             }
             if (const auto host = sysroot->HostPath(path)) {
