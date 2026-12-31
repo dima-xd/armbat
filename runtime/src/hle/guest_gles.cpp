@@ -50,6 +50,8 @@
 #include "armbat/hle.h"
 #include "rio_sound.h"
 #include <sys/mman.h>
+#include <sys/resource.h>
+#include <sys/syscall.h>
 #include <fcntl.h>
 #include "armbat/handles.h"
 #include "armbat/image_enhance.h"
@@ -3560,7 +3562,38 @@ void RioCityFile(const std::string& path) {
         if (std::FILE* f = std::fopen(RioFile("rio_trees").c_str(), "r")) { if (std::fscanf(f, "%d", &on) != 1) on = 1; std::fclose(f); }
         const std::string said = rio_trees::Prepare(path, RioFile("rio_trees.old"), RioFile("rio_trees.done"), on != 0);
         ARMBAT_LOG_INFO("RioTrees", "%s", said.empty() ? (on != 0 ? "in one piece already" : "as in the original") : said.c_str());
+        RioReadAhead(path);
     });
+}
+// The city's file (2.1 GB) read into the memory nobody uses, slowly and behind everything else. Textures and models are read while driving, on the game's own thread, and a read that had to go to the
+// storage took 10 to 16 ms ("game stutters", issue 10 of 31 Dec). The system gives this memory away at once when anybody needs it. files/rio_ahead 0 = off.
+void RioReadAhead(const std::string& path) {
+    if (std::FILE* f = std::fopen(RioFile("rio_ahead").c_str(), "r")) { int on = 1; if (std::fscanf(f, "%d", &on) != 1) on = 1; std::fclose(f); if (on == 0) return; }
+    std::thread([path] {
+        ::setpriority(PRIO_PROCESS, static_cast<id_t>(::syscall(SYS_gettid)), 19);
+        ::syscall(SYS_ioprio_set, 1, 0, 3 << 13);                 // the storage only when nobody else wants it
+        std::this_thread::sleep_for(std::chrono::seconds(20));     // the start has the storage for itself
+        const int fd = ::open(path.c_str(), O_RDONLY | O_CLOEXEC);
+        if (fd < 0) return;
+        constexpr std::size_t kPiece = std::size_t{1} << 20;
+        std::vector<char> piece(kPiece);
+        off_t at = 0; const char* why = "all of it";
+        for (int n = 0;; ++n) {
+            if (n % 32 == 0) {
+                long free_kb = 0; char line[160];
+                if (std::FILE* f = std::fopen("/proc/meminfo", "r")) { while (std::fgets(line, sizeof(line), f)) if (std::sscanf(line, "MemAvailable: %ld", &free_kb) == 1) break; std::fclose(f); }
+                if (free_kb < 2500000) { why = "no more memory to spare"; break; }
+            }
+            const auto before = std::chrono::steady_clock::now();
+            const ssize_t got = ::pread(fd, piece.data(), kPiece, at);
+            if (got <= 0) break;
+            at += got;
+            const auto took = std::chrono::steady_clock::now() - before;
+            std::this_thread::sleep_for(took > std::chrono::milliseconds(1) ? std::max<std::chrono::steady_clock::duration>(took * 3, std::chrono::milliseconds(10)) : std::chrono::steady_clock::duration(std::chrono::milliseconds(2)));
+        }
+        ::close(fd);
+        ARMBAT_LOG_INFO("RioAhead", "%lld MB of the city read ahead: %s", static_cast<long long>(at >> 20), why);
+    }).detach();
 }
 void RioSecondBegin() { if (rio_second != nullptr) rio_second->Begin(g_rio_pictures.load(std::memory_order_relaxed)); }     // the game begins to choose what is seen
 void RioWallsFrame() {                                            // files/rio_hidden: 0 = everything is drawn

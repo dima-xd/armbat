@@ -359,10 +359,11 @@ class GuestActivity : ComponentActivity() {
         GuestPresent.paceNanos = if (rate >= 75f || rate <= 0f) 0L else (1e9 / rate).toLong()
         if (rate != lastRate) {
             lastRate = rate
-            // The scheduler hint follows, so the cores are not kept fast for frames nobody draws.
+            // The cores may slow down only to save power. Up to 1.0.3 they did with every lock at 60 or 30, chosen for steady pictures, too: they had 15.5 ms for each and spikes went over
+            // ("console is not hot, so it looks like it doesn't use full capacity of cores", issue 10, 31 Dec).
             runCatching {
                 val hint = File(filesDir, "rio_hint")
-                if (rate < 75f) hint.writeText("15500") else hint.delete()
+                if (rate < 75f && (saver || forced == null && rate < ownRate)) hint.writeText("15500") else hint.delete()
             }
             ArmbatLog.i(TAG, "frame rate target $rate (battery $batteryLevel %, charging $charging)")
         }

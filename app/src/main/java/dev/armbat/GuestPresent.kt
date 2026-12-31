@@ -53,19 +53,47 @@ object GuestPresent {
     @Volatile
     var panelNanos = 11_111_111L
 
-    /** When the last paced frame was due; render thread only. */
-    private var deadline = 0L
+    private val pacer = Pacer()
+
+    /** The screen's beat as it really is (a mode that was asked for may not have been given): when, and how long. Written by the interface's thread, once a second. */
+    @Volatile private var beatAt = 0L
+    @Volatile private var beat = 0L
+    @Volatile private var beatAsked = 0L
+    private val main = android.os.Handler(android.os.Looper.getMainLooper())
+    private val listen = Runnable {
+        android.view.Choreographer.getInstance().postFrameCallback { first ->
+            android.view.Choreographer.getInstance().postFrameCallback { second ->
+                val long = second - first
+                if (long in 4_000_000L..40_000_000L) {
+                    val was = beat                                               // a missed callback makes two beats of one: only a second one alike is believed
+                    if (was == 0L || Math.abs(long - was) < was / 20) { beat = if (was == 0L) long else (was * 7 + long) / 8; beatAt = second; odd = 0L }
+                    else if (Math.abs(long - odd) < long / 20) { beat = long; beatAt = second; odd = 0L } else odd = long
+                }
+            }
+        }
+    }
+    private var odd = 0L
+    @Volatile private var paceOn = true
+
+    private val files by lazy { (Class.forName("android.app.ActivityThread").getMethod("currentApplication").invoke(null) as android.content.Context).filesDir }
 
     /** Waits for the frame's own moment and answers how long it waited. */
     private fun pace(): Long {
         val period = paceNanos
         if (period <= 0L) {
-            deadline = 0L
+            pacer.reset()
             return 0L
         }
         val start = System.nanoTime()
-        // A late frame moves the schedule instead of being followed by a rush.
-        deadline = maxOf(deadline + period, start)
+        if (start - beatAsked > 1_000_000_000L) {
+            beatAsked = start; main.post(listen)
+            paceOn = runCatching { java.io.File(files, "rio_pace").readText().trim() != "0" }.getOrDefault(true)
+        }
+        pacer.next(start, period, if (paceOn) beat else 0L, beatAt)
+        val deadline = pacer.due
+        if (pacer.show > 0L) runCatching {
+            android.opengl.EGLExt.eglPresentationTimeANDROID(EGL14.eglGetCurrentDisplay(), EGL14.eglGetCurrentSurface(EGL14.EGL_DRAW), pacer.show)
+        }
         while (true) {
             val left = deadline - System.nanoTime()
             if (left <= 0L || Thread.currentThread().isInterrupted) {
