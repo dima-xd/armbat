@@ -364,7 +364,7 @@ class ModMenu(private val activity: Activity, private val host: Host) {
     private fun named(name: String) = parts.flatMap { it.second }.first { it.name == name }
     private val page by lazy { listOf(
         Choice("Graphics", ::lookNames, ::lookNow) { n -> if (n in LOOKS.indices) { lookNext = n; ui.removeCallbacks(lookDone); ui.postDelayed(lookDone, 1000) } },
-        of("Resolution", { text("rio_res") ?: "1.0" }, "Native" to "1.0", "90 %" to "0.9", "80 %" to "0.8", "70 %" to "0.7", "60 %" to "0.6", "50 %" to "0.5") { put("rio_res", if (it == "1.0") null else it) },
+        of("Resolution", { text("rio_res") ?: "1.0" }, "Native" to "1.0", "95 %" to "0.95", "90 %" to "0.9", "85 %" to "0.85", "80 %" to "0.8", "75 %" to "0.75", "70 %" to "0.7", "65 %" to "0.65", "60 %" to "0.6", "55 %" to "0.55", "50 %" to "0.5") { put("rio_res", if (it == "1.0") null else it) },
         Choice("Weather", { skies.map { it.first } }, { maxOf(0, skies.indexOfFirst { it.second == text("rio_weather") }) }) { put("rio_weather", skies[it].second) },
         Choice("Show fps", { listOf("Off", "On") }, { if (prefs.getBoolean("meter_fps", false)) 1 else 0 }) { prefs.edit().putBoolean("meter_fps", it == 1).apply(); meter() },
     ) }

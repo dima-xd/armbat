@@ -133,8 +133,8 @@ internal object Fit {
         val file = File(dir, "rio_quality"); val w = if (file.exists()) file.readText().trim().split(' ') else emptyList(); val old = w.getOrNull(0)?.toDoubleOrNull() ?: 1.0
         val m = metrics(context); val lines = minOf(m.widthPixels, m.heightPixels, 1440).toDouble()
         if (old < 1 && prefs.getInt("look", -1) != (if (prefs.contains("seven")) 9 else 6)) {
-            val share = (old * 1440 / lines * 10).let { Math.round(it) / 10.0 }
-            if (share < 1) File(dir, "rio_res").writeText("%.1f\n".format(java.util.Locale.ROOT, share.coerceAtLeast(0.5)))
+            val share = (old * 1440 / lines * 20).let { Math.round(it) / 20.0 }
+            if (share < 1) File(dir, "rio_res").writeText("%.2f\n".format(java.util.Locale.ROOT, share.coerceAtLeast(0.5)))
             file.writeText("1.0 ${w.getOrElse(1) { "0" }} ${w.getOrElse(2) { "hand" }}\n")
         }
         prefs.edit().putBoolean("res_apart", true).apply()
