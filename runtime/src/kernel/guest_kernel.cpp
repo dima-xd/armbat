@@ -894,6 +894,10 @@ std::int32_t RunHostProgram(const std::string& path, const std::vector<std::stri
     args.push_back(nullptr);
     std::vector<char*> environment;
     for (const std::string& item : envp) {
+        // Guest LD_* paths point at 32-bit libraries and break the host child's linker.
+        if (item.rfind("LD_", 0) == 0) {
+            continue;
+        }
         environment.push_back(const_cast<char*>(item.c_str()));
     }
     environment.push_back(nullptr);
