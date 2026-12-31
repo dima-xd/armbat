@@ -58,7 +58,7 @@ class ModMenu(private val activity: Activity, private val host: Host) {
         val KEEP = setOf("Max bodyguards", "They are", "Armed with", "How many", "Fly speed", "Formation")
         const val GREEN = 0xFF22C51E.toInt(); const val PANEL = 0xE6000000.toInt(); const val DARK = 0xFF101010.toInt()
         const val DIM = 0xFF9A9A9A.toInt(); const val RED = 0xFFFF3B30.toInt()
-        val LOOKS = listOf("Low", "Medium", "High", "Max", "Auto", "Vanilla HD", "Original 2011"); const val AUTO = 4; const val HD = 5
+        val LOOKS = Fit.qualities.map { it.name } + listOf("Auto", "Vanilla HD", "Original 2011"); const val AUTO = 7; const val HD = 8
         /** ModMenu.atStart() as the running game found it; belongs to the process, not to the activity. */
         var startState: String? = null
     }
@@ -72,7 +72,9 @@ class ModMenu(private val activity: Activity, private val host: Host) {
     private fun head(name: String) = Item("", name, head = true)
     private class Page(val icon: String, val name: String, val items: () -> List<Item>) { var at = 0 }
 
-    private val prefs = activity.getSharedPreferences("rio_menu", Context.MODE_PRIVATE)
+    private val prefs = activity.getSharedPreferences("rio_menu", Context.MODE_PRIVATE).also { p ->      // up to 1.0.3 the list had four presets: Low Medium High Max Auto HD 2011
+        if (!p.contains("seven")) { val e = p.edit().putBoolean("seven", true); for (key in listOf("look", "look_new")) { val old = p.getInt(key, -1); if (old >= 0) e.putInt(key, listOf(1, 2, 3, 6, 7, 8, 9).getOrElse(old) { -1 }) }; e.apply() }
+    }
     private val density = activity.resources.displayMetrics.density
     private val ui = Handler(Looper.getMainLooper())
     private fun dp(v: Int) = (v * density * prefs.getFloat("size2", 1f)).toInt()
@@ -166,9 +168,9 @@ class ModMenu(private val activity: Activity, private val host: Host) {
     }
     private fun same(a: String, b: String) = a == b || (a.toFloatOrNull() != null && a.toFloatOrNull() == b.toFloatOrNull())
     /** The preset all settings belong to, or null when something was changed by hand. */
-    private fun quality(): Fit.Quality? = qualities.firstOrNull { q -> text("rio_quality") == q.file && q.tune.all { same(tuned(it.key), it.value) } && text("rio_budget") == q.streets }
-    private fun quality(to: Fit.Quality) {
-        val done = runCatching { tune(to.tune); Fit.files(activity.filesDir, to) }.isSuccess
+    private fun quality(picture: String? = null): Fit.Quality? = qualities.firstOrNull { q -> text("rio_quality") == (picture ?: q.file) && q.tune.all { same(tuned(it.key), it.value) } && text("rio_budget") == q.streets }
+    private fun quality(to: Fit.Quality, picture: String? = to.file) {
+        val done = runCatching { tune(to.tune); Fit.files(activity.filesDir, to, picture) }.isSuccess
         if (!done) host.toast("Could not save the quality")
     }
 
@@ -329,11 +331,11 @@ class ModMenu(private val activity: Activity, private val host: Host) {
         put("rio_look", null)
         switched.forEach { it.set(!to) }
         if (to) {
-            tune(qualities[3].tune.filterKeys { it in pictureKeys }); put("rio_quality", "1.0 0 max")
+            tune(qualities[Fit.MAX].tune.filterKeys { it in pictureKeys }); put("rio_quality", "1.0 0 max")
             if (n > HD) { tune(normal.filterKeys { it in pictureKeys }); put("rio_quality", "0.6 1 hand") }
             tune(mapOf("4127" to "-1", "4102" to "0.72"))                                                         // 100 of 139: the drag of 2011
         } else {
-            val fit = if (n == AUTO) Fit.here(activity) else -1; prefs.edit().putInt("auto_is", fit).apply(); quality(qualities[if (n == AUTO) fit else n])
+            val fit = if (n == AUTO) Fit.here(activity) else null; prefs.edit().putInt("auto_is", fit?.level ?: -1).putString("auto_file", fit?.file).apply(); if (fit != null) quality(qualities[fit.level], fit.file) else quality(qualities[n])
             put("rio_weather", weather); put("rio_sound", sound); tune(mapOf("4102" to camera))
         }
         prefs.edit().putInt("look", n).putString("look_is", state()).remove("style").remove("old_quality").remove("old_tune").remove("old_camera").apply()
@@ -344,11 +346,12 @@ class ModMenu(private val activity: Activity, private val host: Host) {
     private fun lookNow(): Int {
         if (lookNext >= 0) return lookNext
         val n = prefs.getInt("look", -1); if (n in LOOKS.indices && prefs.getString("look_is", null) == state()) return n
-        val q = qualities.indexOf(quality()); return if (q >= 0 && !vanilla && switched.all { it.isNew() || it.name == "Weather" || it.name == "Clearer sound" }) (if (n == -1 && q == prefs.getInt("auto_is", -1)) AUTO else q) else LOOKS.size
+        val auto = if (n == -1) prefs.getString("auto_file", null) else null; val own = auto != null && qualities.indexOf(quality(auto)) == prefs.getInt("auto_is", -1)
+        val q = if (own) AUTO else qualities.indexOf(quality()); return if (q >= 0 && !vanilla && switched.all { it.isNew() || it.name == "Weather" || it.name == "Clearer sound" }) q else LOOKS.size
     }
     /** "Custom" stands there only while single things were changed in the mod menu. */
     private fun lookNames(): List<String> {
-        val fit = prefs.getInt("auto_is", -1); val all = LOOKS.mapIndexed { i, name -> if (i == AUTO && fit in qualities.indices) "Auto (${qualities[fit].name})" else name }      // so everybody sees what Auto came to
+        val fit = prefs.getInt("auto_is", -1); val size = prefs.getString("auto_file", null)?.substringBefore(' ')?.toDoubleOrNull() ?: 1.0; val all = LOOKS.mapIndexed { i, name -> if (i == AUTO && fit in qualities.indices) "Auto (${Fit.Pick(fit, size).name})" else name }      // so everybody sees what Auto came to
         return if (lookNext < 0 && lookNow() == LOOKS.size) all + "Custom" else all
     }
     /** Going through the list is free: the one that is left standing for a second is done. */
@@ -427,7 +430,7 @@ class ModMenu(private val activity: Activity, private val host: Host) {
             if (startState == null) startState = atStart()
             if (!prefs.contains("look")) {
                 // The 44 rows left mixtures behind: Max with the light, traffic and aim of 2011 (his tablet, 29 Dec). Once, what was asked for last is made whole.
-                val to = when { vanilla && prefs.getInt("style", 0) == 2 -> HD + 1; vanilla -> HD; text("rio_quality")?.endsWith("max") == true -> 3; else -> -1 }
+                val to = when { vanilla && prefs.getInt("style", 0) == 2 -> HD + 1; vanilla -> HD; text("rio_quality")?.endsWith("max") == true -> Fit.MAX; else -> -1 }
                 if (to >= 0) look(to) else prefs.edit().putInt("look", -1).apply()
             }
             while (true) { val said = GuestNatives.rioOptionsTake(); if (said < 0) break

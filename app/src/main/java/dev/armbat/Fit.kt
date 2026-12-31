@@ -7,20 +7,25 @@ import android.opengl.GLES20
 import java.io.File
 
 /**
- * The four presets, and which of them suits a device. Up to 1.0.3 a first start knew two answers, Low under 4.5 GB or 2.25 GHz and High for everybody else, so nearly all phones ran High ("why are people
- * default on max, auto doesn't seem to even work, it should be different for everyone based on specs", 31 Dec 22:05). A gigahertz says little: 2.4 of them are twice as fast in one core as in another.
+ * The seven presets, and Auto: what suits this very device. Up to 1.0.3 a first start knew two answers, Low under 4.5 GB or 2.25 GHz and High for everybody else ("why are people default on max, auto
+ * doesn't seem to even work, it should be different for everyone based on specs" ... "more options for all devices based of teraflops, ram and cpu power", 31 Dec 22:05 and 22:19).
+ * Auto takes two things apart: processor, memory and graphics chip say how much there is of the city (one of the seven); teraflops and the dots of the screen say how large the picture is drawn.
  */
 internal object Fit {
     class Quality(val name: String, val file: String?, val tune: Map<String, String>, val streets: String? = null)
 
     val normal = mapOf("4096" to "1.0", "88" to "30720", "76" to "81000000", "4127" to "0", "4120" to "0", "92" to "60000", "96" to "120000", "212" to "34000", "228" to "42000")
 
-    /** Nothing changes by itself any more (28 Dec): each preset says how large, how far and how many. */
+    /** Nothing changes by itself any more (28 Dec): each preset says how large, how far and how many. Low, Medium, High and Max are those of 1.0.0. */
     val qualities = listOf(
+        Quality("Very Low", "0.5 1 hand", normal + mapOf("4096" to "2.0", "88" to "7680", "76" to "18000000", "4127" to "-1", "4120" to "0.5", "92" to "22000"), "50"),
         Quality("Low", "0.6 1 hand", normal + mapOf("4096" to "1.5", "88" to "7680", "76" to "18000000", "4127" to "-1", "4120" to "0.5", "92" to "30000"), "100"),
         Quality("Medium", "0.8 0 hand", normal + mapOf("4120" to "0.5"), "75"), Quality("High", "1.0 0 hand", normal, "100"),
+        Quality("Very High", "1.0 0 hand", normal + mapOf("4096" to "0.75", "92" to "90000", "96" to "180000"), "100"),
+        Quality("Ultra", "1.0 0 hand", normal + mapOf("4096" to "0.4", "212" to "50000", "228" to "58000", "92" to "90000", "96" to "180000"), "125"),
         Quality("Max", "1.0 0 max", normal + mapOf("4096" to "0.25", "88" to "30720", "212" to "50000", "228" to "58000", "92" to "160000", "96" to "320000"), "150"),   // GuestActivity brings older files up to this
     )
+    val MAX = qualities.lastIndex
 
     /** Work of one core in one tick, Cortex-A76 = 1. The game runs on one core, so the fastest one counts. By maker and part number out of /proc/cpuinfo; estimates from public single-core results. */
     private val cores = mapOf(
@@ -40,34 +45,55 @@ internal object Fit {
         return hertz.withIndex().maxOfOrNull { (i, h) -> val ghz = h / 1e6; ghz * (cores[kinds[i]] ?: if (ghz >= 3) 1.5 else 1.0) } ?: 0.0
     }
 
-    /** The highest preset for a graphics chip, by its name; 3 when it is not known. */
-    fun chip(name: String): Int {
+    /** Teraflops (32 bit) of the graphics chips; Adreno out of Wikipedia's table (highest clock), Mali per core out of the same for the usual number of cores, Xclipse and the newest Mali by benchmark. */
+    private val adreno = sortedMapOf(504 to 0.03, 505 to 0.06, 506 to 0.07, 508 to 0.12, 509 to 0.11, 510 to 0.16, 512 to 0.17, 530 to 0.33, 540 to 0.36, 608 to 0.11, 610 to 0.24, 612 to 0.23, 613 to 0.26, 615 to 0.22,
+        616 to 0.31, 618 to 0.42, 619 to 0.46, 620 to 0.58, 630 to 0.73, 640 to 0.95, 642 to 0.75, 643 to 0.8, 644 to 1.01, 650 to 1.03, 660 to 1.38, 680 to 1.8, 690 to 2.1, 695 to 3.0, 702 to 0.1, 710 to 0.52,
+        720 to 1.0, 722 to 1.18, 725 to 1.19, 730 to 1.84, 732 to 1.46, 735 to 1.69, 740 to 2.2, 750 to 3.07, 810 to 0.59, 825 to 2.36, 829 to 2.5, 830 to 3.69, 840 to 3.99)
+    private val mali = mapOf(31 to (0.010 to 2), 51 to (0.02 to 4), 52 to (0.041 to 2), 57 to (0.122 to 2), 68 to (0.1 to 4), 71 to (0.025 to 8), 72 to (0.033 to 10), 76 to (0.05 to 10), 77 to (0.105 to 9),
+        78 to (0.097 to 14), 310 to (0.08 to 2), 510 to (0.12 to 3), 610 to (0.165 to 4), 615 to (0.3 to 2), 620 to (0.3 to 3), 710 to (0.165 to 10), 715 to (0.33 to 7), 720 to (0.33 to 8), 725 to (0.33 to 8), 925 to (0.33 to 12))
+
+    /** The chip's teraflops by its name; 0 = not known. */
+    fun teraflops(name: String): Double {
         val n = Regex("\\d{2,4}").find(name)?.value?.toInt() ?: 0
         return when {
-            name.contains("Adreno", true) -> when { n < 200 -> 3; n < 612 -> 0; n < 640 || n in 641..643 || n == 710 -> 1; n < 735 -> 2; else -> 3 }
-            name.contains("Immortalis", true) -> 3
-            name.contains("Mali-T", true) -> 0
-            name.contains("Mali", true) -> when (n) { 31, 51, 52 -> 0; 57, 68, 71, 72, 76, 615 -> 1; 77, 78, 310, 510, 610, 710 -> if (n < 600 && n > 100) 1 else 2; else -> 3 }
-            name.contains("Xclipse", true) -> when { n < 900 -> 1; n < 940 -> 2; else -> 3 }
-            name.contains("PowerVR", true) || name.contains("IMG", true) -> if (name.contains("GE8") || name.contains("BXM")) 0 else 1
-            else -> 3
+            name.contains("Adreno", true) -> when { n < 200 -> 0.0; n < 504 -> 0.02; n > 840 -> 4.0; else -> adreno[n] ?: adreno.entries.last { it.key <= n }.value }
+            name.contains("Mali-T", true) -> 0.05
+            name.contains("Mali", true) || name.contains("Immortalis", true) -> {
+                val one = mali[n] ?: return if (n > 700 || name.contains("G1", true)) 3.0 else 0.0
+                val own = Regex("M[CP](\\d+)").find(name)?.groupValues?.get(1)?.toInt()
+                one.first * (own ?: if (n == 715 && name.contains("Immortalis", true)) 11 else one.second)
+            }
+            name.contains("Xclipse", true) -> when { n < 540 -> 0.8; n < 900 -> 1.0; n < 940 -> 1.4; n < 950 -> 2.3; else -> 2.8 }
+            name.contains("PowerVR", true) || name.contains("IMG", true) -> if (name.contains("DXT") || name.contains("CXT")) 1.5 else 0.06
+            else -> 0.0
         }
     }
 
-    /** Which preset: the weakest of processor, graphics chip and memory decides. */
-    fun preset(speed: Double, chip: String, gigabytes: Double): Int = minOf(
-        when { speed <= 0 -> 2; speed < 2.0 -> 0; speed < 3.7 -> 1; speed < 6.0 -> 2; else -> 3 },
-        chip(chip), when { gigabytes < 4.5 -> 0; gigabytes < 6.5 -> 1; else -> 3 },
-    )
+    class Pick(val level: Int, val size: Double) {
+        /** What rio_quality says for it. */
+        val file get() = "%.2f %d hand".format(java.util.Locale.ROOT, size, if (level <= 1) 1 else 0)
+        val name get() = "${qualities[level].name} ${Math.round(size * 100)}%"
+    }
+
+    private fun step(value: Double, vararg limits: Double) = limits.count { value >= it }
+
+    /** speed: best core (see there); tera: teraflops, 0 = not known; gigabytes as Android tells them, a phone sold with 8 has about 7.5; dots: the screen's, in millions. */
+    fun pick(speed: Double, tera: Double, gigabytes: Double, dots: Double): Pick {
+        val chip = if (tera > 0) tera else if (speed > 0) speed * 0.35 else 1.0
+        val level = minOf(if (speed <= 0) 3 else step(speed, 1.3, 2.0, 3.2, 3.8, 5.9, 7.0).coerceAtMost(MAX), step(chip, 0.12, 0.3, 0.75, 1.1, 1.8, 3.0), step(gigabytes, 2.6, 4.5, 5.2, 6.5, 6.5, 10.0).let { if (gigabytes < 6.5) minOf(it, 3) else it })
+        // One teraflop draws two million dots sixty times a second at High with room to spare; estimated from the Retroid of 31 Dec (2.2 teraflops) and his own tablet, not measured chip by chip
+        val size = Math.sqrt(chip * 2.0 / maxOf(dots, 0.3)); return Pick(level, (Math.floor(size * 20 + 1e-6) / 20).coerceIn(0.5, 1.0))
+    }
 
     /** For this device. Asked at the first start and whenever Auto is chosen; nothing changes by itself afterwards. */
-    fun here(context: Context): Int {
+    fun here(context: Context): Pick {
         val memory = ActivityManager.MemoryInfo().also { (context.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager).getMemoryInfo(it) }.totalMem / 1e9
         val hertz = (0 until Runtime.getRuntime().availableProcessors()).map { runCatching { File("/sys/devices/system/cpu/cpu$it/cpufreq/cpuinfo_max_freq").readText().trim().toInt() }.getOrDefault(0) }
         val speed = speed(runCatching { File("/proc/cpuinfo").readText() }.getOrDefault(""), hertz); val gpu = runCatching { gpu() }.getOrDefault("")
-        val n = preset(speed, gpu, memory)
-        ArmbatLog.i("RioFit", "processor %.1f, graphics \"%s\" (%d), memory %.1f GB: %s".format(java.util.Locale.ROOT, speed, gpu, chip(gpu), memory, qualities[n].name))
-        return n
+        @Suppress("DEPRECATION") val screen = android.util.DisplayMetrics().also { (context.getSystemService(Context.WINDOW_SERVICE) as android.view.WindowManager).defaultDisplay.getRealMetrics(it) }
+        val dots = screen.widthPixels.toDouble() * screen.heightPixels / 1e6; val pick = pick(speed, teraflops(gpu), memory, dots)
+        ArmbatLog.i("RioFit", "processor %.1f, graphics \"%s\" %.2f teraflops, memory %.1f GB, screen %.1f million dots: %s".format(java.util.Locale.ROOT, speed, gpu, teraflops(gpu), memory, dots, pick.name))
+        return pick
     }
 
     /** The name of the graphics chip, from a drawing surface of one dot. */
@@ -86,10 +112,10 @@ internal object Fit {
     }
 
     /** All files that belong to a preset, except rio_tune.txt. */
-    fun files(dir: File, to: Quality) {
+    fun files(dir: File, to: Quality, picture: String? = to.file) {
         fun put(name: String, text: String?) { val f = File(dir, name); if (text == null) f.delete() else f.writeText(text + "\n") }
-        val low = to.name == "Low"; val small = low || to.name == "Medium"
-        put("rio_quality", to.file); put("rio_budget", to.streets); put("rio_models", if (low) "0" else null); put("rio_carpics", if (small) "0" else null)
+        val low = qualities.indexOf(to) <= 1; val small = qualities.indexOf(to) <= 2
+        put("rio_quality", picture); put("rio_budget", to.streets); put("rio_models", if (low) "0" else null); put("rio_carpics", if (small) "0" else null)
         put("rio_parts", if (small) "0" else null); put("rio_posts", if (low) "0" else null); put("rio_grain", if (small) "0" else null)
     }
 
@@ -106,8 +132,8 @@ internal object Fit {
             if (prefs.getInt("look", -1) != -1 || prefs.contains("style") || File(dir, "rio_look").exists() || File(dir, "rio_budget").let { it.exists() && it.readText().trim() != "100" }) return
             if (as_.tune.any { (k, v) -> now[k]?.toFloatOrNull() != v.toFloat() }) return
         }
-        val n = here(context); val to = qualities[n]
+        val pick = here(context); val to = qualities[pick.level]
         tune.writeText((lines.filter { it.isNotBlank() && it.trim().substringBefore(' ') !in to.tune } + to.tune.map { "${it.key} ${it.value}" }).joinToString("\n", postfix = "\n"))
-        files(dir, to); prefs.edit().putInt("auto_is", n).apply()
+        files(dir, to, pick.file); prefs.edit().putInt("auto_is", pick.level).putString("auto_file", pick.file).apply()
     }
 }
