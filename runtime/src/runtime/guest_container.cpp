@@ -1,5 +1,6 @@
 #include "armbat/guest_container.h"
 
+#include <charconv>
 #include <chrono>
 #include <algorithm>
 #include <atomic>
@@ -223,6 +224,50 @@ bool WriteTextFile(const std::string& path, const std::string& text) {
     }
     ::close(fd);
     return true;
+}
+
+// The per-CPU symlinks, the shared policy and a relative openat() all
+// name the same sysfs file. Use its identity even when the spelling differs.
+using CpuMaxFreqFiles = std::map<std::pair<dev_t, ino_t>, std::string>;
+
+// Some kernels report different hardware limits to different reader threads.
+// A guest sizing a worker pool should see the same cores before and after a
+// thread is named. Take the limits at boot, alongside the online CPU list.
+// If the set is incomplete, keep the host's behaviour for the entire set.
+CpuMaxFreqFiles SnapshotCpuMaxFreq(const std::string& cache_dir, int cores) {
+    CpuMaxFreqFiles files;
+    for (int cpu = 0; cpu < cores; ++cpu) {
+        const std::string name = "cpu" + std::to_string(cpu);
+        const std::string path = "/sys/devices/system/cpu/" + name + "/cpufreq/cpuinfo_max_freq";
+        struct stat info {};
+        if (::stat(path.c_str(), &info) != 0) {
+            return {};
+        }
+        const auto [entry, first] =
+            files.emplace(std::pair{info.st_dev, info.st_ino}, cache_dir + "/" + name + "-max-freq");
+        if (!first) {
+            continue;
+        }
+
+        const auto bytes = ReadWholeFile(path);
+        std::string value(bytes.begin(), bytes.end());
+        if (value.ends_with('\n')) {
+            value.pop_back();
+        }
+        unsigned khz = 0;
+        const char* end = value.data() + value.size();
+        const auto [ptr, error] = std::from_chars(value.data(), end, khz);
+        if (error != std::errc{} || ptr != end || khz == 0) {
+            return {};
+        }
+        // Replace the previous boot's read-only copy.
+        const std::string& file = entry->second;
+        if ((::unlink(file.c_str()) != 0 && errno != ENOENT) ||
+            !WriteTextFile(file, value + "\n") || ::chmod(file.c_str(), 0444) != 0) {
+            return {};
+        }
+    }
+    return files;
 }
 
 }  // namespace
@@ -1281,7 +1326,8 @@ struct GuestContainer::Impl {
             "/data/user/0/" + guest_package + "/lib", data_root + "/lib"};
         kernel->SetPathMapper([this, host_data_dir, data_alias, lib_links, cache_dir,
                                cpu_info_path, proc_stat_path, cpu_topology_path, guest_package,
-                               shared_storage](const std::string& path) -> std::string {
+                               shared_storage, cpu_max_freq = SnapshotCpuMaxFreq(cache_dir, cores)](
+                                   const std::string& path, int directory) -> std::string {
             // A library name resolved through the guest's class loader lands in
             // the container's stand-in directory, whose files are 64-bit: a
             // guest that resolves a name itself and hands the path to its own
@@ -1329,6 +1375,18 @@ struct GuestContainer::Impl {
                                                     "/sys/devices/system/cpu/online"}) {
                 if (path == topology) {
                     return cpu_topology_path;
+                }
+            }
+            // Only look up a relative name when we have its actual directory.
+            // An unrelated file with the same basename keeps its host semantics.
+            if (!cpu_max_freq.empty() && (directory >= 0 || path.starts_with('/')) &&
+                (path == "cpuinfo_max_freq" || path.ends_with("/cpuinfo_max_freq"))) {
+                struct stat info {};
+                if (::fstatat(directory, path.c_str(), &info, AT_SYMLINK_NOFOLLOW) == 0) {
+                    const auto limit = cpu_max_freq.find({info.st_dev, info.st_ino});
+                    if (limit != cpu_max_freq.end()) {
+                        return limit->second;
+                    }
                 }
             }
             if (const auto host = sysroot->HostPath(path)) {

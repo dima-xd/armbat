@@ -1285,9 +1285,9 @@ bool GuestKernel::WriteGuest(std::uint32_t address, const void* data, std::size_
     return true;
 }
 
-std::string GuestKernel::MapPath(const std::string& guest_path) const {
+std::string GuestKernel::MapPath(const std::string& guest_path, int directory) const {
     const std::string translated = TranslateProcThreadPath(guest_path);
-    const std::string mapped = path_mapper_ ? path_mapper_(translated) : translated;
+    const std::string mapped = path_mapper_ ? path_mapper_(translated, directory) : translated;
     return fuse_names::EncodePath(mapped);
 }
 
@@ -2513,7 +2513,7 @@ std::int32_t GuestKernel::Dispatch(std::uint32_t number, const std::uint32_t* ar
             TrackGuestFd(maps);
             return maps;
         }
-        const std::string host_path = MapPath(path);
+        const std::string host_path = MapPath(path, directory);
 
         const int fd = with_directory
                            ? ::openat(static_cast<int>(args[0]), host_path.c_str(), flags, mode)
@@ -2681,7 +2681,7 @@ std::int32_t GuestKernel::Dispatch(std::uint32_t number, const std::uint32_t* ar
         std::string host_path;
         if (!empty_path) {
             guest_path = ResolveAtPath(std::move(path), directory);
-            host_path = MapPath(guest_path);
+            host_path = MapPath(guest_path, directory);
         }
         struct stat host {};
         if (::fstatat(directory, host_path.c_str(), &host, flags) != 0) {
@@ -2705,7 +2705,7 @@ std::int32_t GuestKernel::Dispatch(std::uint32_t number, const std::uint32_t* ar
         const int mode = static_cast<int>(args[at ? 2 : 1]);
         const int flags = at ? static_cast<int>(args[3]) : 0;
         const std::string guest_path = ResolveAtPath(std::move(path), directory);
-        const std::string host_path = MapPath(guest_path);
+        const std::string host_path = MapPath(guest_path, directory);
         if (::faccessat(directory, host_path.c_str(), mode, flags) == 0) {
             return 0;
         }
