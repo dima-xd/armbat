@@ -18,7 +18,7 @@ class FitTest {
         fit("Low 50%", "Helio G99, 8 GB", "41:d05", "41:d0b", 2.2, "Mali-G57 MC2", 7.6, 1080, 2400)
         fit("Medium 65%", "Galaxy A90 5G, Snapdragon 855, 6 GB", "51:805", "51:804", 2.84, "Adreno (TM) 640", 5.6, 1080, 2400)
         fit("Medium 60%", "Galaxy A55, Exynos 1480, 8 GB", "41:d05", "41:d41", 2.75, "Samsung Xclipse 530", 7.5, 1080, 2340)
-        fit("High+ 80%", "Galaxy S21, Snapdragon 888, 8 GB", "41:d05", "41:d44", 2.84, "Adreno (TM) 660", 7.5, 1080, 2400)
+        fit("High+ 75%", "Galaxy S21, Snapdragon 888, 8 GB", "41:d05", "41:d44", 2.84, "Adreno (TM) 660", 7.5, 1080, 2400)
         fit("High+ 100%", "Retroid, Snapdragon 8 Gen 2, 12 GB", "41:d46", "41:d4e", 3.2, "Adreno (TM) 740", 11.4, 1280, 960)
         fit("Ultra 100%", "Galaxy S24 Ultra, Snapdragon 8 Gen 3, 12 GB", "41:d80", "41:d82", 3.39, "Adreno (TM) 750", 11.4, 1080, 2340)
         fit("Max 100%", "Galaxy S25, Snapdragon 8 Elite, 12 GB", "51:001", "51:001", 4.47, "Adreno (TM) 830", 11.4, 1080, 2340)

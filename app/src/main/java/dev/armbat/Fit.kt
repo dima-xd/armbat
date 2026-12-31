@@ -131,7 +131,7 @@ internal object Fit {
      * Whoever chose a preset or changed a single setting keeps it.
      */
     fun first(context: Context, dir: File, tune: File) {
-        val prefs = context.getSharedPreferences("rio_menu", Context.MODE_PRIVATE); if (prefs.contains("auto_is") && File(dir, "rio_auto_fps").exists()) return
+        val prefs = context.getSharedPreferences("rio_menu", Context.MODE_PRIVATE); if ((prefs.contains("auto_is") || prefs.getInt("look", -1) != -1) && File(dir, "rio_auto_fps").exists()) return
         val pick = here(context)                               // the pictures a second are for everybody, the preset only for who chose none
         if (prefs.contains("auto_is")) return
         val who = File(dir, "rio_quality").let { if (it.exists()) it.readText().trim() else "" }; val lines = tune.readLines()
