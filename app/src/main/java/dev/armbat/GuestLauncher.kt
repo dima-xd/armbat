@@ -3501,10 +3501,10 @@ class GuestLauncher(private val host: Activity) {
         }
         val (panelWidth, panelHeight) = windowSize()
         // The game draws 1440 lines. On a smaller screen most of that is thrown away again (a 960 line handheld got 2.25 times its
-        // own pixels, 31 Dec), so the 3D picture is held at a fifth more than the screen has. Read by RioQualityApply; rio_panel_off = as before.
+        // own pixels, 31 Dec), so the 3D picture has as many lines as the screen, times the setting Resolution (files/rio_res; up to 1.0.3 at most a fifth more). Read by RioQualityApply; rio_panel_off = as before.
         runCatching {
             val off = java.io.File(host.filesDir, "rio_panel_off").exists()
-            val share = if (off) 1f else (minOf(panelWidth, panelHeight) * 1.2f / short).coerceIn(0.5f, 1f)
+            val share = if (off) 1f else (minOf(panelWidth, panelHeight).toFloat() / short).coerceIn(0.2f, 1f) * (runCatching { java.io.File(host.filesDir, "rio_res").readText().trim().toFloat() }.getOrDefault(1f).coerceIn(0.5f, 1f))
             java.io.File(host.filesDir, "rio_panel").writeText(share.toString())
         }
         // files/rio_aspect: another screen's shape (2.222 = a 20:9 phone, 1.333 = 4:3), to look at the interface of phones on a tablet.

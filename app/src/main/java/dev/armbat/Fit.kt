@@ -9,7 +9,7 @@ import java.io.File
 /**
  * The seven presets, and Auto: what suits this very device. Up to 1.0.3 a first start knew two answers, Low under 4.5 GB or 2.25 GHz and High for everybody else ("why are people default on max, auto
  * doesn't seem to even work, it should be different for everyone based on specs" ... "more options for all devices based of teraflops, ram and cpu power", 31 Dec 22:05 and 22:19).
- * Auto takes two things apart: processor, memory and graphics chip say how much there is of the city (one of the seven); teraflops and the dots of the screen say how large the picture is drawn.
+ * How sharp the picture is drawn is a setting of its own, files/rio_res: no preset touches it, native is the default ("always native ... resolution scaler in settings", 31 Dec 22:42).
  */
 internal object Fit {
     class Quality(val name: String, val file: String?, val tune: Map<String, String>, val streets: String? = null)
@@ -18,9 +18,9 @@ internal object Fit {
 
     /** The names are short because "Auto (Medium)" has to stand between the arrows of the game's own menu, 13 letters at most. Nothing changes by itself any more (28 Dec): each preset says how large, how far and how many. Low, Medium, High and Max are those of 1.0.0. */
     val qualities = listOf(
-        Quality("Lowest", "0.5 1 hand", normal + mapOf("4096" to "2.0", "88" to "7680", "76" to "18000000", "4127" to "-1", "4120" to "0.5", "92" to "22000"), "50"),
-        Quality("Low", "0.6 1 hand", normal + mapOf("4096" to "1.5", "88" to "7680", "76" to "18000000", "4127" to "-1", "4120" to "0.5", "92" to "30000"), "100"),
-        Quality("Medium", "0.8 0 hand", normal + mapOf("4120" to "0.5"), "75"), Quality("High", "1.0 0 hand", normal, "100"),
+        Quality("Lowest", "1.0 1 hand", normal + mapOf("4096" to "2.0", "88" to "7680", "76" to "18000000", "4127" to "-1", "4120" to "0.5", "92" to "22000"), "50"),
+        Quality("Low", "1.0 1 hand", normal + mapOf("4096" to "1.5", "88" to "7680", "76" to "18000000", "4127" to "-1", "4120" to "0.5", "92" to "30000"), "100"),
+        Quality("Medium", "1.0 0 hand", normal + mapOf("4120" to "0.5"), "75"), Quality("High", "1.0 0 hand", normal, "100"),
         Quality("High+", "1.0 0 hand", normal + mapOf("4096" to "0.75", "92" to "90000", "96" to "180000"), "100"),
         Quality("Ultra", "1.0 0 hand", normal + mapOf("4096" to "0.4", "212" to "50000", "228" to "58000", "92" to "90000", "96" to "180000"), "125"),
         Quality("Max", "1.0 0 max", normal + mapOf("4096" to "0.25", "88" to "30720", "212" to "50000", "228" to "58000", "92" to "160000", "96" to "320000"), "150"),   // GuestActivity brings older files up to this
@@ -69,20 +69,12 @@ internal object Fit {
         }
     }
 
-    class Pick(val level: Int, val size: Double) {
-        /** What rio_quality says for it. */
-        val file get() = "%.2f %d hand".format(java.util.Locale.ROOT, size, if (level <= 1) 1 else 0)
-        val name get() = "${qualities[level].name} ${Math.round(size * 100)}%"
-    }
-
     private fun step(value: Double, vararg limits: Double) = limits.count { value >= it }
 
-    /** speed: best core (see there); tera: teraflops, 0 = not known; gigabytes as Android tells them, a phone sold with 8 has about 7.5; dots: the screen's, in millions. */
-    fun pick(speed: Double, tera: Double, gigabytes: Double, dots: Double): Pick {
-        val chip = if (tera > 0) tera else if (speed > 0) speed * 0.35 else 1.0
-        val level = minOf(if (speed <= 0) 3 else step(speed, 1.3, 2.0, 3.7, 4.0, 5.9, 7.0).coerceAtMost(MAX), step(chip, 0.12, 0.3, 1.0, 1.3, 2.0, 3.0), step(gigabytes, 2.6, 4.5, 5.2, 6.5, 6.5, 10.0).let { if (gigabytes < 6.5) minOf(it, 3) else it })
-        // One teraflop for 1.2 million dots sixty times a second. A Galaxy A55 (0.8) had its graphics chip at 100 % on Low, 60 % size, at 120 Hz (31 Dec 22:24); up to then this said 2.0. Not measured chip by chip
-        val size = Math.sqrt(chip * 1.2 / maxOf(dots, 0.3)); return Pick(level, (Math.floor(size * 20 + 1e-6) / 20).coerceIn(0.5, 1.0))
+    /** Which preset. speed: best core (see there); tera: teraflops, 0 = not known; gigabytes as Android tells them, a phone sold with 8 has about 7.5; dots: what is drawn natively, in millions. */
+    fun pick(speed: Double, tera: Double, gigabytes: Double, dots: Double): Int {
+        val chip = (if (tera > 0) tera else if (speed > 0) speed * 0.35 else 1.2) * (2.6 / maxOf(dots, 0.3)).coerceIn(0.5, 1.5)          // a phone with 1080 lines has 2.6 million; more dots leave less for each
+        return minOf(if (speed <= 0) 3 else step(speed, 1.3, 2.0, 3.2, 4.0, 5.9, 7.0).coerceAtMost(MAX), step(chip, 0.15, 0.35, 0.9, 1.3, 2.0, 3.0), if (gigabytes < 6.5) step(gigabytes, 2.6, 4.5, 5.2) else if (gigabytes < 10) 5 else 6)
     }
 
     /**
@@ -92,13 +84,14 @@ internal object Fit {
     fun rate(speed: Double, tera: Double): Int = if ((speed > 0 && speed < 3.7) || (tera > 0 && tera < 0.95)) 60 else 90
 
     /** For this device. Asked at the first start and whenever Auto is chosen; nothing changes by itself afterwards. */
-    fun here(context: Context): Pick {
+    fun here(context: Context): Int {
         val memory = ActivityManager.MemoryInfo().also { (context.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager).getMemoryInfo(it) }.totalMem / 1e9
         val hertz = (0 until Runtime.getRuntime().availableProcessors()).map { runCatching { File("/sys/devices/system/cpu/cpu$it/cpufreq/cpuinfo_max_freq").readText().trim().toInt() }.getOrDefault(0) }
         val speed = speed(runCatching { File("/proc/cpuinfo").readText() }.getOrDefault(""), hertz); val gpu = runCatching { gpu() }.getOrDefault("")
-        @Suppress("DEPRECATION") val screen = android.util.DisplayMetrics().also { (context.getSystemService(Context.WINDOW_SERVICE) as android.view.WindowManager).defaultDisplay.getRealMetrics(it) }
-        val dots = screen.widthPixels.toDouble() * screen.heightPixels / 1e6; val pick = pick(speed, teraflops(gpu), memory, dots)
-        ArmbatLog.i("RioFit", "processor %.1f, graphics \"%s\" %.2f teraflops, memory %.1f GB, screen %.1f million dots: %s".format(java.util.Locale.ROOT, speed, gpu, teraflops(gpu), memory, dots, pick.name) + ", ${rate(speed, teraflops(gpu))} fps")
+        val screen = metrics(context)
+        val lines = minOf(screen.widthPixels, screen.heightPixels, 1440).toDouble(); val dots = lines * lines * maxOf(screen.widthPixels, screen.heightPixels) / minOf(screen.widthPixels, screen.heightPixels) / 1e6
+        val pick = pick(speed, teraflops(gpu), memory, dots)
+        ArmbatLog.i("RioFit", "processor %.1f, graphics \"%s\" %.2f teraflops, memory %.1f GB, %.1f million dots: %s".format(java.util.Locale.ROOT, speed, gpu, teraflops(gpu), memory, dots, qualities[pick].name) + ", ${rate(speed, teraflops(gpu))} fps")
         File(context.filesDir, "rio_auto_fps").writeText("${rate(speed, teraflops(gpu))}\n")
         return pick
     }
@@ -119,10 +112,10 @@ internal object Fit {
     }
 
     /** All files that belong to a preset, except rio_tune.txt. */
-    fun files(dir: File, to: Quality, picture: String? = to.file) {
+    fun files(dir: File, to: Quality) {
         fun put(name: String, text: String?) { val f = File(dir, name); if (text == null) f.delete() else f.writeText(text + "\n") }
         val low = qualities.indexOf(to) <= 1; val small = qualities.indexOf(to) <= 2
-        put("rio_quality", picture); put("rio_budget", to.streets); put("rio_models", if (low) "0" else null); put("rio_carpics", if (small) "0" else null)
+        put("rio_quality", to.file); put("rio_budget", to.streets); put("rio_models", if (low) "0" else null); put("rio_carpics", if (small) "0" else null)
         put("rio_parts", if (small) "0" else null); put("rio_posts", if (low) "0" else null); put("rio_grain", if (small) "0" else null)
     }
 
@@ -131,18 +124,37 @@ internal object Fit {
      * Whoever chose a preset or changed a single setting keeps it.
      */
     fun first(context: Context, dir: File, tune: File) {
+        try { choose(context, dir, tune) } finally { runCatching { resolution(context, dir) } }
+    }
+
+    /** Up to 1.0.3 Low drew 60 % of 1440 lines and Medium 80 %. Who chose one of them keeps as many lines, now as the setting Resolution. The game of 2011 keeps its own small picture. */
+    private fun resolution(context: Context, dir: File) {
+        val prefs = context.getSharedPreferences("rio_menu", Context.MODE_PRIVATE); if (prefs.contains("res_apart")) return
+        val file = File(dir, "rio_quality"); val w = if (file.exists()) file.readText().trim().split(' ') else emptyList(); val old = w.getOrNull(0)?.toDoubleOrNull() ?: 1.0
+        val m = metrics(context); val lines = minOf(m.widthPixels, m.heightPixels, 1440).toDouble()
+        if (old < 1 && prefs.getInt("look", -1) != (if (prefs.contains("seven")) 9 else 6)) {
+            val share = (old * 1440 / lines * 10).let { Math.round(it) / 10.0 }
+            if (share < 1) File(dir, "rio_res").writeText("%.1f\n".format(java.util.Locale.ROOT, share.coerceAtLeast(0.5)))
+            file.writeText("1.0 ${w.getOrElse(1) { "0" }} ${w.getOrElse(2) { "hand" }}\n")
+        }
+        prefs.edit().putBoolean("res_apart", true).apply()
+    }
+
+    @Suppress("DEPRECATION") private fun metrics(context: Context) = android.util.DisplayMetrics().also { (context.getSystemService(Context.WINDOW_SERVICE) as android.view.WindowManager).defaultDisplay.getRealMetrics(it) }
+
+    private fun choose(context: Context, dir: File, tune: File) {
         val prefs = context.getSharedPreferences("rio_menu", Context.MODE_PRIVATE); if ((prefs.contains("auto_is") || prefs.getInt("look", -1) != -1) && File(dir, "rio_auto_fps").exists()) return
         val pick = here(context)                               // the pictures a second are for everybody, the preset only for who chose none
         if (prefs.contains("auto_is")) return
         val who = File(dir, "rio_quality").let { if (it.exists()) it.readText().trim() else "" }; val lines = tune.readLines()
         val now = lines.associate { it.trim().substringBefore(' ') to it.trim().substringAfter(' ') }
         if (who.endsWith("hand") || who.endsWith("max")) {
-            val as_ = qualities.firstOrNull { it.file == who && (it.name == "Low" || it.name == "High") } ?: return
+            val as_ = qualities.firstOrNull { who == (if (it.name == "Low") "0.6 1 hand" else if (it.name == "High") it.file else null) } ?: return
             if (prefs.getInt("look", -1) != -1 || prefs.contains("style") || File(dir, "rio_look").exists() || File(dir, "rio_budget").let { it.exists() && it.readText().trim() != "100" }) return
             if (as_.tune.any { (k, v) -> now[k]?.toFloatOrNull() != v.toFloat() }) return
         }
-        val to = qualities[pick.level]
+        val to = qualities[pick]
         tune.writeText((lines.filter { it.isNotBlank() && it.trim().substringBefore(' ') !in to.tune } + to.tune.map { "${it.key} ${it.value}" }).joinToString("\n", postfix = "\n"))
-        files(dir, to, pick.file); prefs.edit().putInt("auto_is", pick.level).putString("auto_file", pick.file).apply()
+        files(dir, to); File(dir, "rio_res").delete(); prefs.edit().putInt("auto_is", pick).apply()
     }
 }

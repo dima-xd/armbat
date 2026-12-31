@@ -168,9 +168,9 @@ class ModMenu(private val activity: Activity, private val host: Host) {
     }
     private fun same(a: String, b: String) = a == b || (a.toFloatOrNull() != null && a.toFloatOrNull() == b.toFloatOrNull())
     /** The preset all settings belong to, or null when something was changed by hand. */
-    private fun quality(picture: String? = null): Fit.Quality? = qualities.firstOrNull { q -> text("rio_quality") == (picture ?: q.file) && q.tune.all { same(tuned(it.key), it.value) } && text("rio_budget") == q.streets }
-    private fun quality(to: Fit.Quality, picture: String? = to.file) {
-        val done = runCatching { tune(to.tune); Fit.files(activity.filesDir, to, picture) }.isSuccess
+    private fun quality(): Fit.Quality? = qualities.firstOrNull { q -> text("rio_quality") == q.file && q.tune.all { same(tuned(it.key), it.value) } && text("rio_budget") == q.streets }
+    private fun quality(to: Fit.Quality) {
+        val done = runCatching { tune(to.tune); Fit.files(activity.filesDir, to) }.isSuccess
         if (!done) host.toast("Could not save the quality")
     }
 
@@ -266,9 +266,7 @@ class ModMenu(private val activity: Activity, private val host: Host) {
     private fun graphics(): List<Item> = listOf(
         Item("🖥", "Graphics", value = { lookNames()[lookNow()] }) { runCatching { look((lookNow() + 1) % LOOKS.size) }.onFailure { host.toast("Could not save it") }; reopen() },
         head("Picture"),
-        Item("🖥", "Resolution", value = { "${((picture()[0].toFloatOrNull() ?: 1f) * 100).roundToInt()} %" }) {
-            val steps = listOf("0.4", "0.5", "0.6", "0.7", "0.8", "0.9", "1.0"); val (scale, mip) = picture(); picture(steps[(steps.indexOfFirst { same(it, scale) } + 1) % steps.size], mip)
-        },
+        Item("🖥", "Resolution", value = { page[1].list()[page[1].now()] }) { page[1].let { it.set((it.now() + 1) % it.list().size) }; host.toast("After a restart"); reopen() },
         Item("🖥", "Textures", value = { when (picture()[1]) { "0" -> "Full"; "1" -> "Half"; else -> "Quarter" } }) { val (scale, mip) = picture(); picture(scale, when (mip) { "0" -> "1"; "1" -> "2"; else -> "0" }) },
         cycle("📱", "Frame rate", rates, maxOf(0, rates.indexOfFirst { it.second == (text("rio_fps")?.toFloatOrNull() ?: 0f) })) { host.frameRate(if (it == 0f) null else it.toInt()) },
         head("Colours"),
@@ -335,18 +333,18 @@ class ModMenu(private val activity: Activity, private val host: Host) {
             if (n > HD) { tune(normal.filterKeys { it in pictureKeys }); put("rio_quality", "0.6 1 hand") }
             tune(mapOf("4127" to "-1", "4102" to "0.72"))                                                         // 100 of 139: the drag of 2011
         } else {
-            val fit = if (n == AUTO) Fit.here(activity) else null; prefs.edit().putInt("auto_is", fit?.level ?: -1).putString("auto_file", fit?.file).apply(); if (fit != null) quality(qualities[fit.level], fit.file) else quality(qualities[n])
+            val fit = if (n == AUTO) Fit.here(activity) else -1; prefs.edit().putInt("auto_is", fit).apply(); quality(qualities[if (n == AUTO) fit else n])
             put("rio_weather", weather); put("rio_sound", sound); tune(mapOf("4102" to camera))
         }
         prefs.edit().putInt("look", n).putString("look_is", state()).remove("style").remove("old_quality").remove("old_tune").remove("old_camera").apply()
-        host.toast("${lookNames()[n]} is on" + (if (n == AUTO) ", picture size ${((prefs.getString("auto_file", null)?.substringBefore(' ')?.toDoubleOrNull() ?: 1.0) * 100).toInt()} %" else "") + if (startState != null && startState != atStart()) ". Save your game, then restart it to see everything" else "")
+        host.toast("${lookNames()[n]} is on" + if (startState != null && startState != atStart()) ". Save your game, then restart it to see everything" else "")
     }
     /** What the list decides, as one text: as long as it is the same, the choice still holds. */
     private fun state() = (listOf(text("rio_quality"), text("rio_look")) + pictureKeys.map(::tuned) + parts[0].second.filter { it.name != "Weather" }.map { "${it.isNew()}" }).joinToString("|")
     private fun lookNow(): Int {
         if (lookNext >= 0) return lookNext
         val n = prefs.getInt("look", -1); if (n in LOOKS.indices && prefs.getString("look_is", null) == state()) return n
-        val auto = if (n == -1) prefs.getString("auto_file", null) else null; val own = auto != null && qualities.indexOf(quality(auto)) == prefs.getInt("auto_is", -1)
+        val own = n == -1 && prefs.getInt("auto_is", -1).let { it >= 0 && qualities.indexOf(quality()) == it }
         val q = if (own) AUTO else qualities.indexOf(quality()); return if (q >= 0 && !vanilla && switched.all { it.isNew() || it.name == "Weather" || it.name == "Clearer sound" }) q else LOOKS.size
     }
     /** "Custom" stands there only while single things were changed in the mod menu. */
@@ -359,13 +357,14 @@ class ModMenu(private val activity: Activity, private val host: Host) {
     private val lookDone = Runnable { val n = lookNext; lookNext = -1; if (n >= 0) { ArmbatLog.i("RioMenu", "look: ${LOOKS[n]}"); runCatching { look(n) }.onFailure { ArmbatLog.w("RioMenu", "look: $it"); host.toast("Could not save it") } } }
 
     /** What the game reads only when it starts. */
-    private fun atStart() = listOf("rio_quality", "rio_models", "rio_carpics", "rio_parts").joinToString("|") { text(it) ?: "" } + "|" + tuned("88")
+    private fun atStart() = listOf("rio_quality", "rio_res", "rio_models", "rio_carpics", "rio_parts").joinToString("|") { text(it) ?: "" } + "|" + tuned("88")
     private val skies = listOf("Dynamic" to null, "Sunny" to "0.12 0 0 0.2", "Cloudy" to "0.55 0 0 0.5", "Rain" to "1 0.6 0.2 0.4", "Storm" to "1 1 0.3 1", "Fog" to "0.6 0 1 0.05", "Off" to "off")
     private val turns = listOf("50 %" to "0.5", "70 %" to "0.7", "80 %" to "0.8", "90 %" to "0.9", "100 %" to "0", "110 %" to "1.1", "120 %" to "1.2", "135 %" to "1.35", "150 %" to "1.5", "200 %" to "2")
     private fun of(name: String, now: () -> String, vararg all: Pair<String, String>, set: (String) -> Unit) = Choice(name, { all.map { it.first } }, { maxOf(0, all.indexOfFirst { same(it.second, now()) }) }) { set(all[it].second) }
     private fun named(name: String) = parts.flatMap { it.second }.first { it.name == name }
     private val page by lazy { listOf(
         Choice("Graphics", ::lookNames, ::lookNow) { n -> if (n in LOOKS.indices) { lookNext = n; ui.removeCallbacks(lookDone); ui.postDelayed(lookDone, 1000) } },
+        of("Resolution", { text("rio_res") ?: "1.0" }, "Native" to "1.0", "90 %" to "0.9", "80 %" to "0.8", "70 %" to "0.7", "60 %" to "0.6", "50 %" to "0.5") { put("rio_res", if (it == "1.0") null else it) },
         Choice("Weather", { skies.map { it.first } }, { maxOf(0, skies.indexOfFirst { it.second == text("rio_weather") }) }) { put("rio_weather", skies[it].second) },
         Choice("Show fps", { listOf("Off", "On") }, { if (prefs.getBoolean("meter_fps", false)) 1 else 0 }) { prefs.edit().putBoolean("meter_fps", it == 1).apply(); meter() },
     ) }
@@ -377,7 +376,6 @@ class ModMenu(private val activity: Activity, private val host: Host) {
             of("Detail", { tuned("4096") }, "Low" to "1.5", "Medium" to "1.0", "High" to "0.6", "Max" to "0.25") { v ->
                 tune(mapOf("4096" to v, "76" to if (v == "1.5") "18000000" else "81000000") + if (v == "0.25" || v == "0.6") mapOf("88" to "30720", "212" to "50000", "228" to "58000") else mapOf("88" to if (v == "1.5") "7680" else "30720", "212" to "34000", "228" to "42000")) },
             Choice("Shadows", { listOf("Low", "Medium", "High") }, { if (!people.isNew()) 0 else if (!sun.isNew() || !posts.isNew()) 1 else 2 }) { n -> people.set(n > 0); sun.set(n > 1); posts.set(n > 1) },
-            of("Sharpness", { picture()[0] }, "50 %" to "0.5", "60 %" to "0.6", "70 %" to "0.7", "80 %" to "0.8", "90 %" to "0.9", "100 %" to "1.0") { put("rio_quality", "$it ${picture()[1]} " + if (picture()[2] == "max") "max" else "hand") },
             of("Colours", { looks()[0] }, "Original" to "0", "Rich" to "1", "Vivid" to "1.8") { looks(0, it) },
         )
     }

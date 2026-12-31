@@ -3144,10 +3144,10 @@ void RioQualityApply(std::byte* perf) {
     // The app says how much of the picture the screen can show at all (GuestLauncher.virtualSize): never draw more than that.
     float panel = 1.0f;
     if (std::FILE* f = std::fopen(RioFile("rio_panel").c_str(), "r")) {
-        if (std::fscanf(f, "%f", &panel) < 1 || !(panel >= 0.5f && panel <= 1.0f)) panel = 1.0f;
+        if (std::fscanf(f, "%f", &panel) < 1 || !(panel >= 0.1f && panel <= 1.0f)) panel = 1.0f;
         std::fclose(f);
     }
-    scale = std::clamp(std::min(scale, panel), 0.35f, 1.0f);
+    scale = std::clamp(scale * panel, 0.25f, 1.0f);           // the preset of 2011 has 0.6, all others 1
     mip = std::clamp(mip, 0, 2);
     std::memcpy(perf + 0x64, &scale, 4);
     std::memcpy(perf + 0x6c, &mip, 4);
