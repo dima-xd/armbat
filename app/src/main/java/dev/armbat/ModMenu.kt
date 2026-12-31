@@ -152,14 +152,8 @@ class ModMenu(private val activity: Activity, private val host: Host) {
      * change it by itself, no file = automatic. detail (key 4096) is the distance factor for near models, smaller = further; pool (key 88) is
      * the room for them, 76 how far small things are drawn, 92 how far the city is looked at at all (60000 = 600 m), 4127 the trees (-1 = as in 2011), 212 and 228 how far away the near models are fetched (1/100 m). With 88 too small for that, trees and walls are missing (28 Dec). They live in files/rio_tune.txt. All of it stays until something else is picked.
      */
-    private class Quality(val name: String, val file: String?, val tune: Map<String, String>, val streets: String? = null)
-    private val normal = mapOf("4096" to "1.0", "88" to "30720", "76" to "81000000", "4127" to "0", "4120" to "0", "92" to "60000", "96" to "120000", "212" to "34000", "228" to "42000")
-    /** Nothing changes by itself any more (28 Dec): each preset says how large, how far and how many. */
-    private val qualities = listOf(
-        Quality("Low", "0.6 1 hand", normal + mapOf("4096" to "1.5", "88" to "7680", "76" to "18000000", "4127" to "-1", "4120" to "0.5", "92" to "30000"), "100"),
-        Quality("Medium", "0.8 0 hand", normal + mapOf("4120" to "0.5"), "75"), Quality("High", "1.0 0 hand", normal, "100"),
-        Quality("Max", "1.0 0 max", normal + mapOf("4096" to "0.25", "88" to "30720", "212" to "50000", "228" to "58000", "92" to "160000", "96" to "320000"), "150"),   // GuestActivity brings older files up to this
-    )
+    private val normal = Fit.normal
+    private val qualities = Fit.qualities
     private fun text(name: String) = runCatching { File(activity.filesDir, name).readText().trim() }.getOrNull()
     private fun put(name: String, text: String?) { val f = File(activity.filesDir, name); if (text == null) f.delete() else f.writeText(text + "\n") }
     private fun tuned(key: String): String = text("rio_tune.txt")?.lines()?.lastOrNull { it.trim().substringBefore(' ') == key }?.trim()?.substringAfter(' ') ?: normal[key] ?: "0"
@@ -172,9 +166,9 @@ class ModMenu(private val activity: Activity, private val host: Host) {
     }
     private fun same(a: String, b: String) = a == b || (a.toFloatOrNull() != null && a.toFloatOrNull() == b.toFloatOrNull())
     /** The preset all settings belong to, or null when something was changed by hand. */
-    private fun quality(): Quality? = qualities.firstOrNull { q -> text("rio_quality") == q.file && q.tune.all { same(tuned(it.key), it.value) } && text("rio_budget") == q.streets }
-    private fun quality(to: Quality) {
-        val done = runCatching { tune(to.tune); put("rio_quality", to.file); put("rio_budget", to.streets); put("rio_models", if (to.name == "Low") "0" else null); put("rio_carpics", if (to.name == "Low" || to.name == "Medium") "0" else null); put("rio_parts", if (to.name == "Low" || to.name == "Medium") "0" else null); put("rio_posts", if (to.name == "Low") "0" else null); put("rio_grain", if (to.name == "Low" || to.name == "Medium") "0" else null) }.isSuccess
+    private fun quality(): Fit.Quality? = qualities.firstOrNull { q -> text("rio_quality") == q.file && q.tune.all { same(tuned(it.key), it.value) } && text("rio_budget") == q.streets }
+    private fun quality(to: Fit.Quality) {
+        val done = runCatching { tune(to.tune); Fit.files(activity.filesDir, to) }.isSuccess
         if (!done) host.toast("Could not save the quality")
     }
 
@@ -319,14 +313,6 @@ class ModMenu(private val activity: Activity, private val host: Host) {
     /** One row. set gets the place in the list. */
     private class Choice(val name: String, val list: () -> List<String>, val now: () -> Int, val set: (Int) -> Unit)
 
-    /** Which preset suits this device: memory and the fastest core, looked at once when Auto is chosen. Nothing changes by itself afterwards. */
-    private fun fitting(): Quality {
-        val memory = android.app.ActivityManager.MemoryInfo().also { (activity.getSystemService(Context.ACTIVITY_SERVICE) as android.app.ActivityManager).getMemoryInfo(it) }.totalMem / 1e9
-        val fastest = (0 until Runtime.getRuntime().availableProcessors()).maxOfOrNull { runCatching { File("/sys/devices/system/cpu/cpu$it/cpufreq/cpuinfo_max_freq").readText().trim().toInt() }.getOrDefault(0) } ?: 0
-        val ghz = fastest / 1e6
-        return qualities[when { memory < 4.5 || (fastest > 0 && ghz < 2.25) -> 0; memory < 6.5 || (fastest > 0 && ghz < 2.7) -> 1; memory < 11 || (fastest > 0 && ghz < 3.2) -> 2; else -> 3 }]
-    }
-
     private val pictureKeys = listOf("4096", "88", "76", "4127", "92", "96", "212", "228")
     /**
      * Sets everything there is, so no choice before it shines through. 0-3 the presets with all that is new, 4 the one that suits the device, 5 the game of 2011 in full sharpness, 6 the game of 2011
@@ -347,21 +333,24 @@ class ModMenu(private val activity: Activity, private val host: Host) {
             if (n > HD) { tune(normal.filterKeys { it in pictureKeys }); put("rio_quality", "0.6 1 hand") }
             tune(mapOf("4127" to "-1", "4102" to "0.72"))                                                         // 100 of 139: the drag of 2011
         } else {
-            quality(if (n == AUTO) fitting() else qualities[n])
+            val fit = if (n == AUTO) Fit.here(activity) else -1; prefs.edit().putInt("auto_is", fit).apply(); quality(qualities[if (n == AUTO) fit else n])
             put("rio_weather", weather); put("rio_sound", sound); tune(mapOf("4102" to camera))
         }
         prefs.edit().putInt("look", n).putString("look_is", state()).remove("style").remove("old_quality").remove("old_tune").remove("old_camera").apply()
-        host.toast("${LOOKS[n]} is on" + if (startState != null && startState != atStart()) ". Save your game, then restart it to see everything" else "")
+        host.toast("${lookNames()[n]} is on" + if (startState != null && startState != atStart()) ". Save your game, then restart it to see everything" else "")
     }
     /** What the list decides, as one text: as long as it is the same, the choice still holds. */
     private fun state() = (listOf(text("rio_quality"), text("rio_look")) + pictureKeys.map(::tuned) + parts[0].second.filter { it.name != "Weather" }.map { "${it.isNew()}" }).joinToString("|")
     private fun lookNow(): Int {
         if (lookNext >= 0) return lookNext
         val n = prefs.getInt("look", -1); if (n in LOOKS.indices && prefs.getString("look_is", null) == state()) return n
-        val q = qualities.indexOf(quality()); return if (q >= 0 && !vanilla && switched.all { it.isNew() || it.name == "Weather" || it.name == "Clearer sound" }) q else LOOKS.size
+        val q = qualities.indexOf(quality()); return if (q >= 0 && !vanilla && switched.all { it.isNew() || it.name == "Weather" || it.name == "Clearer sound" }) (if (n == -1 && q == prefs.getInt("auto_is", -1)) AUTO else q) else LOOKS.size
     }
     /** "Custom" stands there only while single things were changed in the mod menu. */
-    private fun lookNames() = if (lookNext < 0 && lookNow() == LOOKS.size) LOOKS + "Custom" else LOOKS
+    private fun lookNames(): List<String> {
+        val fit = prefs.getInt("auto_is", -1); val all = LOOKS.mapIndexed { i, name -> if (i == AUTO && fit in qualities.indices) "Auto (${qualities[fit].name})" else name }      // so everybody sees what Auto came to
+        return if (lookNext < 0 && lookNow() == LOOKS.size) all + "Custom" else all
+    }
     /** Going through the list is free: the one that is left standing for a second is done. */
     private var lookNext = -1
     private val lookDone = Runnable { val n = lookNext; lookNext = -1; if (n >= 0) { ArmbatLog.i("RioMenu", "look: ${LOOKS[n]}"); runCatching { look(n) }.onFailure { ArmbatLog.w("RioMenu", "look: $it"); host.toast("Could not save it") } } }
