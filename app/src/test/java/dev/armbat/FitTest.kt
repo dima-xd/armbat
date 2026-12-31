@@ -12,14 +12,14 @@ class FitTest {
     }
 
     @Test fun devices() {
-        fit("Very Low 50%", "Redmi 9A, Helio G25, 2 GB", "41:d03", "41:d03", 2.0, "PowerVR Rogue GE8320", 1.9, 720, 1600)
-        fit("Very Low 50%", "Galaxy A13, Exynos 850, 4 GB", "41:d05", "41:d05", 2.0, "Mali-G52", 3.7, 1080, 2408)
+        fit("Lowest 50%", "Redmi 9A, Helio G25, 2 GB", "41:d03", "41:d03", 2.0, "PowerVR Rogue GE8320", 1.9, 720, 1600)
+        fit("Lowest 50%", "Galaxy A13, Exynos 850, 4 GB", "41:d05", "41:d05", 2.0, "Mali-G52", 3.7, 1080, 2408)
         fit("Low 50%", "Redmi Note 11, Snapdragon 680, 6 GB", "41:d05", "41:d09", 2.4, "Adreno (TM) 610", 5.6, 1080, 2400)
         fit("Low 50%", "Helio G99, 8 GB", "41:d05", "41:d0b", 2.2, "Mali-G57 MC2", 7.6, 1080, 2400)
         fit("Medium 85%", "Galaxy A90 5G, Snapdragon 855, 6 GB", "51:805", "51:804", 2.84, "Adreno (TM) 640", 5.6, 1080, 2400)
         fit("High 75%", "Galaxy A55, Exynos 1480, 8 GB", "41:d05", "41:d41", 2.75, "Samsung Xclipse 530", 7.5, 1080, 2340)
-        fit("Very High 100%", "Galaxy S21, Snapdragon 888, 8 GB", "41:d05", "41:d44", 2.84, "Adreno (TM) 660", 7.5, 1080, 2400)
-        fit("Very High 100%", "Retroid, Snapdragon 8 Gen 2, 12 GB", "41:d46", "41:d4e", 3.2, "Adreno (TM) 740", 11.4, 1280, 960)
+        fit("High+ 100%", "Galaxy S21, Snapdragon 888, 8 GB", "41:d05", "41:d44", 2.84, "Adreno (TM) 660", 7.5, 1080, 2400)
+        fit("High+ 100%", "Retroid, Snapdragon 8 Gen 2, 12 GB", "41:d46", "41:d4e", 3.2, "Adreno (TM) 740", 11.4, 1280, 960)
         fit("Ultra 100%", "Galaxy S24 Ultra, Snapdragon 8 Gen 3, 12 GB", "41:d80", "41:d82", 3.39, "Adreno (TM) 750", 11.4, 1080, 2340)
         fit("Max 100%", "Galaxy S25, Snapdragon 8 Elite, 12 GB", "51:001", "51:001", 4.47, "Adreno (TM) 830", 11.4, 1080, 2340)
     }

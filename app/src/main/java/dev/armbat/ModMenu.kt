@@ -339,7 +339,7 @@ class ModMenu(private val activity: Activity, private val host: Host) {
             put("rio_weather", weather); put("rio_sound", sound); tune(mapOf("4102" to camera))
         }
         prefs.edit().putInt("look", n).putString("look_is", state()).remove("style").remove("old_quality").remove("old_tune").remove("old_camera").apply()
-        host.toast("${lookNames()[n]} is on" + if (startState != null && startState != atStart()) ". Save your game, then restart it to see everything" else "")
+        host.toast("${lookNames()[n]} is on" + (if (n == AUTO) ", picture size ${((prefs.getString("auto_file", null)?.substringBefore(' ')?.toDoubleOrNull() ?: 1.0) * 100).toInt()} %" else "") + if (startState != null && startState != atStart()) ". Save your game, then restart it to see everything" else "")
     }
     /** What the list decides, as one text: as long as it is the same, the choice still holds. */
     private fun state() = (listOf(text("rio_quality"), text("rio_look")) + pictureKeys.map(::tuned) + parts[0].second.filter { it.name != "Weather" }.map { "${it.isNew()}" }).joinToString("|")
@@ -351,7 +351,7 @@ class ModMenu(private val activity: Activity, private val host: Host) {
     }
     /** "Custom" stands there only while single things were changed in the mod menu. */
     private fun lookNames(): List<String> {
-        val fit = prefs.getInt("auto_is", -1); val size = prefs.getString("auto_file", null)?.substringBefore(' ')?.toDoubleOrNull() ?: 1.0; val all = LOOKS.mapIndexed { i, name -> if (i == AUTO && fit in qualities.indices) "Auto (${Fit.Pick(fit, size).name})" else name }      // so everybody sees what Auto came to
+        val fit = prefs.getInt("auto_is", -1); val all = LOOKS.mapIndexed { i, name -> if (i == AUTO && fit in qualities.indices) "Auto (${qualities[fit].name})" else name }      // so everybody sees what Auto came to
         return if (lookNext < 0 && lookNow() == LOOKS.size) all + "Custom" else all
     }
     /** Going through the list is free: the one that is left standing for a second is done. */

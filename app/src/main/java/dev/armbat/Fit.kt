@@ -16,12 +16,12 @@ internal object Fit {
 
     val normal = mapOf("4096" to "1.0", "88" to "30720", "76" to "81000000", "4127" to "0", "4120" to "0", "92" to "60000", "96" to "120000", "212" to "34000", "228" to "42000")
 
-    /** Nothing changes by itself any more (28 Dec): each preset says how large, how far and how many. Low, Medium, High and Max are those of 1.0.0. */
+    /** The names are short because "Auto (Medium)" has to stand between the arrows of the game's own menu, 13 letters at most. Nothing changes by itself any more (28 Dec): each preset says how large, how far and how many. Low, Medium, High and Max are those of 1.0.0. */
     val qualities = listOf(
-        Quality("Very Low", "0.5 1 hand", normal + mapOf("4096" to "2.0", "88" to "7680", "76" to "18000000", "4127" to "-1", "4120" to "0.5", "92" to "22000"), "50"),
+        Quality("Lowest", "0.5 1 hand", normal + mapOf("4096" to "2.0", "88" to "7680", "76" to "18000000", "4127" to "-1", "4120" to "0.5", "92" to "22000"), "50"),
         Quality("Low", "0.6 1 hand", normal + mapOf("4096" to "1.5", "88" to "7680", "76" to "18000000", "4127" to "-1", "4120" to "0.5", "92" to "30000"), "100"),
         Quality("Medium", "0.8 0 hand", normal + mapOf("4120" to "0.5"), "75"), Quality("High", "1.0 0 hand", normal, "100"),
-        Quality("Very High", "1.0 0 hand", normal + mapOf("4096" to "0.75", "92" to "90000", "96" to "180000"), "100"),
+        Quality("High+", "1.0 0 hand", normal + mapOf("4096" to "0.75", "92" to "90000", "96" to "180000"), "100"),
         Quality("Ultra", "1.0 0 hand", normal + mapOf("4096" to "0.4", "212" to "50000", "228" to "58000", "92" to "90000", "96" to "180000"), "125"),
         Quality("Max", "1.0 0 max", normal + mapOf("4096" to "0.25", "88" to "30720", "212" to "50000", "228" to "58000", "92" to "160000", "96" to "320000"), "150"),   // GuestActivity brings older files up to this
     )
