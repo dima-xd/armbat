@@ -29,6 +29,7 @@ The image's root is `/system`, so the files were copied byte for byte from
 | lib/libz.so       | 91796   | 35ccef969e2ead8af10d3e632efd7256cfeac7e9   |
 | lib/libc++.so     | 575132  | 89cfa71758288a9071ac91297c5d0ddc7ae8ba44   |
 | lib/libcutils.so  | 100412  | 5dfa1df69145fb849c128af95f12e9fa554c54b8   |
+| lib/libsonivox.so | 354496  | af3c3c2276c09a598ec06bc0add3f4a31caf4019   |
 | lib/libcrypto.so  | 1052976 | af4d43fef6e8f8d61fd687d9d8abb090dd9e3a25   |
 | lib/libssl.so     | 262056  | 708dd63b54208990fb7e278f4bf2e72b60c3bc74   |
 
@@ -51,6 +52,9 @@ script verifies every file against it and refuses to use a different image.
   name the linker refuses to load the launcher, so both are part of the
   sysroot rather than container shims: they are real AOSP code and run on the
   guest libc as they do on a device.
+* `libsonivox.so` is the platform's MIDI synthesizer. Applications load it
+  directly with `System.loadLibrary("sonivox")`; it is real AOSP code and uses
+  only the guest libc, libm and log APIs, so it runs on the guest side.
 * `libcrypto.so` and `libssl.so` are the platform's OpenSSL. They were never
   part of the NDK, but older games link against them, and without them the
   linker refuses the game's own library. Android 6 replaced OpenSSL with

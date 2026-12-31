@@ -12,6 +12,7 @@ armeabi-v7a emulator system image:
   lib/libz.so
   lib/libc++.so
   lib/libcutils.so
+  lib/libsonivox.so
   lib/libcrypto.so
   lib/libssl.so
 

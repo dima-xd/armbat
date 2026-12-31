@@ -6,5 +6,6 @@ af4d43fef6e8f8d61fd687d9d8abb090dd9e3a25    1052976  lib/libcrypto.so
 310fa4556fdf1b9b4be5c6109a50862e054b52f0      13708  lib/libdl.so
 22ddfde99b556d7bc7cb8d3990250a1788f0b23d     132780  lib/libm.so
 708dd63b54208990fb7e278f4bf2e72b60c3bc74     262056  lib/libssl.so
+af3c3c2276c09a598ec06bc0add3f4a31caf4019     354496  lib/libsonivox.so
 98e3cb00f6db42fc4065d73d52af60ca337b4014      22116  lib/libstdc++.so
 35ccef969e2ead8af10d3e632efd7256cfeac7e9      91796  lib/libz.so

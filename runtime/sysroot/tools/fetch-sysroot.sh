@@ -25,6 +25,7 @@ FILES=(
     '/lib/libz.so:lib/libz.so'
     '/lib/libc++.so:lib/libc++.so'
     '/lib/libcutils.so:lib/libcutils.so'
+    '/lib/libsonivox.so:lib/libsonivox.so'
 )
 # Android 6 replaced OpenSSL with BoringSSL, which lacks functions that games
 # from before it import (SSLv2_client_method).

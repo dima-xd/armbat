@@ -29,6 +29,7 @@
 #include "shim_liblog.h"
 #include "shim_libopensles.h"
 #include "shim_libtsec_wrapper.h"
+#include "shim_libutils.h"
 #include "sysroot_libc.h"
 #include "sysroot_libcrypto.h"
 #include "sysroot_libcxx.h"
@@ -37,6 +38,7 @@
 #include "sysroot_libm.h"
 #include "sysroot_linker.h"
 #include "sysroot_libssl.h"
+#include "sysroot_libsonivox.h"
 #include "sysroot_libstdcpp.h"
 #include "sysroot_libz.h"
 
@@ -71,6 +73,8 @@ const Image kImages[] = {
      sysroot_libcxx::kLibcxxSize},
     {"libcutils.so", "/system/lib/libcutils.so", sysroot_libcutils::kLibcutilsImage,
      sysroot_libcutils::kLibcutilsSize},
+    {"libsonivox.so", "/system/lib/libsonivox.so", sysroot_libsonivox::kLibsonivoxImage,
+     sysroot_libsonivox::kLibsonivoxSize},
     // Never part of the NDK, but older games link against the platform's copy
     // (ZombieSmash, E. Warriors 2). Android 5.1's OpenSSL: the BoringSSL of
     // later releases lacks functions they import.
@@ -100,6 +104,7 @@ const Image kImages[] = {
     // never loads and every Java_* export it carries stays unregistered.
     {"libtsec_wrapper.so", "/system/lib/libtsec_wrapper.so", shims::kTsecImage,
      shims::kTsecSize},
+    {"libutils.so", "/system/lib/libutils.so", shims::kUtilsImage, shims::kUtilsSize},
     // Not part of the platform image: the container's answer to a name lookup,
     // mapped before the application so its getaddrinfo() is the one that wins.
     {"libarmbat_net.so", "/system/lib/libarmbat_net.so", guest_net::kNetImage,

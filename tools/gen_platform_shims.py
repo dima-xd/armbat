@@ -106,7 +106,11 @@ FIXED_API = {
     "libart": JNI_INVOCATION_API,
     "libdvm": JNI_INVOCATION_API,
     "libtsec_wrapper": TSEC_STREAMING_API,
+    # AOSP libutils is only listed in DT_NEEDED by libsonivox, which imports
+    # no symbols from it; its __android_log_print binding comes via liblog.
+    "libutils": [],
 }
+FORCE_NEEDED = {"libutils": ["liblog"]}
 
 # The NDK ships one libGLESv2 stub per API level and it carries the GLES 2.0
 # surface only. A device's libGLESv2.so exports the GLES 3.x core and extension
@@ -321,6 +325,13 @@ def build(ndk: str, out_dir: str, api: int, libraries: list[str]) -> int:
             # of that era carried both, so the shims do too.
             "-Wl,--hash-style=both",
             "-Wl,-z,noexecstack",
+        ]
+        needed = FORCE_NEEDED.get(library)
+        if needed:
+            command.append("-Wl,--no-as-needed")
+            for dependency in needed:
+                command.append(os.path.join(stub_root, dependency + ".so"))
+        command += [
             "-o",
             target,
             source,
