@@ -3147,7 +3147,7 @@ void RioQualityApply(std::byte* perf) {
         if (std::fscanf(f, "%f", &panel) < 1 || !(panel >= 0.1f && panel <= 1.0f)) panel = 1.0f;
         std::fclose(f);
     }
-    scale = std::clamp(scale * panel, 0.25f, 1.0f);           // the preset of 2011 has 0.6, all others 1
+    scale = std::clamp(std::min(scale, panel), 0.25f, 1.0f);           // the preset of 2011 has 0.6, all others 1: they take what the app says
     mip = std::clamp(mip, 0, 2);
     std::memcpy(perf + 0x64, &scale, 4);
     std::memcpy(perf + 0x6c, &mip, 4);
