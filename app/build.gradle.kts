@@ -139,6 +139,14 @@ android {
         }
     }
 
+    // Only one question: does anything here use what Android 10 does not have yet?
+    lint {
+        checkOnly += listOf("NewApi", "InlinedApi")
+        abortOnError = false
+        checkReleaseBuilds = false
+        textReport = true
+    }
+
     packaging {
         jniLibs {
             useLegacyPackaging = false

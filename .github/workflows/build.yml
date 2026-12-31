@@ -199,6 +199,13 @@ jobs:
           done
           exit 1
 
+      - name: Calls newer than the oldest Android
+        # A report, not a gate: what lint finds is printed and has to be looked at.
+        continue-on-error: true
+        run: |
+          ./gradlew --no-daemon :app:lintRelease -x :app:externalNativeBuildRelease > lint.log 2>&1 || tail -40 lint.log
+          for f in app/build/reports/lint-results-*.txt; do echo "LINT $f"; cat "$f"; done
+
       - name: Compiler cache stats
         # The hit rate is the only evidence that the cache is doing anything;
         # without it a broken launcher looks exactly like a cold cache.

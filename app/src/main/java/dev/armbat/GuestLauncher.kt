@@ -1137,11 +1137,13 @@ class GuestLauncher(private val host: Activity) {
                 }
                 val scaleX = ancestorX * surface.width / frame.width()
                 val scaleY = ancestorY * surface.height / frame.height()
-                if (Build.VERSION.SDK_INT >= 31) {
+                // setPosition and setScale came with Android 13; asking for 31 here ended the game on every Android 12 device
+                // at its first picture (NoSuchMethodError, Galaxy A90 5G, 31 Dec)
+                if (Build.VERSION.SDK_INT >= 33) {
                     layers.setPosition(control, location[0].toFloat(), location[1].toFloat())
                     layers.setScale(control, scaleX, scaleY)
                 } else {
-                    // Android 10 and 11 offer the same thing as one call: the whole buffer into this rectangle
+                    // Android 10 to 12 offer the same thing as one call: the whole buffer into this rectangle
                     layers.setGeometry(control, android.graphics.Rect(0, 0, frame.width(), frame.height()), android.graphics.Rect(location[0], location[1],
                         location[0] + Math.round(frame.width() * scaleX), location[1] + Math.round(frame.height() * scaleY)), Surface.ROTATION_0)
                 }
