@@ -30,35 +30,33 @@ class MicroGRuntime private constructor(
     private val lock = Any()
     private val hosted = HashMap<String, HostedPackage>()
 
-    fun targets(intent: Intent): Boolean = packages.targets(intent)
-
     fun contextFor(packageName: String): Context? {
         if (!packages.has(packageName)) return null
         return runCatching { hostedPackage(packageName).context }.getOrNull()
     }
 
-    fun bindService(intent: Intent, connection: ServiceConnection, flags: Int): Boolean =
-        resolveTargets(intent).any { (packageName, serviceIntent) ->
-            bind(packageName, serviceIntent, connection, flags)
-        }
-
-    fun startService(intent: Intent): android.content.ComponentName? {
-        for ((packageName, serviceIntent) in resolveTargets(intent)) {
-            val started = runCatching {
-                hostedPackage(packageName).start(serviceIntent)
-            }.onFailure {
-                ArmbatLog.e(TAG, "microG service start failed: $packageName", it)
-            }.getOrNull()
-            if (started != null) return started
-        }
-        return null
+    fun bindService(intent: Intent, connection: ServiceConnection, flags: Int): Boolean {
+        val resolved = packages.resolveService(intent, 0) ?: return false
+        val packageName = resolved.component?.packageName ?: return false
+        return bind(packageName, resolved, connection, flags)
     }
 
-    fun stopService(intent: Intent): Boolean =
-        resolveTargets(intent).any { (packageName, serviceIntent) ->
-            runCatching { hostedPackage(packageName).stop(serviceIntent) }
-                .getOrDefault(false)
-        }
+    fun startService(intent: Intent): android.content.ComponentName? {
+        val resolved = packages.resolveService(intent, 0) ?: return null
+        val packageName = resolved.component?.packageName ?: return null
+        return runCatching {
+            hostedPackage(packageName).start(resolved)
+        }.onFailure {
+            ArmbatLog.e(TAG, "microG service start failed: $packageName", it)
+        }.getOrNull()
+    }
+
+    fun stopService(intent: Intent): Boolean {
+        val resolved = packages.resolveService(intent, 0) ?: return false
+        val packageName = resolved.component?.packageName ?: return false
+        return runCatching { hostedPackage(packageName).stop(resolved) }
+            .getOrDefault(false)
+    }
 
     fun unbindService(connection: ServiceConnection): Boolean {
         val snapshot = synchronized(lock) { hosted.values.toList() }
@@ -80,21 +78,6 @@ class MicroGRuntime private constructor(
         for (item in snapshot) {
             runCatching { item.destroy() }
         }
-    }
-
-    private fun resolveTargets(intent: Intent): List<Pair<String, Intent>> {
-        val targetNames: List<String> = when {
-            intent.component != null -> listOfNotNull(intent.component?.packageName)
-            intent.`package` != null -> listOfNotNull(intent.`package`)
-            else -> packages.packageNames.toList()
-        }
-        val resolved = ArrayList<Pair<String, Intent>>()
-        for (packageName in targetNames) {
-            if (!packages.has(packageName)) continue
-            val explicit = packages.resolveService(packageName, intent, 0) ?: continue
-            resolved.add(packageName to explicit)
-        }
-        return resolved
     }
 
     private fun bind(

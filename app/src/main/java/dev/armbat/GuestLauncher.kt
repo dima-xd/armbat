@@ -488,7 +488,8 @@ class GuestLauncher(
 
         private val microGRuntime: MicroGRuntime? by microGRuntimeDelegate
 
-        private fun microGTargets(intent: Intent): Boolean = microGPackages?.targets(intent) == true
+        private fun microGTargets(intent: Intent): Boolean =
+            microGPackages?.targets(intent, MicroGPackages.Kind.SERVICE, 0) == true
 
         /**
          * A resolver that answers the archive's own authorities from those
@@ -1067,28 +1068,39 @@ class GuestLauncher(
 
         /** The explicit host intent for a service this phone has, or null. */
         private fun hostServiceIntent(service: Intent): Intent? {
-            val component = service.component
+            val microG = microGPackages
+            val matched = ArchiveComponents.matched(service)
+            val component = matched.component
             if (component != null) {
+                if (component.packageName == guestPackage) return null
+                if (microG?.ownsPackage(component.packageName) == true) return null
+                if (guestPackageManager.isAbsentPackage(component.packageName)) return null
                 val installed = runCatching {
                     // Not this.getPackageManager: a signature-killer repack
                     // answers package probes through the guest (GuestPackageManager).
                     baseContext.packageManager.getApplicationInfo(component.packageName, 0)
                 }.isSuccess
-                return if (installed) service else null
+                return if (installed) resolvedServiceIntent(service, component) else null
             }
-            val packageName = service.`package`
+            val packageName = matched.`package`
             if (packageName != null) {
+                if (packageName == guestPackage) return null
+                if (microG?.ownsPackage(packageName) == true) return null
+                if (guestPackageManager.isAbsentPackage(packageName)) return null
                 val installed = runCatching {
                     baseContext.packageManager.getApplicationInfo(packageName, 0)
                 }.isSuccess
                 if (!installed) return null
             }
             val info = runCatching {
-                // The container's API level rejects implicit service intents before resolution.
-                baseContext.packageManager.resolveService(service, 0)?.serviceInfo
+                // Resolve through the guest view so host and microG services rank together.
+                guestPackageManager.resolveService(service, 0)?.serviceInfo
             }.getOrNull() ?: return null
+            if (info.packageName == guestPackage) return null
+            if (microG?.ownsPackage(info.packageName) == true) return null
+            if (guestPackageManager.isAbsentPackage(info.packageName)) return null
             return runCatching {
-                Intent(service).setComponent(ComponentName(info.packageName, info.name))
+                resolvedServiceIntent(service, ComponentName(info.packageName, info.name))
             }.getOrNull()
         }
 
@@ -1136,11 +1148,6 @@ class GuestLauncher(
             if (guestLicensing.handles(service)) {
                 return guestLicensing.bind(conn)
             }
-            if (microGTargets(service)) {
-                if (microGRuntime?.bindService(service, conn, flags) == true) return true
-                refuseService("bindService", service)
-                return false
-            }
             if (guestServices.handles(service)) {
                 return guestServices.bind(service, conn, flags)
             }
@@ -1164,6 +1171,11 @@ class GuestLauncher(
                     }
                 }
                 return bound
+            }
+            if (microGTargets(service)) {
+                if (microGRuntime?.bindService(service, conn, flags) == true) return true
+                refuseService("bindService", service)
+                return false
             }
             refuseService("bindService", service)
             return false
@@ -1192,12 +1204,6 @@ class GuestLauncher(
         }
 
         override fun startService(service: Intent): ComponentName? {
-            if (microGTargets(service)) {
-                val started = microGRuntime?.startService(service)
-                if (started != null) return started
-                refuseService("startService", service)
-                return null
-            }
             if (guestServices.handles(service)) {
                 return guestServices.start(service)
             }
@@ -1205,18 +1211,18 @@ class GuestLauncher(
             if (host != null) {
                 return runCatching { super.startService(host) }.getOrNull()
             }
+            if (microGTargets(service)) {
+                val started = microGRuntime?.startService(service)
+                if (started != null) return started
+                refuseService("startService", service)
+                return null
+            }
             refuseService("startService", service)
             return null
         }
 
         /** A newer archive asks for a foreground service by a call of its own. */
         override fun startForegroundService(service: Intent): ComponentName? {
-            if (microGTargets(service)) {
-                val started = microGRuntime?.startService(service)
-                if (started != null) return started
-                refuseService("startForegroundService", service)
-                return null
-            }
             if (guestServices.handles(service)) {
                 return guestServices.start(service)
             }
@@ -1224,22 +1230,28 @@ class GuestLauncher(
             if (host != null) {
                 return runCatching { super.startForegroundService(host) }.getOrNull()
             }
+            if (microGTargets(service)) {
+                val started = microGRuntime?.startService(service)
+                if (started != null) return started
+                refuseService("startForegroundService", service)
+                return null
+            }
             refuseService("startForegroundService", service)
             return null
         }
 
         override fun stopService(service: Intent): Boolean {
-            if (microGTargets(service)) {
-                if (microGRuntime?.stopService(service) == true) return true
-                refuseService("stopService", service)
-                return false
-            }
             if (guestServices.handles(service)) {
                 return guestServices.stop(service)
             }
             val host = hostServiceIntent(service)
             if (host != null) {
                 return runCatching { super.stopService(host) }.getOrDefault(false)
+            }
+            if (microGTargets(service)) {
+                if (microGRuntime?.stopService(service) == true) return true
+                refuseService("stopService", service)
+                return false
             }
             refuseService("stopService", service)
             return false

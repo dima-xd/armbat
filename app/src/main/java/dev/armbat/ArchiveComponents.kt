@@ -6,11 +6,72 @@ import android.content.IntentFilter
 import android.content.pm.ActivityInfo
 import android.content.pm.ApplicationInfo
 import android.content.pm.ComponentInfo
+import android.content.pm.PackageInfo
 import android.content.pm.PackageManager
 import android.content.pm.ProviderInfo
 import android.content.pm.ResolveInfo
 import android.content.pm.ServiceInfo
 import android.content.res.Resources
+import java.util.concurrent.ConcurrentHashMap
+
+/** Session enabled states for packages and components the platform does not install. */
+internal class ComponentStates {
+    private val states = ConcurrentHashMap<ComponentName, Int>()
+    private val applications = ConcurrentHashMap<String, Int>()
+
+    fun get(component: ComponentName): Int =
+        states[component] ?: PackageManager.COMPONENT_ENABLED_STATE_DEFAULT
+
+    fun set(component: ComponentName, state: Int) {
+        states[component] = state
+    }
+
+    fun getApplication(packageName: String): Int =
+        applications[packageName] ?: PackageManager.COMPONENT_ENABLED_STATE_DEFAULT
+
+    fun setApplication(packageName: String, state: Int) {
+        applications[packageName] = state
+    }
+}
+
+internal fun componentEnabledByState(state: Int, infoEnabled: Boolean): Boolean = when (state) {
+    PackageManager.COMPONENT_ENABLED_STATE_ENABLED -> true
+    PackageManager.COMPONENT_ENABLED_STATE_DEFAULT -> infoEnabled
+    else -> false
+}
+
+internal fun resolvedServiceIntent(original: Intent, component: ComponentName): Intent =
+    Intent(original).setComponent(component)
+
+internal data class ResolveRank(
+    val priority: Int,
+    val preferredOrder: Int,
+    val isDefault: Boolean,
+    val match: Int,
+    val system: Boolean,
+    val packageName: String,
+) : Comparable<ResolveRank> {
+    override fun compareTo(other: ResolveRank): Int {
+        if (priority != other.priority) return other.priority.compareTo(priority)
+        if (preferredOrder != other.preferredOrder) {
+            return other.preferredOrder.compareTo(preferredOrder)
+        }
+        if (isDefault != other.isDefault) return if (isDefault) -1 else 1
+        if (match != other.match) return other.match.compareTo(match)
+        if (system != other.system) return if (system) -1 else 1
+        return packageName.compareTo(other.packageName)
+    }
+}
+
+@Suppress("LongParameterList")
+internal fun resolveRank(
+    priority: Int,
+    preferredOrder: Int,
+    isDefault: Boolean,
+    match: Int,
+    system: Boolean,
+    packageName: String,
+): ResolveRank = ResolveRank(priority, preferredOrder, isDefault, match, system, packageName)
 
 /**
  * The components an archive declares, answered as an installed package's are.
@@ -30,6 +91,9 @@ internal class ArchiveComponents(
     resources: Resources?,
     private val packageName: String,
     private val application: (Int) -> ApplicationInfo,
+    private val states: ComponentStates?,
+    archivedInfo: PackageInfo? = null,
+    archivedFilters: Map<ApkManifest.Kind, Map<String, List<ApkManifest.DeclaredFilter>>>? = null,
 ) {
     /** A component and the filters its manifest gives it. */
     class Declared<T : ComponentInfo>(val info: T, val filters: List<ApkManifest.DeclaredFilter>)
@@ -39,9 +103,14 @@ internal class ArchiveComponents(
     val services: List<Declared<ServiceInfo>>
     val providers: List<Declared<ProviderInfo>>
 
+    private val activityActions by lazy { actionIndex(activities) }
+    private val receiverActions by lazy { actionIndex(receivers) }
+    private val serviceActions by lazy { actionIndex(services) }
+    private val providerActions by lazy { actionIndex(providers) }
+
     init {
         @Suppress("DEPRECATION")
-        val archived = path?.let {
+        val archived = archivedInfo ?: path?.let {
             runCatching {
                 base.getPackageArchiveInfo(
                     it,
@@ -51,7 +120,8 @@ internal class ArchiveComponents(
                 )
             }.getOrNull()
         }
-        val filters = path?.let { ApkManifest.componentFilters(it, resources, useRoundIcon(base)) }.orEmpty()
+        val filters = archivedFilters
+            ?: path?.let { ApkManifest.componentFilters(it, resources, useRoundIcon(base)) }.orEmpty()
         fun <T : ComponentInfo> declared(infos: Array<T>?, kind: ApkManifest.Kind) =
             infos?.map { Declared(it, filters[kind]?.get(it.name).orEmpty()) }.orEmpty()
         activities = declared(archived?.activities, ApkManifest.Kind.ACTIVITY)
@@ -90,39 +160,90 @@ internal class ArchiveComponents(
         matched.component?.let { component ->
             return listOfNotNull(find(list, component, flags)?.let { resolved(it) })
         }
-        val defaultOnly = flags and PackageManager.MATCH_DEFAULT_ONLY != 0
         val owner by lazy(LazyThreadSafetyMode.NONE) { application(flags) }
         val found = ArrayList<ResolveInfo>()
         for (declared in list) {
-            if (!listed(declared.info, flags)) {
-                continue
-            }
-            for (declaredFilter in declared.filters) {
-                val filter = declaredFilter.filter
-                val match = filter.match(
-                    matched.action, intent.type, matched.scheme, matched.data,
-                    matched.categories, TAG,
-                )
-                if (match < 0 || (defaultOnly && !filter.hasCategory(Intent.CATEGORY_DEFAULT))) {
-                    continue
+            val (declaredFilter, match) = match(declared, matched, intent.type, flags) ?: continue
+            val filter = declaredFilter.filter
+            found += resolved(answer(declared.info, flags, owner)).apply {
+                priority = filter.priority
+                this.match = match
+                isDefault = filter.hasCategory(Intent.CATEGORY_DEFAULT)
+                if (flags and PackageManager.GET_RESOLVED_FILTER != 0) {
+                    this.filter = IntentFilter(filter)
                 }
-                found += resolved(answer(declared.info, flags, owner)).apply {
-                    priority = filter.priority
-                    this.match = match
-                    isDefault = filter.hasCategory(Intent.CATEGORY_DEFAULT)
-                    if (flags and PackageManager.GET_RESOLVED_FILTER != 0) {
-                        this.filter = IntentFilter(filter)
-                    }
-                    // The platform also copies the icon into the hidden
-                    // iconResourceId, which apps are denied (max-target-o).
-                    labelRes = declaredFilter.labelRes
-                    nonLocalizedLabel = declaredFilter.nonLocalizedLabel
-                    icon = declaredFilter.icon
-                }
-                break
+                // The platform also copies the icon into the hidden
+                // iconResourceId, which apps are denied (max-target-o).
+                labelRes = declaredFilter.labelRes
+                nonLocalizedLabel = declaredFilter.nonLocalizedLabel
+                icon = declaredFilter.icon
             }
         }
         return found.sortedWith(ORDER)
+    }
+
+    /** Whether [intent] matches a [kind] component filter this archive declares. */
+    fun matches(kind: MicroGPackages.Kind, intent: Intent, flags: Int): Boolean {
+        val matched = matched(intent)
+        return when (kind) {
+            MicroGPackages.Kind.ACTIVITY ->
+                matches(activities, activityActions, matched, intent.type, flags)
+            MicroGPackages.Kind.RECEIVER ->
+                matches(receivers, receiverActions, matched, intent.type, flags)
+            MicroGPackages.Kind.SERVICE ->
+                matches(services, serviceActions, matched, intent.type, flags)
+            MicroGPackages.Kind.PROVIDER ->
+                matches(providers, providerActions, matched, intent.type, flags)
+        }
+    }
+
+    private fun <T : ComponentInfo> matches(
+        list: List<Declared<T>>,
+        index: Map<String, List<Declared<T>>>,
+        matched: Intent,
+        type: String?,
+        flags: Int,
+    ): Boolean {
+        if (matched.component != null) {
+            return find(list, matched.component, flags) != null
+        }
+        val candidates = actionCandidates(list, index, matched.action)
+        return candidates.any { match(it, matched, type, flags) != null }
+    }
+
+    private fun <T : ComponentInfo> match(
+        declared: Declared<T>,
+        matched: Intent,
+        type: String?,
+        flags: Int,
+    ): Pair<ApkManifest.DeclaredFilter, Int>? {
+        if (!listed(declared.info, flags)) return null
+        val defaultOnly = flags and PackageManager.MATCH_DEFAULT_ONLY != 0
+        for (declaredFilter in declared.filters) {
+            val filter = declaredFilter.filter
+            val match = filter.match(
+                matched.action, type, matched.scheme, matched.data, matched.categories, TAG,
+            )
+            if (match >= 0 && (!defaultOnly || filter.hasCategory(Intent.CATEGORY_DEFAULT))) {
+                return declaredFilter to match
+            }
+        }
+        return null
+    }
+
+    private fun <T : ComponentInfo> actionIndex(
+        list: List<Declared<T>>,
+    ): Map<String, List<Declared<T>>> {
+        val index = HashMap<String, MutableList<Declared<T>>>()
+        for (declared in list) {
+            val actions = HashSet<String>()
+            for (declaredFilter in declared.filters) {
+                val iterator = declaredFilter.filter.actionsIterator() ?: continue
+                while (iterator.hasNext()) actions.add(iterator.next())
+            }
+            for (action in actions) index.getOrPut(action) { ArrayList() }.add(declared)
+        }
+        return index
     }
 
     /** The provider that serves [authority]; a provider may list several, separated by ';'. */
@@ -134,7 +255,12 @@ internal class ArchiveComponents(
     /** The providers that run in [processName], or all of them for null. */
     fun providers(processName: String?, flags: Int): List<ProviderInfo> {
         val found = providers.filter {
-            listed(it.info, flags) && (processName == null || it.info.processName == processName)
+            listed(it.info, flags) && (processName == null ||
+                MicroGPackages.canonicalProcess(
+                    it.info.processName,
+                    it.info.packageName,
+                    packageName,
+                ) == processName)
         }
         if (found.isEmpty()) {
             return emptyList()
@@ -152,6 +278,11 @@ internal class ArchiveComponents(
             is ProviderInfo -> ProviderInfo(info)
             else -> error("unexpected component ${info.javaClass}")
         } as T
+        copy.processName = MicroGPackages.canonicalProcess(
+            info.processName,
+            info.packageName,
+            packageName,
+        )
         copy.packageName = packageName
         copy.applicationInfo = ApplicationInfo(owner)
         if (flags and PackageManager.GET_META_DATA == 0) {
@@ -171,10 +302,17 @@ internal class ArchiveComponents(
     companion object {
         private const val TAG = "ArchiveComponents"
 
+        internal fun useSelector(outerHasComponent: Boolean, hasSelector: Boolean): Boolean =
+            !outerHasComponent && hasSelector
+
         /** What the platform matches: the selector of an intent that names no component. */
         @JvmStatic
         fun matched(intent: Intent): Intent =
-            if (intent.component == null) intent.selector ?: intent else intent
+            if (useSelector(intent.component != null, intent.selector != null)) {
+                intent.selector ?: intent
+            } else {
+                intent
+            }
 
         /**
          * The order the platform gives a resolution of any component kind
@@ -182,16 +320,32 @@ internal class ArchiveComponents(
          * order, default category, match quality, system, then package name.
          */
         @JvmField
-        val ORDER: Comparator<ResolveInfo> = compareByDescending<ResolveInfo> { it.priority }
-            .thenByDescending { it.preferredOrder }
-            .thenByDescending { it.isDefault }
-            .thenByDescending { it.match }
-            // ResolveInfo.system is hidden; the platform sets it from this flag.
-            .thenByDescending { (component(it)?.applicationInfo?.flags ?: 0) and ApplicationInfo.FLAG_SYSTEM != 0 }
-            .thenBy { component(it)?.packageName.orEmpty() }
+        val ORDER: Comparator<ResolveInfo> = Comparator { left, right ->
+            infoRank(left).compareTo(infoRank(right))
+        }
+
+        private fun infoRank(info: ResolveInfo): ResolveRank {
+            val component = component(info)
+            return resolveRank(
+                info.priority,
+                info.preferredOrder,
+                info.isDefault,
+                info.match,
+                // ResolveInfo.system is hidden; the platform sets it from this flag.
+                ((component?.applicationInfo?.flags ?: 0)
+                    and ApplicationInfo.FLAG_SYSTEM) != 0,
+                component?.packageName.orEmpty(),
+            )
+        }
 
         private fun component(info: ResolveInfo): ComponentInfo? =
             info.activityInfo ?: info.serviceInfo ?: info.providerInfo
+
+        internal fun <T> actionCandidates(
+            list: List<T>,
+            index: Map<String, List<T>>,
+            action: String?,
+        ): List<T> = if (action == null) list else index[action].orEmpty()
 
         /**
          * The order of a provider list (ComputerEngine's sProviderInitOrderSorter):
@@ -211,12 +365,23 @@ internal class ArchiveComponents(
             id != 0 && framework.getBoolean(id)
         }.getOrDefault(false)
 
-        /**
-         * A disabled component is listed only for MATCH_DISABLED_COMPONENTS, as
-         * on a device; a component of a disabled application is disabled
-         * (ComponentInfo.isEnabled).
-         */
-        private fun listed(info: ComponentInfo, flags: Int) =
-            info.isEnabled || flags and PackageManager.MATCH_DISABLED_COMPONENTS != 0
+    }
+
+    /**
+     * A disabled component is listed only for MATCH_DISABLED_COMPONENTS, as
+     * on a device; a component of a disabled application is disabled.
+     */
+    private fun listed(info: ComponentInfo, flags: Int): Boolean {
+        if (flags and PackageManager.MATCH_DISABLED_COMPONENTS != 0) return true
+        if (states == null) return info.isEnabled
+        val appState = states.getApplication(packageName)
+        if (!componentEnabledByState(appState, true)) return false
+        val state = states.get(ComponentName(packageName, info.name))
+        val defaultEnabled = if (appState == PackageManager.COMPONENT_ENABLED_STATE_ENABLED) {
+            info.enabled
+        } else {
+            info.isEnabled
+        }
+        return componentEnabledByState(state, defaultEnabled)
     }
 }

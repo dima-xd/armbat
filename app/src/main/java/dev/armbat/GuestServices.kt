@@ -67,11 +67,14 @@ class GuestServices(
      * class to instantiate, and the platform would have resolved it through the
      * package manager, which does not list an archive.
      */
-    fun handles(intent: Intent): Boolean = intent.component?.packageName == packageName
+    private fun componentOf(intent: Intent): ComponentName? =
+        ArchiveComponents.matched(intent).component
+
+    fun handles(intent: Intent): Boolean = componentOf(intent)?.packageName == packageName
 
     /** Answers a bind, or false when the guest has no such service. */
     fun bind(intent: Intent, connection: ServiceConnection, flags: Int): Boolean {
-        val name = intent.component?.className ?: return false
+        val name = componentOf(intent)?.className ?: return false
         if (!isService(name)) {
             return false
         }
@@ -97,7 +100,8 @@ class GuestServices(
 
     /** Answers a start, or null when the guest has no such service. */
     fun start(intent: Intent): ComponentName? {
-        val name = intent.component?.className ?: return null
+        val component = componentOf(intent) ?: return null
+        val name = component.className
         if (!isService(name)) {
             return null
         }
@@ -105,7 +109,8 @@ class GuestServices(
         main.post {
             val instance = obtain(name) ?: return@post
             instance.started = true
-            runCatching { instance.service.onStartCommand(Intent(intent), 0, startId) }
+            val delivered = Intent(intent).setComponent(component)
+            runCatching { instance.service.onStartCommand(delivered, 0, startId) }
                 .onFailure {
                     ArmbatLog.e(TAG, "guest service $name did not start", it)
                     end(instance)
@@ -115,7 +120,7 @@ class GuestServices(
     }
 
     fun stop(intent: Intent): Boolean {
-        val name = intent.component?.className ?: return false
+        val name = componentOf(intent)?.className ?: return false
         val instance = synchronized(lock) { instances[name] } ?: return false
         main.post { end(instance) }
         return true

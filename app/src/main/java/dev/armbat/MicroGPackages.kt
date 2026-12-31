@@ -26,7 +26,11 @@ class MicroGPackages private constructor(
     private val base: PackageManager,
     private val hostIdentity: ApplicationInfo,
     private val archives: Map<String, Archive>,
+    private val hostPackages: Set<String>,
+    private val states: ComponentStates,
 ) {
+    /** The component kind a query asks the manifest for. */
+    enum class Kind { ACTIVITY, RECEIVER, SERVICE, PROVIDER }
 
     private class Archive(
         private val base: PackageManager,
@@ -34,11 +38,13 @@ class MicroGPackages private constructor(
         val apkPath: String,
         val resources: Resources?,
         private val hostIdentity: ApplicationInfo,
+        private val states: ComponentStates,
     ) {
         val application: (Int) -> ApplicationInfo = { flags ->
             val archived = runCatching {
                 base.getPackageArchiveInfo(apkPath, PackageManager.GET_META_DATA)?.applicationInfo
             }.getOrNull()
+            val rawPackage = archived?.packageName ?: packageName
             GuestApplicationInfo.present(
                 archived,
                 hostIdentity,
@@ -46,10 +52,13 @@ class MicroGPackages private constructor(
                 null,
                 hostIdentity.dataDir,
                 (flags and PackageManager.GET_META_DATA) != 0,
-            )
+            ).also {
+                it.packageName = packageName
+                it.processName = canonicalProcess(it.processName, rawPackage, packageName)
+            }
         }
         val components: ArchiveComponents by lazy {
-            ArchiveComponents(base, apkPath, resources, packageName, application)
+            ArchiveComponents(base, apkPath, resources, packageName, application, states)
         }
         val signatures: Array<Signature> get() = officialSignatures().clone()
         val signingInfo: SigningInfo? get() = officialSigningInfo
@@ -65,23 +74,38 @@ class MicroGPackages private constructor(
             val parsed = runCatching {
                 base.getPackageArchiveInfo(apkPath, PackageManager.GET_PERMISSIONS)
             }.getOrNull()
-            parsed?.permissions.orEmpty().associateBy { it.name }
+            parsed?.permissions.orEmpty().associate { permission ->
+                val copy = PermissionInfo(permission)
+                copy.packageName = packageName
+                permission.name to copy
+            }
         }
 
         fun requests(permission: String): Boolean = permission in requested
         fun permission(name: String): PermissionInfo? = declared[name]
+        fun permissions(): Collection<PermissionInfo> = declared.values
 
         fun providerInfos(): Array<ProviderInfo>? {
-            return runCatching {
+            val parsed = runCatching {
                 base.getPackageArchiveInfo(apkPath, PackageManager.GET_PROVIDERS)
                     ?.providers
-            }.getOrNull()
+            }.getOrNull() ?: return null
+            return parsed.map { provider ->
+                val rawPackage = provider.packageName
+                ProviderInfo(provider).also {
+                    it.packageName = packageName
+                    it.processName = canonicalProcess(it.processName, rawPackage, packageName)
+                }
+            }.toTypedArray()
         }
     }
 
     val packageNames: Set<String> get() = archives.keys
 
     fun has(packageName: String?): Boolean = packageName != null && archives.containsKey(packageName)
+
+    fun ownsPackage(packageName: String?): Boolean =
+        packageName != null && (archives.containsKey(packageName) || packageName in hostPackages)
 
     fun apkPath(packageName: String): String = requireArchive(packageName).apkPath
 
@@ -91,6 +115,18 @@ class MicroGPackages private constructor(
 
     fun requestsPermission(packageName: String, permission: String): Boolean =
         requireArchive(packageName).requests(permission)
+
+    fun componentState(component: ComponentName): Int = states.get(component)
+
+    fun setComponentState(component: ComponentName, state: Int) {
+        states.set(component, state)
+    }
+
+    fun applicationState(packageName: String): Int = states.getApplication(packageName)
+
+    fun setApplicationState(packageName: String, state: Int) {
+        states.setApplication(packageName, state)
+    }
 
     fun applicationInfo(packageName: String, flags: Int): ApplicationInfo =
         requireArchive(packageName).application(flags)
@@ -102,12 +138,18 @@ class MicroGPackages private constructor(
             base.getPackageArchiveInfo(archive.apkPath, flags)
         }.getOrNull()
         val info = archived ?: PackageInfo()
+        val rawPackage = info.packageName
         info.packageName = packageName
         val application = applicationInfo(packageName, flags)
         info.applicationInfo = application
         for (components in listOf(info.activities, info.receivers, info.services, info.providers)) {
-            components?.forEach { it.applicationInfo = application }
+            components?.forEach {
+                it.packageName = packageName
+                it.processName = canonicalProcess(it.processName, rawPackage, packageName)
+                it.applicationInfo = application
+            }
         }
+        info.permissions?.forEach { it.packageName = packageName }
         if ((flags and PackageManager.GET_SIGNATURES) != 0) {
             info.signatures = archive.signatures
         }
@@ -144,6 +186,9 @@ class MicroGPackages private constructor(
         return null
     }
 
+    fun declaredPermissions(): List<PermissionInfo> =
+        archives.values.flatMap { it.permissions() }
+
     fun findActivity(component: ComponentName?, flags: Int): ActivityInfo? =
         archiveOf(component)?.let { archive ->
             archive.components.find(archive.components.activities, component, flags)
@@ -165,19 +210,29 @@ class MicroGPackages private constructor(
         }
 
     fun queryActivities(intent: Intent, flags: Int): List<ResolveInfo> =
-        archivesForIntent(intent).flatMap { it.components.query(it.components.activities, intent, flags) }
+        archivesForIntent(intent)
+            .flatMap { it.components.query(it.components.activities, intent, flags) }
+            .sortedWith(ArchiveComponents.ORDER)
 
     fun queryServices(intent: Intent, flags: Int): List<ResolveInfo> =
-        archivesForIntent(intent).flatMap { it.components.query(it.components.services, intent, flags) }
+        archivesForIntent(intent)
+            .flatMap { it.components.query(it.components.services, intent, flags) }
+            .sortedWith(ArchiveComponents.ORDER)
 
     fun queryReceivers(intent: Intent, flags: Int): List<ResolveInfo> =
-        archivesForIntent(intent).flatMap { it.components.query(it.components.receivers, intent, flags) }
+        archivesForIntent(intent)
+            .flatMap { it.components.query(it.components.receivers, intent, flags) }
+            .sortedWith(ArchiveComponents.ORDER)
 
     fun queryProviders(intent: Intent, flags: Int): List<ResolveInfo> =
-        archivesForIntent(intent).flatMap { it.components.query(it.components.providers, intent, flags) }
+        archivesForIntent(intent)
+            .flatMap { it.components.query(it.components.providers, intent, flags) }
+            .sortedWith(ArchiveComponents.ORDER)
 
     fun queryContentProviders(processName: String?, flags: Int): List<ProviderInfo> =
-        archives.values.flatMap { it.components.providers(processName, flags) }
+        archives.values
+            .flatMap { it.components.providers(processName, flags) }
+            .sortedWith(ArchiveComponents.INIT_ORDER)
 
     fun provider(authority: String?, flags: Int): ProviderInfo? {
         if (authority == null) return null
@@ -194,35 +249,53 @@ class MicroGPackages private constructor(
         return null
     }
 
-    fun targets(intent: Intent): Boolean {
-        val componentPackage = intent.component?.packageName
-        if (has(componentPackage)) return true
-        if (has(intent.`package`)) return true
-        val action = intent.action ?: return false
-        // A prefix does not claim an action when its archive package is absent.
-        return has(actionPackage(action))
+    fun ownsExplicit(intent: Intent): Boolean {
+        val matched = ArchiveComponents.matched(intent)
+        return explicitTarget(
+            matched.component?.packageName,
+            matched.`package`,
+        ) { has(it) } == true
     }
 
-    /** The explicit component bindService/startService should use, or null. */
-    fun resolveService(packageName: String, intent: Intent, flags: Int): Intent? {
-        val archive = archives[packageName] ?: return null
-        val component = intent.component
-        if (component != null) {
-            if (component.packageName != packageName) return null
-            return Intent(intent)
+    fun targets(intent: Intent, kind: Kind, flags: Int): Boolean {
+        val matched = ArchiveComponents.matched(intent)
+        if (explicitTarget(matched.component?.packageName, matched.`package`) { has(it) } == false) {
+            return false
         }
-        if (intent.`package` != null && intent.`package` != packageName) return null
-        val found = archive.components.query(archive.components.services, intent, flags)
-        val service = found.firstOrNull()?.serviceInfo ?: return null
-        return Intent(intent).setComponent(ComponentName(packageName, service.name))
+        return archivesForIntent(intent).any { it.components.matches(kind, intent, flags) }
+    }
+
+    /** The best matching microG service as an explicit component intent, or null. */
+    fun resolveService(intent: Intent, flags: Int): Intent? {
+        val matched = ArchiveComponents.matched(intent)
+        val component = matched.component
+        if (component != null) {
+            val archive = archives[component.packageName] ?: return null
+            val info = archive.components.find(archive.components.services, component, flags)
+                ?: return null
+            return resolvedServiceIntent(intent, ComponentName(info.packageName, info.name))
+        }
+        val targets = if (matched.`package` != null) {
+            listOfNotNull(archives[matched.`package`])
+        } else {
+            archives.values.toList()
+        }
+        val service = targets
+            .flatMap { it.components.query(it.components.services, intent, flags) }
+            .sortedWith(ArchiveComponents.ORDER)
+            .firstOrNull()
+            ?.serviceInfo
+            ?: return null
+        return resolvedServiceIntent(intent, ComponentName(service.packageName, service.name))
     }
 
     private fun archivesForIntent(intent: Intent): List<Archive> {
-        val componentPackage = intent.component?.packageName
+        val matched = ArchiveComponents.matched(intent)
+        val componentPackage = matched.component?.packageName
         if (componentPackage != null) {
             return listOfNotNull(archives[componentPackage])
         }
-        val targetPackage = intent.`package`
+        val targetPackage = matched.`package`
         if (targetPackage != null) {
             return listOfNotNull(archives[targetPackage])
         }
@@ -236,19 +309,48 @@ class MicroGPackages private constructor(
         archives[packageName] ?: error("No microG archive for $packageName")
 
     companion object {
-        internal fun actionPackage(action: String): String? = when {
-            action.startsWith("com.google.android.gms.") ||
-                action.startsWith("com.google.android.gsf.") -> MicroGComponents.GMS.packageName
-            action.startsWith("com.android.vending.") -> MicroGComponents.VENDING.packageName
-            else -> null
+        internal fun canonicalProcess(
+            processName: String?,
+            archivePackage: String,
+            packageName: String,
+        ): String? {
+            if (processName == null) return null
+            if (processName == archivePackage) return packageName
+            if (processName.startsWith("$archivePackage:")) {
+                return packageName + processName.removePrefix(archivePackage)
+            }
+            return processName
+        }
+
+        /** True/false for an explicit component or package; null for an implicit intent. */
+        internal fun explicitTarget(
+            componentPackage: String?,
+            targetPackage: String?,
+            has: (String?) -> Boolean,
+        ): Boolean? {
+            val explicit = componentPackage ?: targetPackage ?: return null
+            return has(explicit)
         }
 
         fun create(context: Context, base: PackageManager, hostPackage: String): MicroGPackages? {
-            val installed = MicroGComponents.active(context) ?: return null
+            val hostPackages = MicroGComponents.hostPackages(context)
+            val installed = MicroGComponents.active(context)
+            if (installed == null && hostPackages.isEmpty()) return null
             val hostIdentity = runCatching {
                 base.getApplicationInfo(hostPackage, 0)
             }.getOrNull() ?: return null
             val map = LinkedHashMap<String, Archive>()
+            val states = ComponentStates()
+            if (installed == null) {
+                return MicroGPackages(
+                    hostPackage,
+                    base,
+                    hostIdentity,
+                    map,
+                    hostPackages,
+                    states,
+                )
+            }
             for ((asset, file) in listOf(
                 MicroGComponents.GMS to installed.gms,
                 MicroGComponents.VENDING to installed.vending,
@@ -267,9 +369,17 @@ class MicroGPackages private constructor(
                     file.absolutePath,
                     resources,
                     hostIdentity,
+                    states,
                 )
             }
-            return MicroGPackages(hostPackage, base, hostIdentity, map)
+            return MicroGPackages(
+                hostPackage,
+                base,
+                hostIdentity,
+                map,
+                hostPackages,
+                states,
+            )
         }
 
         private val officialCertificate: X509Certificate by lazy {

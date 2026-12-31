@@ -90,6 +90,7 @@ object MicroGComponents {
         val source: Source = Source.PRIVATE,
         val gmsVersion: String = version,
         val vendingVersion: String? = null,
+        val hostPackages: Set<String> = setOf(GMS.packageName, VENDING.packageName),
     ) {
         val bytes: Long get() = gms.length() + (vending?.length() ?: 0L)
         val recommended: Boolean get() = matchesRecommended(version)
@@ -134,6 +135,15 @@ object MicroGComponents {
     /** Best available microG: private download, then the package installed on Android. */
     fun installed(context: Context): Installed? =
         privateActive(context) ?: fromDevice(context)
+
+    /** Host package names of microG on this device, even while disabled. */
+    internal fun hostPackages(context: Context): Set<String> {
+        val installed = installed(context) ?: return emptySet()
+        if (installed.source == Source.DEVICE) return installed.hostPackages
+        val packages = installed.hostPackages.toMutableSet()
+        fromDevice(context)?.hostPackages?.let { packages.addAll(it) }
+        return packages
+    }
 
     /** Installed microG when the user has not switched it off. */
     fun active(context: Context): Installed? =
@@ -202,6 +212,10 @@ object MicroGComponents {
             source = Source.DEVICE,
             gmsVersion = gmsVersion,
             vendingVersion = vendingInfo?.let(::versionOf),
+            hostPackages = setOfNotNull(
+                gmsPackage.packageName,
+                vendingInfo?.packageName,
+            ),
         )
     }
 
