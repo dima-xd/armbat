@@ -11,6 +11,8 @@
 #include <unordered_set>
 #include <vector>
 
+#include <fcntl.h>
+
 #include "armbat/guest_memory.h"
 #include "armbat/read_window.h"
 
@@ -67,8 +69,9 @@ public:
 
     // Translates a guest path to the host file it names. The bionic runtime uses
     // it to serve /system from the container's own sysroot; without a mapper the
-    // guest sees the host filesystem unchanged.
-    using PathMapper = std::function<std::string(const std::string&)>;
+    // guest sees the host filesystem unchanged. A relative *at lookup keeps
+    // its directory descriptor so the mapper can identify the file it names.
+    using PathMapper = std::function<std::string(const std::string&, int)>;
     void SetPathMapper(PathMapper mapper) { path_mapper_ = std::move(mapper); }
 
     // The path the guest should see as its own executable. The linker reads
@@ -167,7 +170,7 @@ public:
     // The host path behind a guest path. The syscall layer translates every
     // path it opens this way, and a guest's Java half has to name the same
     // files, so it asks here instead of carrying a second table.
-    std::string MapPath(const std::string& guest_path) const;
+    std::string MapPath(const std::string& guest_path, int directory = AT_FDCWD) const;
 
     // The host file behind any path the guest names, a relative one included.
     std::string HostFile(std::string guest_path) {
