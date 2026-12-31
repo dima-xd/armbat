@@ -3553,18 +3553,6 @@ void RioOrderFrame() {
         if (rio_order_mode >= 2) { o.CountAfter(entries, count); o.Runs(entries, count); }
     };
 }
-/** The game is about to open a file: its expansion file gets the trees in one piece first (rio_trees.h). files/rio_trees 0 = as in the original, from the next start on. */
-void RioCityFile(const std::string& path) {
-    if (path.size() < 5 || path.compare(path.size() - 4, 4, ".obb") != 0 || path.find("/main.12030.") == std::string::npos || ::access(path.c_str(), R_OK) != 0) return;     // the game asks for it at places where it is not, too
-    static std::once_flag once;
-    std::call_once(once, [&path] {
-        int on = 1;
-        if (std::FILE* f = std::fopen(RioFile("rio_trees").c_str(), "r")) { if (std::fscanf(f, "%d", &on) != 1) on = 1; std::fclose(f); }
-        const std::string said = rio_trees::Prepare(path, RioFile("rio_trees.old"), RioFile("rio_trees.done"), on != 0);
-        ARMBAT_LOG_INFO("RioTrees", "%s", said.empty() ? (on != 0 ? "in one piece already" : "as in the original") : said.c_str());
-        RioReadAhead(path);
-    });
-}
 // The city's file (2.1 GB) read into the memory nobody uses, slowly and behind everything else. Textures and models are read while driving, on the game's own thread, and a read that had to go to the
 // storage took 10 to 16 ms ("game stutters", issue 10 of 31 Dec). The system gives this memory away at once when anybody needs it. files/rio_ahead 0 = off.
 void RioReadAhead(const std::string& path) {
@@ -3594,6 +3582,18 @@ void RioReadAhead(const std::string& path) {
         ::close(fd);
         ARMBAT_LOG_INFO("RioAhead", "%lld MB of the city read ahead: %s", static_cast<long long>(at >> 20), why);
     }).detach();
+}
+/** The game is about to open a file: its expansion file gets the trees in one piece first (rio_trees.h). files/rio_trees 0 = as in the original, from the next start on. */
+void RioCityFile(const std::string& path) {
+    if (path.size() < 5 || path.compare(path.size() - 4, 4, ".obb") != 0 || path.find("/main.12030.") == std::string::npos || ::access(path.c_str(), R_OK) != 0) return;     // the game asks for it at places where it is not, too
+    static std::once_flag once;
+    std::call_once(once, [&path] {
+        int on = 1;
+        if (std::FILE* f = std::fopen(RioFile("rio_trees").c_str(), "r")) { if (std::fscanf(f, "%d", &on) != 1) on = 1; std::fclose(f); }
+        const std::string said = rio_trees::Prepare(path, RioFile("rio_trees.old"), RioFile("rio_trees.done"), on != 0);
+        ARMBAT_LOG_INFO("RioTrees", "%s", said.empty() ? (on != 0 ? "in one piece already" : "as in the original") : said.c_str());
+        RioReadAhead(path);
+    });
 }
 void RioSecondBegin() { if (rio_second != nullptr) rio_second->Begin(g_rio_pictures.load(std::memory_order_relaxed)); }     // the game begins to choose what is seen
 void RioWallsFrame() {                                            // files/rio_hidden: 0 = everything is drawn
