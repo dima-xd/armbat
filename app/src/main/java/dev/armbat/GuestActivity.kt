@@ -356,7 +356,7 @@ class GuestActivity : ComponentActivity() {
         val power = getSystemService(android.os.PowerManager::class.java)
         val saver = forced != null && forced < 0f                   // "60 on battery" in the menu: 90 on the charger, 60 without it
         val rate = if (saver) (if (charging) 90f else 60f) else forced ?: if (power?.isPowerSaveMode == true || (batteryLevel in 0..20 && !charging)) 60f else ownRate
-        GuestPresent.paceNanos = if (rate >= 75f || rate <= 0f) 0L else (1e9 / rate).toLong()
+        GuestPresent.paceNanos = if (rate <= 0f) 0L else (1e9 / rate).toLong()
         if (rate != lastRate) {
             lastRate = rate
             // The cores may slow down only to save power. Up to 1.0.3 they did with every lock at 60 or 30, chosen for steady pictures, too: they had 15.5 ms for each and spikes went over
