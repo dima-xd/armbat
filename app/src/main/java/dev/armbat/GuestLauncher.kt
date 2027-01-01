@@ -1314,15 +1314,9 @@ class GuestLauncher(private val host: Activity) {
                 ev.metaState, ev.buttonState, ev.xPrecision, ev.yPrecision,
                 ev.deviceId, ev.edgeFlags, ev.source, ev.flags,
             )
-            if (ev.historySize > 0) {
-                val history = Array(count) { MotionEvent.PointerCoords() }
-                for (position in 0 until ev.historySize) {
-                    for (index in 0 until count) {
-                        ev.getHistoricalPointerCoords(index, position, history[index])
-                    }
-                    event.addBatch(ev.getHistoricalEventTime(position), history, ev.metaState)
-                }
-            }
+            // Rio consumes the current pointer snapshot. Appending older
+            // samples after it replaces the current position with a stale one
+            // and adds work proportional to the touch sampling frequency.
             return event
         }
     }
