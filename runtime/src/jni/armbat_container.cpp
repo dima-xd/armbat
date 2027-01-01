@@ -29,6 +29,7 @@
 #include <utility>
 #include <vector>
 
+#include "armbat/debug_core.h"
 #include "armbat/frame_diagnostics.h"
 #include "armbat/guest_arena.h"
 #include "armbat/guest_dex.h"
@@ -1688,6 +1689,11 @@ extern "C" JNIEXPORT void JNICALL
 Java_dev_armbat_GuestNatives_frameDiagnostics(JNIEnv* /*env*/, jclass /*self*/,
                                               jboolean enabled) {
     armbat::frame::Configure(enabled == JNI_TRUE);
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_dev_armbat_GuestNatives_jniTrace(JNIEnv* /*env*/, jclass /*self*/, jboolean enabled) {
+    armbat::DebugConfigureJniTrace(enabled == JNI_TRUE);
 }
 
 // The picture the guest draws passes through a sharpening pass on its way to

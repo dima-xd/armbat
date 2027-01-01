@@ -1212,6 +1212,7 @@ fun SettingsScreen(
     localeTag: String,
     logLevel: Int,
     glFrame: Boolean,
+    jniTrace: Boolean,
     widescreen: Boolean,
     standalone: Boolean,
     resolution: GuestScreen.Resolution,
@@ -1226,6 +1227,7 @@ fun SettingsScreen(
     onLocale: (String) -> Unit,
     onLogLevel: (Int) -> Unit,
     onGlFrame: (Boolean) -> Unit,
+    onJniTrace: (Boolean) -> Unit,
     onWidescreen: (Boolean) -> Unit,
     onStandalone: (Boolean) -> Unit,
     onResolution: (GuestScreen.Resolution) -> Unit,
@@ -1406,6 +1408,14 @@ fun SettingsScreen(
                     summary = stringResource(R.string.gl_frame_summary),
                     onClick = { onGlFrame(!glFrame) },
                     trailing = { SettingsCheckMark(glFrame) },
+                )
+                HoloDivider()
+                AospSettingsRow(
+                    icon = R.drawable.ic_settings_development,
+                    title = stringResource(R.string.jni_trace),
+                    summary = stringResource(R.string.jni_trace_summary),
+                    onClick = { onJniTrace(!jniTrace) },
+                    trailing = { SettingsCheckMark(jniTrace) },
                 )
                 // Rows for the updater only exist where it can act: a debug
                 // package cannot replace the release one, see Updates.enabled.

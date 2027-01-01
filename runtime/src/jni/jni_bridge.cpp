@@ -4737,7 +4737,7 @@ struct JniBridge::Impl {
                                     call.Machine().Reg(2), call.Machine().Reg(3));
             }
         }
-        if (armbat::DebugTraceMatches(ref.name.c_str(), ref.signature.c_str())) {
+        if (armbat::DebugTraceEnabled()) {
             TraceCall(call, ref, values, object);
         }
         const MethodRef* const previous = current_call;

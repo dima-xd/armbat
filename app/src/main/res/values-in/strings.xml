@@ -103,6 +103,8 @@
 
     <string name="gl_frame">Diagnostik glFrame</string>
     <string name="gl_frame_summary">Hanya debug. Dapat memengaruhi kinerja.</string>
+    <string name="jni_trace">Jejak JNI</string>
+    <string name="jni_trace_summary">Hanya debug. Mencatat panggilan native ke Java. Dapat memengaruhi kinerja.</string>
 
     <string name="widescreen">Layar lebar</string>
     <string name="widescreen_on">Aktif - memenuhi seluruh layar</string>

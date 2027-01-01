@@ -108,6 +108,8 @@
 
     <string name="gl_frame">تشخيص glFrame</string>
     <string name="gl_frame_summary">للتصحيح فقط. قد يؤثر على الأداء.</string>
+    <string name="jni_trace">تتبع JNI</string>
+    <string name="jni_trace_summary">للتصحيح فقط. يسجل استدعاءات التعليمات الأصلية إلى Java. قد يؤثر على الأداء.</string>
 
     <string name="widescreen">شاشة عريضة</string>
     <string name="widescreen_on">مفعّل - يملأ الشاشة بالكامل</string>

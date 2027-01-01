@@ -103,6 +103,8 @@
     <string name="log_level_trace">सब कुछ</string>
     <string name="gl_frame">glFrame निदान</string>
     <string name="gl_frame_summary">केवल डिबग। प्रदर्शन प्रभावित हो सकता है।</string>
+    <string name="jni_trace">JNI ट्रेस</string>
+    <string name="jni_trace_summary">केवल डिबग। नेटिव से Java कॉल लॉग करता है। प्रदर्शन प्रभावित हो सकता है।</string>
     <string name="widescreen">वाइडस्क्रीन</string>
     <string name="widescreen_on">चालू - पूरी स्क्रीन भरता है</string>
     <string name="widescreen_off">बंद - ऐप की मूल स्क्रीन रहती है</string>

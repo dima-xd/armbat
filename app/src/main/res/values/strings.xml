@@ -107,6 +107,8 @@
 
     <string name="gl_frame">glFrame diagnostics</string>
     <string name="gl_frame_summary">Debug only. May affect performance.</string>
+    <string name="jni_trace">JNI trace</string>
+    <string name="jni_trace_summary">Debug only. Logs native-to-Java calls. May affect performance.</string>
 
     <string name="widescreen">Widescreen</string>
     <string name="widescreen_on">On - fills the whole screen</string>

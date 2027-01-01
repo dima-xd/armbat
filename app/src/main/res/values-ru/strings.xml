@@ -106,6 +106,8 @@
 
     <string name="gl_frame">Диагностика glFrame</string>
     <string name="gl_frame_summary">Только для отладки. Может снизить производительность.</string>
+    <string name="jni_trace">Трассировка JNI</string>
+    <string name="jni_trace_summary">Только для отладки. Пишет в лог вызовы из нативного кода в Java. Может снизить производительность.</string>
 
     <string name="widescreen">Широкий экран</string>
     <string name="widescreen_on">Вкл. - на весь экран</string>

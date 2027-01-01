@@ -433,6 +433,7 @@ class MainActivity : ComponentActivity() {
         var localeTag by remember { mutableStateOf(AppLocale.current(context)) }
         var logLevel by remember { mutableStateOf(ArmbatLog.level()) }
         var glFrame by remember { mutableStateOf(FrameDiagnostics.enabled(context)) }
+        var jniTrace by remember { mutableStateOf(JniTrace.enabled(context)) }
         var widescreen by remember { mutableStateOf(GuestScreen.widescreen(context)) }
         var standalone by remember { mutableStateOf(LaunchMode.standalone(context)) }
         var resolution by remember { mutableStateOf(GuestScreen.resolution(context, null)) }
@@ -1087,6 +1088,7 @@ class MainActivity : ComponentActivity() {
                             localeTag = localeTag,
                             logLevel = logLevel,
                             glFrame = glFrame,
+                            jniTrace = jniTrace,
                             widescreen = widescreen,
                             standalone = standalone,
                             resolution = resolution,
@@ -1122,6 +1124,10 @@ class MainActivity : ComponentActivity() {
                             onGlFrame = { on ->
                                 glFrame = on
                                 FrameDiagnostics.setEnabled(this@MainActivity, on)
+                            },
+                            onJniTrace = { on ->
+                                jniTrace = on
+                                JniTrace.setEnabled(this@MainActivity, on)
                             },
                             onWidescreen = { on ->
                                 widescreen = on

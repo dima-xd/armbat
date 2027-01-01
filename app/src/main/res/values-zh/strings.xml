@@ -105,6 +105,8 @@
 
     <string name="gl_frame">glFrame 诊断</string>
     <string name="gl_frame_summary">仅用于调试。可能影响性能。</string>
+    <string name="jni_trace">JNI 跟踪</string>
+    <string name="jni_trace_summary">仅用于调试。记录原生代码到 Java 的调用。可能影响性能。</string>
 
     <string name="widescreen">宽屏</string>
     <string name="widescreen_on">开 - 占满整个屏幕</string>

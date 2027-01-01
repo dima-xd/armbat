@@ -104,6 +104,8 @@
 
     <string name="gl_frame">Diagnóstico do glFrame</string>
     <string name="gl_frame_summary">Somente depuração. Pode afetar o desempenho.</string>
+    <string name="jni_trace">Rastreamento JNI</string>
+    <string name="jni_trace_summary">Somente depuração. Registra chamadas nativas para Java. Pode afetar o desempenho.</string>
 
     <string name="widescreen">Tela larga</string>
     <string name="widescreen_on">Ligado - preenche a tela inteira</string>

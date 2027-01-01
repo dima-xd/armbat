@@ -105,6 +105,8 @@
 
     <string name="gl_frame">glFrame 診断</string>
     <string name="gl_frame_summary">デバッグ専用。パフォーマンスに影響する場合があります。</string>
+    <string name="jni_trace">JNI トレース</string>
+    <string name="jni_trace_summary">デバッグ専用。ネイティブから Java への呼び出しを記録します。パフォーマンスに影響する場合があります。</string>
 
     <string name="widescreen">ワイドスクリーン</string>
     <string name="widescreen_on">オン - 画面全体に表示</string>

@@ -45,6 +45,7 @@ DebugEvent g_events[kEventRing];
 std::uint64_t g_event_count = 0;
 DebugTraceEntry g_trace[kTraceRing];
 std::uint64_t g_trace_count = 0;
+std::atomic<bool> g_jni_trace_enabled{false};
 
 // The stop protocol. `g_stop` is the world state, `g_step_*` a command addressed
 // to one parked thread: it runs that many instructions and comes back.
@@ -257,22 +258,12 @@ bool DebugSlowMemory() {
     return slow;
 }
 
-bool DebugTraceMatches(const char* method, const char* signature) {
-    // Read once: a property cannot be changed while the process runs, and the
-    // matcher sits in front of every guest-to-Java call.
-    static const std::string wanted = [] {
-        char value[PROP_VALUE_MAX] = {};
-        if (__system_property_get("debug.armbat.jnitrace", value) <= 0) {
-            return std::string();
-        }
-        return std::string(value);
-    }();
-    if (wanted.empty() || method == nullptr || signature == nullptr) {
-        return false;
-    }
-    // The property is matched against `name` plus signature, so one word selects
-    // a method without selecting every method that shares its name.
-    return (std::string(method) + signature).find(wanted) != std::string::npos;
+void DebugConfigureJniTrace(bool enabled) {
+    g_jni_trace_enabled.store(enabled, std::memory_order_relaxed);
+}
+
+bool DebugTraceEnabled() {
+    return g_jni_trace_enabled.load(std::memory_order_relaxed);
 }
 
 void DebugTraceEmit(const std::string& text) {

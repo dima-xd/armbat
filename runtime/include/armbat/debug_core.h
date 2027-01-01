@@ -175,12 +175,10 @@ struct DebugTraceEntry {
 };
 std::vector<DebugTraceEntry> DebugTraceTake();
 
-// The JNI tracer. A property names a class or method substring; every call to a
-// matching Java method is written to the log with its arguments. It exists
-// because an archive's own failures are swallowed: a catch block that retries a
-// call with a null argument leaves nothing behind but a screen that never
-// changes, and the argument is the only thing that tells the two cases apart.
-bool DebugTraceMatches(const char* method, const char* signature);
+// The JNI tracer. When enabled, every native-to-Java call is logged with its
+// arguments so failures swallowed by guest libraries stay visible.
+void DebugConfigureJniTrace(bool enabled);
+bool DebugTraceEnabled();
 void DebugTraceEmit(const std::string& text);
 
 }  // namespace armbat
