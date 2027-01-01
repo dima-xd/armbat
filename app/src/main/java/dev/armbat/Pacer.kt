@@ -24,8 +24,13 @@ internal class Pacer {
     /** now: the picture is ready. phase: a moment at which the screen had a beat. */
     fun next(now: Long, period: Long, beat: Long, phase: Long) {
         val n = beats(period, beat)
-        if (n == 0) { due = maxOf(due + period, now); show = 0L; return }
-        if (n == 1) { due = now; show = 0L; return }                              // the screen itself keeps the time: the queue of finished pictures lets one be late
+        // A 60 Hz callback can coexist with faster swaps (e.g. after a
+        // refresh switch). Keep a software deadline even at one beat.
+        if (n <= 1) {
+            due = if (due == 0L) now else maxOf(due + period, now)
+            show = 0L
+            return
+        }
         val lead = beat / 8                                                      // just after a beat, never on it
         fun grid(t: Long) = phase + lead + Math.floorDiv(t - phase - lead, beat) * beat
         var at = if (due == 0L) grid(now) + beat else grid(due + n * beat + beat / 2)
