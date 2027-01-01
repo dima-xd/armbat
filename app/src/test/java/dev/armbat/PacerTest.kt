@@ -30,6 +30,25 @@ class PacerTest {
         assertTrue(uneven(33_333_333L, false, 20_000_000L, steady) > 30)
     }
 
+    @Test fun fastSwapsWithStaleRefresh() {
+        val p = Pacer()
+        val period = 16_666_666L
+        var now = 1_000_000_000L
+        for (screen in listOf(beat, 8_333_333L, beat)) {
+            val start = now
+            repeat(120) {
+                p.next(now + 11_200_000L, period, screen, 0L)
+                now = maxOf(now + 11_200_000L, p.due)
+            }
+            assertTrue("60 fps with beat $screen", now - start in 119 * period..121 * period)
+        }
+        now += 500_000_000L
+        p.next(now, period, beat, 0L)
+        assertTrue(p.due == now)
+        p.next(now + 1L, period, beat, 0L)
+        assertTrue(p.due == now + period)
+    }
+
     @Test fun others() {
         val p = Pacer()
         assertTrue(p.beats(33_333_333L, beat) == 2); assertTrue(p.beats(16_666_666L, beat) == 1); assertTrue(p.beats(22_222_222L, beat) == 0)
