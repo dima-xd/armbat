@@ -121,6 +121,9 @@ internal object GuestNatives {
     /** A copy of this process's memory at [address], or null when it is not mapped. */
     external fun readMemory(address: Long, size: Int): ByteArray?
 
+    /** Valid dex images currently in writable guest memory, or null when there are none. */
+    external fun guestDexImages(): Array<ByteArray>?
+
     /**
      * Set while the guest Application's attachBaseContext runs.
      *
@@ -135,10 +138,6 @@ internal object GuestNatives {
 
     @Volatile
     private var savedUmask = -1
-
-    /** The scratch tree the guest Application unpacks into; see `GuestContext`. */
-    @Volatile
-    var unpackRoot: String? = null
 
     @JvmStatic
     fun beginAttach() {
@@ -175,11 +174,8 @@ internal object GuestNatives {
         // then writes the dex it hands to the platform. From here on created
         // files must not carry a write bit; the protector's own directories
         // already exist, so the mask only reaches the unpacked images.
-        if (attaching) {
-            if (savedUmask < 0) {
-                savedUmask = Os.umask(0x92)
-            }
-            discardStaleImages()
+        if (attaching && savedUmask < 0) {
+            savedUmask = Os.umask(0x92)
         }
         if (path.startsWith("/data/")) {
             return path
@@ -207,27 +203,6 @@ internal object GuestNatives {
         } catch (error: IOException) {
             ArmbatLog.w("Armbat", "library stage $path: $error")
             path
-        }
-    }
-
-    /**
-     * Deletes code images a previous attach left in the private unpack tree.
-     *
-     * The unpacker skips a file that already exists, so one written before the
-     * mask was in place keeps its write bit and the platform refuses to load
-     * it. These are derived artifacts of the unpack, never guest data, and the
-     * unpacker rebuilds them.
-     */
-    private fun discardStaleImages() {
-        val root = unpackRoot ?: return
-        val directory = File(root)
-        if (!directory.isDirectory) {
-            return
-        }
-        directory.walkTopDown().forEach { file ->
-            if (file.isFile && (file.name.endsWith(".dex") || file.name.endsWith(".oat"))) {
-                file.delete()
-            }
         }
     }
 

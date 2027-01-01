@@ -15,15 +15,17 @@
 // __sread/__swrite/__sseek semantics, including their exact offset-cache
 // rules. The FILE extension and its 64-bit seek callback stay untouched.
 //
-// The shim only sees streams created through the wrapped fopen/fdopen/freopen
-// variants. Standard streams, tmpfile, popen, funopen and a statically linked
-// fopen are outside its reach.
+// The stream wrappers only see streams created through the wrapped
+// fopen/fdopen/freopen variants. Standard streams, tmpfile, popen, funopen and
+// a statically linked fopen are outside their reach.
 
 #include <dlfcn.h>
 #include <errno.h>
 #include <pthread.h>
+#include <stdarg.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/types.h>
 #include <unistd.h>
@@ -45,11 +47,15 @@ _Static_assert(sizeof(off_t) == 4, "32-bit off_t required");
 typedef FILE* (*fopen_fn)(const char* path, const char* mode);
 typedef FILE* (*fdopen_fn)(int fd, const char* mode);
 typedef FILE* (*freopen_fn)(const char* path, const char* mode, FILE* stream);
+typedef int (*vsnprintf_fn)(char* buffer, size_t size, const char* format, va_list args);
+
+#define ARMBAT_FORMAT_STACK 256
 
 static pthread_once_t g_once = PTHREAD_ONCE_INIT;
 static fopen_fn g_fopen;
 static fdopen_fn g_fdopen;
 static freopen_fn g_freopen;
+static vsnprintf_fn g_vsnprintf;
 
 static int FileDescriptor(void* cookie) {
     if (cookie == 0) {
@@ -177,6 +183,7 @@ static void ResolveStreamFunctions(void) {
     g_fopen = (fopen_fn)dlsym(libc, "fopen");
     g_fdopen = (fdopen_fn)dlsym(libc, "fdopen");
     g_freopen = (freopen_fn)dlsym(libc, "freopen");
+    g_vsnprintf = (vsnprintf_fn)dlsym(libc, "vsnprintf");
 }
 
 static void EnsureStreamFunctions(void) {
@@ -225,4 +232,101 @@ FILE* freopen(const char* path, const char* mode, FILE* stream) {
 }
 FILE* freopen64(const char* path, const char* mode, FILE* stream) {
     return WrapFreopen(path, mode, stream);
+}
+
+static int FormatInto(char* destination, const char* format, va_list args) {
+    EnsureStreamFunctions();
+    if (g_vsnprintf == 0) {
+        errno = ENOENT;
+        return -1;
+    }
+    char stack[ARMBAT_FORMAT_STACK];
+    va_list probe;
+    va_copy(probe, args);
+    const int length = g_vsnprintf(stack, sizeof stack, format, probe);
+    va_end(probe);
+    if (length < 0) {
+        return length;
+    }
+    if ((size_t)length < sizeof stack) {
+        memcpy(destination, stack, (size_t)length + 1);
+        return length;
+    }
+    char* large = (char*)malloc((size_t)length + 1);
+    if (large == 0) {
+        errno = ENOMEM;
+        return -1;
+    }
+    va_list write_args;
+    va_copy(write_args, args);
+    const int written = g_vsnprintf(large, (size_t)length + 1, format, write_args);
+    va_end(write_args);
+    if (written >= 0) {
+        memcpy(destination, large, (size_t)written + 1);
+    }
+    free(large);
+    return written;
+}
+
+static int RangesOverlap(const char* destination, size_t destination_size, const char* format,
+                         size_t format_size) {
+    if (destination_size == 0 || format_size == 0) {
+        return 0;
+    }
+    const uintptr_t first = (uintptr_t)destination;
+    const uintptr_t second = (uintptr_t)format;
+    return first < second + format_size && second < first + destination_size;
+}
+
+static int FormatBounded(char* destination, size_t size, const char* format, va_list args) {
+    EnsureStreamFunctions();
+    if (g_vsnprintf == 0) {
+        errno = ENOENT;
+        return -1;
+    }
+    const size_t format_size = strlen(format) + 1;
+    if (!RangesOverlap(destination, size, format, format_size)) {
+        return g_vsnprintf(destination, size, format, args);
+    }
+    char stack[ARMBAT_FORMAT_STACK];
+    char* copy = stack;
+    if (format_size > sizeof stack) {
+        copy = (char*)malloc(format_size);
+        if (copy == 0) {
+            errno = ENOMEM;
+            return -1;
+        }
+    }
+    memcpy(copy, format, format_size);
+    const int result = g_vsnprintf(destination, size, copy, args);
+    if (copy != stack) {
+        free(copy);
+    }
+    return result;
+}
+
+// In-place formatting is undefined in C, but older applications depend on the
+// format being read before the destination is written.
+int vsprintf(char* destination, const char* format, va_list args) {
+    return FormatInto(destination, format, args);
+}
+
+int sprintf(char* destination, const char* format, ...) {
+    va_list args;
+    va_start(args, format);
+    const int result = FormatInto(destination, format, args);
+    va_end(args);
+    return result;
+}
+
+int vsnprintf(char* destination, size_t size, const char* format, va_list args) {
+    return FormatBounded(destination, size, format, args);
+}
+
+int snprintf(char* destination, size_t size, const char* format, ...) {
+    va_list args;
+    va_start(args, format);
+    const int result = FormatBounded(destination, size, format, args);
+    va_end(args);
+    return result;
 }

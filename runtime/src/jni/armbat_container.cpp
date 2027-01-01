@@ -12,6 +12,7 @@
 #include <sys/uio.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cstddef>
@@ -30,6 +31,7 @@
 
 #include "armbat/frame_diagnostics.h"
 #include "armbat/guest_arena.h"
+#include "armbat/guest_dex.h"
 #include "armbat/guest_container.h"
 #include "armbat/guest_input.h"
 #include "armbat/guest_stdio.h"
@@ -338,6 +340,43 @@ Java_dev_armbat_GuestNatives_readMemory(JNIEnv* env, jobject /*self*/, jlong add
         return nullptr;
     }
     return array;
+}
+
+extern "C" JNIEXPORT jobjectArray JNICALL
+Java_dev_armbat_GuestNatives_guestDexImages(JNIEnv* env, jobject /*self*/) {
+    if (!g_container) {
+        return nullptr;
+    }
+    const std::vector<armbat::GuestDexImage> images =
+        armbat::ScanGuestDexImages(g_container->Arena());
+    if (images.empty()) {
+        return nullptr;
+    }
+    for (const armbat::GuestDexImage& image : images) {
+        ARMBAT_LOG_INFO("Armbat", "guest dex image: %zu bytes at 0x%08x", image.bytes.size(),
+                        image.address);
+    }
+    jclass byte_array = env->FindClass("[B");
+    if (byte_array == nullptr) {
+        return nullptr;
+    }
+    jobjectArray result = env->NewObjectArray(static_cast<jsize>(images.size()), byte_array,
+                                              nullptr);
+    if (result != nullptr) {
+        for (std::size_t index = 0; index < images.size(); ++index) {
+            const std::vector<std::uint8_t>& bytes = images[index].bytes;
+            jbyteArray array = env->NewByteArray(static_cast<jsize>(bytes.size()));
+            if (array == nullptr) {
+                break;
+            }
+            env->SetByteArrayRegion(array, 0, static_cast<jsize>(bytes.size()),
+                                    reinterpret_cast<const jbyte*>(bytes.data()));
+            env->SetObjectArrayElement(result, static_cast<jsize>(index), array);
+            env->DeleteLocalRef(array);
+        }
+    }
+    env->DeleteLocalRef(byte_array);
+    return result;
 }
 
 extern "C" JNIEXPORT jstring JNICALL

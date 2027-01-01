@@ -38,6 +38,7 @@
 #include "armbat/bionic_boot.h"
 #include "armbat/dynamic_loader.h"
 #include "armbat/elf32_loader.h"
+#include "armbat/elf32_sections.h"
 #include "armbat/guest_apk.h"
 #include "armbat/guest_arena.h"
 #include "armbat/guest_cpu.h"
@@ -49,6 +50,7 @@
 #include "armbat/guest_modules.h"
 #include "armbat/guest_paths.h"
 #include "armbat/guest_pthread.h"
+#include "armbat/guest_properties.h"
 #include "armbat/guest_signal.h"
 #include "armbat/crash_handler.h"
 #include "armbat/debug_server.h"
@@ -60,6 +62,133 @@
 
 namespace armbat {
 namespace {
+
+void Put16(std::vector<std::uint8_t>& out, std::size_t offset, std::uint16_t value) {
+    out[offset] = static_cast<std::uint8_t>(value);
+    out[offset + 1] = static_cast<std::uint8_t>(value >> 8);
+}
+
+void Put32(std::vector<std::uint8_t>& out, std::size_t offset, std::uint32_t value) {
+    out[offset] = static_cast<std::uint8_t>(value);
+    out[offset + 1] = static_cast<std::uint8_t>(value >> 8);
+    out[offset + 2] = static_cast<std::uint8_t>(value >> 16);
+    out[offset + 3] = static_cast<std::uint8_t>(value >> 24);
+}
+
+// ART maps compiled OAT images for the application's dex files on API 24. The
+// guest has no dex2oat, so synthesize the minimal ELF32 OAT view the runtime
+// contracts require, with the dex bytes in their normal on-disk layout.
+std::vector<std::uint8_t> BuildOatElf(const std::string& location,
+                                     const std::vector<std::uint8_t>& dex) {
+    const std::size_t oat_off = 0x1000;
+    constexpr std::size_t kHeaderSize = 0x48;
+    const std::size_t location_size = location.size();
+    const std::size_t entry_size = 4 + location_size + 16;
+    const std::size_t dex_off = (oat_off + kHeaderSize + entry_size + 3) & ~std::size_t{3};
+    const std::size_t dex_end = dex_off + dex.size();
+    const std::size_t oatexec_off = (dex_end + 0xfff) & ~std::size_t{0xfff};
+    const std::size_t oatlastword_off = oatexec_off + 0x1000;
+    std::vector<std::uint8_t> out(oatlastword_off + 4, 0);
+
+    static constexpr char kNames[] = "\0oatdata\0oatexec\0oatlastword";
+    constexpr std::size_t kStrOff = 0xc0;
+    constexpr std::size_t kSymOff = 0xe0;
+    constexpr std::size_t kHashOff = 0xa4;
+    constexpr std::size_t kDynOff = 0x74;
+    const std::uint32_t oat_data = static_cast<std::uint32_t>(oat_off);
+    const std::uint32_t oat_exec = static_cast<std::uint32_t>(oatexec_off);
+    const std::uint32_t oat_last = static_cast<std::uint32_t>(oatlastword_off);
+
+    // ELF32 header.
+    out[0] = 0x7f;
+    out[1] = 'E';
+    out[2] = 'L';
+    out[3] = 'F';
+    out[4] = 1;
+    out[5] = 1;
+    out[6] = 1;
+    out[7] = 3;
+    Put16(out, 16, 3);
+    Put16(out, 18, 40);
+    Put32(out, 20, 1);
+    Put32(out, 24, 0);
+    Put32(out, 28, 52);
+    Put32(out, 32, 0);
+    Put16(out, 40, 52);
+    Put16(out, 42, 32);
+    Put16(out, 44, 2);
+
+    // PT_LOAD covers the whole image; PT_DYNAMIC exposes the three tables.
+    const std::size_t load = 52;
+    Put32(out, load + 0, 1);
+    Put32(out, load + 4, 0);
+    Put32(out, load + 8, 0);
+    Put32(out, load + 12, 0);
+    Put32(out, load + 16, static_cast<std::uint32_t>(out.size()));
+    Put32(out, load + 20, static_cast<std::uint32_t>(out.size()));
+    Put32(out, load + 24, 5);
+    Put32(out, load + 28, 0x1000);
+    const std::size_t dynamic = 52 + 32;
+    Put32(out, dynamic + 0, 2);
+    Put32(out, dynamic + 4, static_cast<std::uint32_t>(kDynOff));
+    Put32(out, dynamic + 8, static_cast<std::uint32_t>(kDynOff));
+    Put32(out, dynamic + 12, static_cast<std::uint32_t>(kDynOff));
+    Put32(out, dynamic + 16, 48);
+    Put32(out, dynamic + 20, 48);
+    Put32(out, dynamic + 24, 4);
+    Put32(out, dynamic + 28, 4);
+
+    Put32(out, kDynOff + 0, 4);
+    Put32(out, kDynOff + 4, static_cast<std::uint32_t>(kHashOff));
+    Put32(out, kDynOff + 8, 5);
+    Put32(out, kDynOff + 12, static_cast<std::uint32_t>(kStrOff));
+    Put32(out, kDynOff + 16, 6);
+    Put32(out, kDynOff + 20, static_cast<std::uint32_t>(kSymOff));
+    Put32(out, kDynOff + 24, 10);
+    Put32(out, kDynOff + 28, 29);
+    Put32(out, kDynOff + 32, 11);
+    Put32(out, kDynOff + 36, 16);
+    Put32(out, kDynOff + 40, 0);
+    Put32(out, kDynOff + 44, 0);
+
+    // One bucket chains the three exported OAT symbols.
+    Put32(out, kHashOff + 0, 1);
+    Put32(out, kHashOff + 4, 4);
+    Put32(out, kHashOff + 8, 1);
+    Put32(out, kHashOff + 12, 0);
+    Put32(out, kHashOff + 16, 2);
+    Put32(out, kHashOff + 20, 3);
+    Put32(out, kHashOff + 24, 0);
+
+    std::memcpy(out.data() + kStrOff, kNames, sizeof(kNames) - 1);
+    const std::uint32_t values[3] = {oat_data, oat_exec, oat_last};
+    const char* name_offsets[3] = {kNames + 1, kNames + 9, kNames + 17};
+    for (int index = 0; index < 3; ++index) {
+        const std::size_t sym = kSymOff + (index + 1) * 16;
+        Put32(out, sym + 0, static_cast<std::uint32_t>(name_offsets[index] - kNames));
+        Put32(out, sym + 4, values[index]);
+        Put32(out, sym + 8, 0);
+        out[sym + 12] = 0x10;
+        Put16(out, sym + 14, 1);
+    }
+
+    // OAT header and its single dex table entry.
+    std::memcpy(out.data() + oat_off, "oat\n079\0", 8);
+    Put32(out, oat_off + 0x0c, 3);
+    Put32(out, oat_off + 0x10, 1);
+    Put32(out, oat_off + 0x14, 1);
+    Put32(out, oat_off + 0x18, static_cast<std::uint32_t>(oatexec_off - oat_off));
+    Put32(out, oat_off + 0x44, 0);
+    const std::size_t entry = oat_off + kHeaderSize;
+    Put32(out, entry, static_cast<std::uint32_t>(location_size));
+    std::memcpy(out.data() + entry + 4, location.data(), location_size);
+    Put32(out, entry + 4 + location_size, 0);
+    Put32(out, entry + 8 + location_size, static_cast<std::uint32_t>(dex_off - oat_off));
+    Put32(out, entry + 12 + location_size, 0);
+    Put32(out, entry + 16 + location_size, 0);
+    std::memcpy(out.data() + dex_off, dex.data(), dex.size());
+    return out;
+}
 
 // The archive's own network switch. Set from Java before the container boots;
 // the kernel is built later and reads it once.
@@ -223,6 +352,157 @@ bool WriteTextFile(const std::string& path, const std::string& text) {
         written += static_cast<std::size_t>(count);
     }
     ::close(fd);
+    return true;
+}
+
+bool WriteBinaryFile(const std::string& path, const void* data, std::size_t size) {
+    static std::atomic<std::uint64_t> sequence{0};
+    const std::string temporary =
+        path + ".tmp." + std::to_string(::getpid()) + "." +
+        std::to_string(sequence.fetch_add(1, std::memory_order_relaxed));
+    const int fd = ::open(temporary.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
+    if (fd < 0) {
+        return false;
+    }
+    std::size_t written = 0;
+    const auto* bytes = static_cast<const unsigned char*>(data);
+    while (written < size) {
+        const ssize_t count = ::write(fd, bytes + written, size - written);
+        if (count < 0) {
+            if (errno == EINTR) {
+                continue;
+            }
+            ::close(fd);
+            ::unlink(temporary.c_str());
+            return false;
+        }
+        written += static_cast<std::size_t>(count);
+    }
+    if (::close(fd) != 0 || ::rename(temporary.c_str(), path.c_str()) != 0) {
+        ::unlink(temporary.c_str());
+        return false;
+    }
+    return true;
+}
+
+bool IsClassesDexName(const std::string& name) {
+    if (name.rfind("classes", 0) != 0 || name.size() <= 8 ||
+        name.compare(name.size() - 4, 4, ".dex") != 0) {
+        return false;
+    }
+    for (std::size_t index = 7; index < name.size() - 4; ++index) {
+        if (name[index] < '0' || name[index] > '9') {
+            return false;
+        }
+    }
+    return true;
+}
+
+bool WriteGuestPropertyArea(const std::string& path) {
+    struct Entry {
+        std::string name;
+        std::string value;
+    };
+    std::vector<Entry> entries;
+    for (unsigned index = 0;; ++index) {
+        std::string name;
+        std::string value;
+        if (!ResolveGuestPropertyAt(index, &name, &value)) {
+            break;
+        }
+        if (name.empty() || name.size() > 31 || value.size() > 91) {
+            continue;
+        }
+        entries.push_back({std::move(name), std::move(value)});
+    }
+    const std::uint32_t count = static_cast<std::uint32_t>(entries.size());
+    const std::uint64_t table = 32 + static_cast<std::uint64_t>(count) * 4;
+    const std::uint64_t total = std::max<std::uint64_t>(128, table + count * 128);
+    std::vector<unsigned char> image(static_cast<std::size_t>(total), 0);
+    const auto put32 = [&image](std::uint64_t offset, std::uint32_t value) {
+        image[offset] = static_cast<unsigned char>(value & 0xff);
+        image[offset + 1] = static_cast<unsigned char>((value >> 8) & 0xff);
+        image[offset + 2] = static_cast<unsigned char>((value >> 16) & 0xff);
+        image[offset + 3] = static_cast<unsigned char>((value >> 24) & 0xff);
+    };
+    put32(0, count);
+    put32(4, 1);
+    put32(8, 0x504f5250u);
+    put32(12, 0x45434f76u);
+    std::uint64_t offset = table;
+    for (std::uint32_t index = 0; index < count; ++index) {
+        const Entry& entry = entries[index];
+        put32(32 + static_cast<std::uint64_t>(index) * 4,
+              (static_cast<std::uint32_t>(entry.name.size()) << 24) |
+                  static_cast<std::uint32_t>(offset));
+        std::memcpy(image.data() + offset, entry.name.c_str(), entry.name.size() + 1);
+        put32(offset + 32, static_cast<std::uint32_t>(entry.value.size()) << 24);
+        if (!entry.value.empty()) {
+            std::memcpy(image.data() + offset + 36, entry.value.data(), entry.value.size());
+        }
+        offset += 128;
+    }
+    return WriteBinaryFile(path, image.data(), image.size());
+}
+
+std::string ContentTag(const std::vector<unsigned char>& bytes) {
+    std::uint64_t hash = 14695981039346656037ull;
+    for (const unsigned char byte : bytes) {
+        hash ^= byte;
+        hash *= 1099511628211ull;
+    }
+    char text[17];
+    std::snprintf(text, sizeof(text), "%016llx", static_cast<unsigned long long>(hash));
+    return text;
+}
+
+std::string StageRepairedGuestLibrary(const std::string& root, const std::string& original,
+                                      const std::vector<unsigned char>& image) {
+    if (root.empty()) {
+        return {};
+    }
+    const std::size_t slash = original.find_last_of('/');
+    const std::string name =
+        slash == std::string::npos ? original : original.substr(slash + 1);
+    if (name.empty()) {
+        return {};
+    }
+    const std::string directory = root + "/guest-libs/" + ContentTag(image);
+    std::error_code error;
+    std::filesystem::create_directories(directory, error);
+    if (error && !std::filesystem::is_directory(directory)) {
+        return {};
+    }
+    const std::string target = directory + "/" + name;
+    struct stat info {};
+    if (::stat(target.c_str(), &info) == 0 && S_ISREG(info.st_mode) &&
+        info.st_size == static_cast<off_t>(image.size())) {
+        return target;
+    }
+    if (!WriteBinaryFile(target, image.data(), image.size())) {
+        ARMBAT_LOG_WARN("Armbat", "guest library %s: cannot stage repaired image",
+                            original.c_str());
+        return {};
+    }
+    return target;
+}
+
+bool PrepareGuestLibraryForLinker(const std::string& root, const std::string& path,
+                                  std::vector<unsigned char>* image, std::string* load_path,
+                                  std::string* error) {
+    *load_path = path;
+    if (!RepairElf32SectionHeaders(image)) {
+        return true;
+    }
+    const std::string staged = StageRepairedGuestLibrary(root, path, *image);
+    if (staged.empty()) {
+        if (error != nullptr) {
+            *error = "cannot stage repaired guest library " + path;
+        }
+        return false;
+    }
+    ARMBAT_LOG_INFO("Armbat", "guest library %s: repaired ELF section table", path.c_str());
+    *load_path = staged;
     return true;
 }
 
@@ -1267,12 +1547,15 @@ struct GuestContainer::Impl {
         const std::string cpu_info_path = cache_dir + "/cpuinfo";
         const std::string proc_stat_path = cache_dir + "/proc-stat";
         const std::string cpu_topology_path = cache_dir + "/cpu-topology";
+        const std::string property_area_path = cache_dir + "/guest-properties";
         if (!WriteTextFile(cpu_info_path, GuestCpuInfo(cores)) ||
             !WriteTextFile(proc_stat_path, GuestProcStat(cores)) ||
-            !WriteTextFile(cpu_topology_path, "0-" + std::to_string(cores - 1) + "\n")) {
-            *error = "cannot write the guest cpu description";
+            !WriteTextFile(cpu_topology_path, "0-" + std::to_string(cores - 1) + "\n") ||
+            !WriteGuestPropertyArea(property_area_path)) {
+            *error = "cannot write the guest device description";
             return false;
         }
+        kernel->SetPropertyArea(property_area_path);
         // The application's data directory. A guest that keeps its settings or
         // its saves writes to /data/data/<package>; the container answers that
         // path from the tree the shell chose instead of the real one, which it
@@ -1325,7 +1608,8 @@ struct GuestContainer::Impl {
             host_data_dir + "lib", data_alias + "lib", "/data/data/" + guest_package + "/lib",
             "/data/user/0/" + guest_package + "/lib", data_root + "/lib"};
         kernel->SetPathMapper([this, host_data_dir, data_alias, lib_links, cache_dir,
-                               cpu_info_path, proc_stat_path, cpu_topology_path, guest_package,
+                               cpu_info_path, proc_stat_path, cpu_topology_path,
+                               property_area_path, guest_package,
                                shared_storage, cpu_max_freq = SnapshotCpuMaxFreq(cache_dir, cores)](
                                    const std::string& path, int directory) -> std::string {
             // A library name resolved through the guest's class loader lands in
@@ -1369,6 +1653,9 @@ struct GuestContainer::Impl {
             // count from.
             if (path == "/proc/stat") {
                 return proc_stat_path;
+            }
+            if (path == "/dev/__properties__") {
+                return property_area_path;
             }
             for (const std::string_view topology : {"/sys/devices/system/cpu/present",
                                                     "/sys/devices/system/cpu/possible",
@@ -1468,6 +1755,55 @@ struct GuestContainer::Impl {
             }
             if (arena.Protect(kApkMapAddr, kApkMapSize, PROT_READ)) {
                 kernel->SetApkMapping(kApkMapAddr, kApkMapAddr + kApkMapSize, apk->Path());
+            }
+        }
+        if (apk != nullptr) {
+            for (const GuestApk::Entry& entry : apk->Entries()) {
+                if (!IsClassesDexName(entry.name)) {
+                    continue;
+                }
+                std::vector<std::uint8_t> bytes;
+                std::string dex_error;
+                if (!apk->Read(entry.name, &bytes, &dex_error) || bytes.empty()) {
+                    *error = "cannot read " + entry.name + ": " + dex_error;
+                    return false;
+                }
+                if (bytes.size() > std::numeric_limits<std::uint32_t>::max()) {
+                    *error = entry.name + " is too large to map";
+                    return false;
+                }
+                const std::uint32_t mapped =
+                    kernel->Memory().Anonymous(static_cast<std::uint32_t>(bytes.size()));
+                if (mapped == 0) {
+                    *error = "cannot map " + entry.name;
+                    return false;
+                }
+                const std::uint64_t mapped_size =
+                    (static_cast<std::uint64_t>(bytes.size()) + 0xfffULL) & ~0xfffULL;
+                std::memcpy(arena.Ptr(mapped), bytes.data(), bytes.size());
+                if (!arena.Protect(mapped, mapped_size, PROT_READ)) {
+                    *error = "cannot protect " + entry.name;
+                    return false;
+                }
+                const std::vector<std::uint8_t> oat = BuildOatElf(apk->Path(), bytes);
+                const std::uint32_t oat_mapped =
+                    kernel->Memory().Anonymous(static_cast<std::uint32_t>(oat.size()));
+                if (oat_mapped == 0) {
+                    *error = "cannot map OAT for " + entry.name;
+                    return false;
+                }
+                const std::uint64_t oat_mapped_size =
+                    (static_cast<std::uint64_t>(oat.size()) + 0xfffULL) & ~0xfffULL;
+                std::memcpy(arena.Ptr(oat_mapped), oat.data(), oat.size());
+                if (!arena.Protect(oat_mapped, oat_mapped_size, PROT_READ)) {
+                    *error = "cannot protect OAT for " + entry.name;
+                    return false;
+                }
+                kernel->AddNamedMapping(oat_mapped,
+                                        oat_mapped + static_cast<std::uint32_t>(oat_mapped_size),
+                                        "r--p", "/memfd:/base.odex (deleted)");
+                kernel->AddNamedMapping(mapped, mapped + static_cast<std::uint32_t>(mapped_size),
+                                        "r--p", "/memfd:apk@" + entry.name + " (deleted)");
             }
         }
         bionic = std::make_unique<BionicBoot>(*machine, arena);
@@ -2433,6 +2769,13 @@ bool GuestContainer::LoadArchiveLibraryAt(std::size_t index, std::string* error)
         }
     }
 
+    std::vector<unsigned char> image = ReadWholeFile(path);
+    std::string load_path;
+    std::string prepare_error;
+    if (!PrepareGuestLibraryForLinker(impl_->armbat_root, path, &image, &load_path,
+                                      &prepare_error)) {
+        return remember_failure(prepare_error);
+    }
     // The linker runs on the loading thread, as dlopen does on a device. Its
     // own lock orders this thread against every other, and the Java callback
     // that asked for the library already has a guest context on this machine.
@@ -2440,7 +2783,7 @@ bool GuestContainer::LoadArchiveLibraryAt(std::size_t index, std::string* error)
     if (here == nullptr) {
         return remember_failure("no guest context for this thread");
     }
-    const std::uint32_t handle = impl_->bionic->Dlopen(*here, path, 2 /*RTLD_NOW*/);
+    const std::uint32_t handle = impl_->bionic->Dlopen(*here, load_path, 2 /*RTLD_NOW*/);
     if (handle == 0) {
         std::string reason = impl_->bionic->LastError(*here);
         if (reason.empty()) {
@@ -2454,7 +2797,6 @@ bool GuestContainer::LoadArchiveLibraryAt(std::size_t index, std::string* error)
     // Entry points the archive's Java side can call after this library is
     // loaded. Their names come from the image, their addresses from the guest's
     // linker on the machine that just mapped it.
-    const std::vector<unsigned char> image = ReadWholeFile(path);
     std::vector<GuestExport> java_exports;
     for (const std::string& name : ReadDynamicFunctionNames(image.data(), image.size())) {
         if (name.rfind("Java_", 0) != 0) {
@@ -2520,7 +2862,7 @@ GuestContainer::LoadResult GuestContainer::LoadGuestLibrary(const std::string& p
     // and built the name from the context's own directory. Only an ELF32 ARM
     // image belongs to the guest; a 64-bit image, or a file the unpacker wrote
     // half-way, is the platform's to refuse, and it names that reason better.
-    const std::vector<unsigned char> image = ReadWholeFile(path);
+    std::vector<unsigned char> image = ReadWholeFile(path);
     const bool elf = image.size() >= 52 && image[0] == 0x7f && image[1] == 'E' &&
                      image[2] == 'L' && image[3] == 'F';
     if (!elf || image[4] != 1 /*ELFCLASS32*/ || image[5] != 1 /*ELFDATA2LSB*/) {
@@ -2559,6 +2901,15 @@ GuestContainer::LoadResult GuestContainer::LoadGuestLibrary(const std::string& p
             }
         }
     }
+    // The API 24 linker reads DT_NEEDED through section headers; unpacked
+    // protectors often ship ELF files whose section offsets are zeroed.
+    std::string load_path;
+    std::string prepare_error;
+    if (!PrepareGuestLibraryForLinker(impl_->armbat_root, path, &image, &load_path,
+                                      &prepare_error)) {
+        *error = prepare_error;
+        return LoadResult::Failed;
+    }
     // The linker runs on the loading thread, as dlopen does on a device, and its
     // own lock orders this thread against every other. The main machine is the
     // main thread's, which may be inside a callback on it right now.
@@ -2567,7 +2918,7 @@ GuestContainer::LoadResult GuestContainer::LoadGuestLibrary(const std::string& p
         *error = "no guest context for this thread";
         return LoadResult::Failed;
     }
-    const std::uint32_t handle = impl_->bionic->Dlopen(*here, path, 2 /*RTLD_NOW*/);
+    const std::uint32_t handle = impl_->bionic->Dlopen(*here, load_path, 2 /*RTLD_NOW*/);
     if (handle == 0) {
         // Never empty: the caller reads "" as an image that is not the guest's.
         *error = impl_->bionic->LastError(*here);
@@ -2738,6 +3089,8 @@ std::string GuestContainer::LoadApk(const std::string& apk_path, const std::stri
         for (const std::filesystem::path& path : stale) {
             std::filesystem::remove(path, code);
         }
+        // Repaired images are derived from this archive and safe to rebuild.
+        std::filesystem::remove_all(impl_->armbat_root + "/guest-libs", code);
     }
     std::vector<GuestApk::ExtractedNative> extracted;
     std::string extract_error;

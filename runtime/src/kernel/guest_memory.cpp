@@ -626,12 +626,23 @@ void AppendRange(std::string& out, std::uint64_t start, std::uint64_t end, const
 
 }  // namespace
 
-void GuestMemory::Describe(std::string& out, const std::vector<GuestModule>& images) const {
+void GuestMemory::Describe(std::string& out, const std::vector<GuestModule>& images,
+                           const std::vector<std::pair<std::uint64_t, std::uint64_t>>& named) const {
     std::lock_guard<std::mutex> lock(mutex_);
     for (const auto& entry : live_) {
         const std::uint64_t start = entry.first;
         const std::uint64_t end = entry.second.end;
         if (InsideImages(start, end, images)) {
+            continue;
+        }
+        bool covered = false;
+        for (const auto& range : named) {
+            if (start >= range.first && end <= range.second) {
+                covered = true;
+                break;
+            }
+        }
+        if (covered) {
             continue;
         }
         AppendRange(out, start, end, entry.second.shared ? "rw-s" : "rw-p", nullptr);

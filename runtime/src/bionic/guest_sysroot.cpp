@@ -20,6 +20,7 @@
 #include "guest_stdio.h"
 #include "shim_libandroid.h"
 #include "shim_libart.h"
+#include "shim_libart_compiler.h"
 #include "shim_libdvm.h"
 #include "shim_libegl.h"
 #include "shim_libglesv1.h"
@@ -99,6 +100,9 @@ const Image kImages[] = {
     // its JNIEnv, method ids and threads already belong to.
     {"libart.so", "/system/lib/libart.so", shims::kArtImage, shims::kArtSize},
     {"libdvm.so", "/system/lib/libdvm.so", shims::kDvmImage, shims::kDvmSize},
+    // API 24 carries the compiler image; its OAT version string is probed.
+    {"libart-compiler.so", "/system/lib/libart-compiler.so", shims::kArtCompilerImage,
+     shims::kArtCompilerSize},
     // Tegra's TSec streaming wrapper is a vendor image. Shield builds list it
     // in DT_NEEDED unconditionally, so without the name the launcher library
     // never loads and every Java_* export it carries stays unregistered.

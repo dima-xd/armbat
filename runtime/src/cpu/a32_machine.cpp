@@ -1850,9 +1850,14 @@ std::string A32Machine::LastHaltReasonName() const {
     return "halt=" + std::to_string(static_cast<std::uint32_t>(impl_->halt_reason));
 }
 
-void A32Machine::InvalidateCacheRange(std::uint32_t addr, std::size_t len) {
+void InvalidateJitCacheRange(std::uint32_t addr, std::size_t len) {
     if (len == 0) {
         return;
+    }
+    constexpr std::uint64_t kAddressSpace = 1ull << 32;
+    const std::uint64_t available = kAddressSpace - addr;
+    if (len > available) {
+        len = static_cast<std::size_t>(available);
     }
     std::vector<std::shared_ptr<MachineLink>> snapshot;
     {
@@ -1868,6 +1873,10 @@ void A32Machine::InvalidateCacheRange(std::uint32_t addr, std::size_t len) {
             link->machine->impl_->InvalidateJitRanges(addr, len);
         }
     }
+}
+
+void A32Machine::InvalidateCacheRange(std::uint32_t addr, std::size_t len) {
+    InvalidateJitCacheRange(addr, len);
 }
 
 void A32Machine::SetTickBudget(std::uint64_t ticks) {

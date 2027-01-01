@@ -507,6 +507,29 @@ SuiteReport RunJitSelftest() {
                          Format("before=%u after=%u", before, after));
         }
 
+        // Reusing an unmapped address for new code has to drop the old blocks
+        // even when the guest never flushes the page itself.
+        {
+            constexpr std::uint32_t kReuseCode = kBufferC + 0x90000;
+            A32Machine reuse_probe(arena);
+            reuse_probe.SetSp(sp);
+            if (!reuse_probe.LoadCode(kReuseCode, return_one, sizeof(return_one))) {
+                report.Fail("cacheflush.remap", "probe code could not be loaded");
+            } else {
+                const std::uint32_t before = reuse_probe.Call(kReuseCode, {});
+                const bool remapped = arena.Unmap(kReuseCode, 0x1000) &&
+                                      arena.Map(kReuseCode, 0x1000);
+                if (!remapped) {
+                    report.Fail("cacheflush.remap", "probe page could not be remapped");
+                } else {
+                    std::memcpy(arena.Ptr(kReuseCode), return_two, sizeof(return_two));
+                    const std::uint32_t after = reuse_probe.Call(kReuseCode, {});
+                    report.Check("cacheflush.remap", before == 1 && after == 2,
+                                 Format("before=%u after reuse=%u", before, after));
+                }
+            }
+        }
+
         // A machine that was flushed while it sat in the pool: the queued range
         // has to survive ResetForThread and be applied before the first block of
         // the next thread on that slot runs.

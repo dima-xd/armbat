@@ -126,10 +126,10 @@ class GuestLauncher(
 
         fun hasMemoryDex(): Boolean = synchronized(this) { memoryLoader != null }
 
-        fun adoptMemoryDex(file: File): Boolean = synchronized(this) {
-            if (memoryLoader != null) return false
-            memoryLoader = PayloadClassLoader(file, optimizedDirectory, parentLoader, this)
-            extraDexes += file
+        fun adoptMemoryDex(files: List<File>): Boolean = synchronized(this) {
+            if (memoryLoader != null || files.isEmpty()) return false
+            memoryLoader = PayloadClassLoader(files, optimizedDirectory, parentLoader, this)
+            extraDexes += files
             nativeTables.clear()
             true
         }
@@ -267,11 +267,16 @@ class GuestLauncher(
      * resolved from the guest's own platform classes rather than the host's.
      */
     private class PayloadClassLoader(
-        file: File,
+        files: List<File>,
         optimizedDirectory: String,
         parent: ClassLoader,
         private val owner: GuestClassLoader,
-    ) : DexClassLoader(file.absolutePath, optimizedDirectory, null, parent) {
+    ) : DexClassLoader(
+        files.joinToString(File.pathSeparator) { it.absolutePath },
+        optimizedDirectory,
+        null,
+        parent,
+    ) {
         override fun loadClass(name: String, resolve: Boolean): Class<*> {
             if (name == NATIVE_ACTIVITY || name == TELEPHONY_MANAGER) {
                 return owner.ownClass(name)
@@ -409,7 +414,7 @@ class GuestLauncher(
                 { dataDir.path },
                 baseContext.packageName,
                 microGPackages,
-            )
+            ).also { GuestActivityThread.bindPackageManager(it) }
         }
 
         override fun getPackageManager(): android.content.pm.PackageManager = guestPackageManager
@@ -752,28 +757,8 @@ class GuestLauncher(
         }
 
         /**
-         * Set while the guest Application's attachBaseContext runs.
-         *
-         * A code protector unpacks its dex there and hands the directory to
-         * the platform's dex writer, which only accepts a directory owned by
-         * this uid. The shared guest tree belongs to the media provider, so
-         * the unpack would be refused. For that call the directory answers
-         * private storage: the unpacked code lands where the platform takes
-         * it, and the guest's own data keeps living in the shared tree. So
-         * does the data directory, which a protector uses the same way.
-         */
-        @Volatile
-        var unpacking = false
-            set(value) {
-                field = value
-                guestApplicationInfo.dataDir = dataDir.path
-                guestApplicationInfo.deviceProtectedDataDir = dataDir.path
-            }
-
-        /**
-         * What the archive has outside the shared tree: the code it unpacks,
-         * which the platform only takes from a directory this uid owns, and the
-         * files whose names the shared tree rejects.
+         * What the archive has outside the shared tree: the files whose names
+         * the shared tree rejects.
          */
         private val privateDirectory: File by lazy {
             File(baseContext.filesDir, "guest/$guestPackage").apply { mkdirs() }
@@ -784,13 +769,10 @@ class GuestLauncher(
          * its files, cache and databases are in it, as on a device, and native
          * code finds the same ones under /data/data/<package>.
          */
-        override fun getDataDir(): File = if (unpacking) {
-            privateDirectory
-        } else {
+        override fun getDataDir(): File =
             guestDirectory(GuestStorage.dataDir(guestPackage), privateDirectory)
-        }
 
-        /** [name] in the data directory, also while [unpacking]. */
+        /** [name] in the guest's data directory. */
         private fun dataDirectory(name: String): File = guestDirectory(
             File(GuestStorage.dataDir(guestPackage), name),
             File(privateDirectory, name),
@@ -831,23 +813,12 @@ class GuestLauncher(
 
         override fun getNoBackupFilesDir(): File = dataDirectory("no_backup")
 
-        /** The private tree attachBaseContext unpacks into; see [unpacking]. */
-        val unpackDirectory: File by lazy {
-            File(privateDirectory, "files").apply { mkdirs() }
-        }
-
         /**
          * The guest's own folder on the shared storage rather than the
-         * container's private one: the guest's Java code runs in this process
-         * and touches the host filesystem directly, so a path the native side
-         * maps would never be reached from here. Both sides answer the same
-         * tree instead -- armbat/android/data/<package>.
+         * container's private one: Java and native code must see one stable
+         * files tree across Application initialization.
          */
-        override fun getFilesDir(): File = if (unpacking) {
-            unpackDirectory
-        } else {
-            dataDirectory("files")
-        }
+        override fun getFilesDir(): File = dataDirectory("files")
 
         override fun getCacheDir(): File = dataDirectory("cache")
 
@@ -2168,7 +2139,7 @@ class GuestLauncher(
         val resources: Resources,
         val archiveInfo: android.content.pm.ApplicationInfo?,
         val providers: Array<android.content.pm.ProviderInfo>?,
-        val processName: String?,
+        val processName: String,
         val targetSdk: Int,
         val builtForXLarge: Boolean,
         val apkPath: String,
@@ -2339,7 +2310,7 @@ class GuestLauncher(
             resources = resources,
             archiveInfo = archiveInfo,
             providers = archivePackageInfo?.providers,
-            processName = guestProcess,
+            processName = guestProcess ?: mainProcess,
             targetSdk = targetSdk,
             builtForXLarge = builtForXLarge,
             apkPath = apkPath,
@@ -2486,15 +2457,10 @@ class GuestLauncher(
                 ArmbatLog.i(TAG, "guest windows focus their first view")
             }
         }
-        // Guest code reads /proc/self/cmdline to learn which of its own
-        // processes it runs in. A component the archive declares in another
-        // process is hosted here, in the container's single one, so that file
-        // has to answer with the name the manifest declared: without it a
-        // provider that serves only the archive's other process refuses the
-        // archive's own main code. Embedded mode shares the launcher's process,
-        // whose name is the library's, so only the standalone host renames.
+        // Guest code reads /proc/self/cmdline to learn its process name, so the
+        // standalone host answers with the manifest process name it hosts.
         val guestProcess = prepared.processName
-        if (guestProcess != null && host is GuestActivity) {
+        if (host is GuestActivity) {
             if (GuestNatives.setProcessName(guestProcess)) {
                 ArmbatLog.i(TAG, "guest process: $guestProcess")
             } else {
@@ -4825,22 +4791,17 @@ class GuestLauncher(
         // are put back when it returns or throws.
         val hostState = hostApplicationState()
         hostState?.adopt(prepared.loader)
+        GuestActivityThread.bindPackageManager(context.packageManager)
         // Mappings that exist before the Application runs cannot be its payload.
         val baseline = anonymousRegions()
         try {
-            // What Application.attach does before onCreate: the base context is
-            // where getPackageName, getResources and getContentResolver answer from.
-            // The unpacker a protector runs here needs a files directory the
-            // platform's dex writer accepts (see GuestContext.unpacking); the
-            // flag is on only for this call, so the guest's data stays shared.
-            context.unpacking = true
-            GuestNatives.unpackRoot = context.unpackDirectory.absolutePath
+            // The base context is where getPackageName, getResources and
+            // getContentResolver answer from while the Application attaches.
             GuestNatives.beginAttach()
             try {
                 attachBaseContext(application, context)
             } finally {
                 GuestNatives.endAttach()
-                context.unpacking = false
             }
             // The platform answers getApplicationContext() with the Application
             // from inside its own onCreate as well, so publish it before that call.
@@ -4881,14 +4842,26 @@ class GuestLauncher(
     private fun recoverProtectorDex(prepared: Prepared, baseline: Map<Long, Int>) {
         val loader = prepared.loader as? GuestClassLoader ?: return
         if (loader.hasMemoryDex()) return
-        val (start, bytes) = decryptedDex(baseline) ?: return
-        ArmbatLog.i(
-            TAG,
-            "protector dex in memory: ${bytes.size} bytes at 0x${start.toString(16)}",
-        )
-        val file = protectorDex(prepared, bytes) ?: return
-        if (loader.adoptMemoryDex(file)) {
-            ArmbatLog.i(TAG, "protector dex adopted: ${file.parentFile?.name}/${file.name}")
+        val images = ArrayList<Pair<String, ByteArray>>()
+        GuestNatives.guestDexImages()?.forEachIndexed { index, bytes ->
+            images += "guest[$index]" to bytes
+        }
+        if (images.isEmpty()) {
+            val (start, bytes) = decryptedDex(baseline) ?: return
+            images += "host@0x${start.toString(16)}" to bytes
+        }
+        val files = images.mapNotNull { (source, bytes) ->
+            ArmbatLog.i(
+                TAG,
+                "protector dex in memory: ${bytes.size} bytes from $source",
+            )
+            protectorDex(prepared, bytes)
+        }
+        if (files.isEmpty()) return
+        val root = payloadRoot(prepared)
+        sweepPayloadCache(root, files.mapNotNull { it.parentFile }.toSet())
+        if (loader.adoptMemoryDex(files)) {
+            ArmbatLog.i(TAG, "protector dex adopted: ${files.size} file(s)")
         }
     }
 
@@ -4924,7 +4897,7 @@ class GuestLauncher(
         }.getOrNull() ?: return null
         // Its own root: GuestDex sweeps everything but the current archive
         // build out of its cache, and this copy is not part of that build.
-        val root = File(host.filesDir, "payload/${File(prepared.apkPath).nameWithoutExtension}")
+        val root = payloadRoot(prepared)
         val packageName = prepared.packageName
         val data = GuestStorage.dataDir(packageName)
         val obb = GuestStorage.obbDir(packageName)
@@ -4937,7 +4910,6 @@ class GuestLauncher(
         val directory = File(root, "memory-$key-$rewriteKey")
         val target = File(directory, "classes.dex")
         if (target.isFile) {
-            sweepPayloadCache(root, directory)
             return target
         }
         val built = runCatching {
@@ -4963,13 +4935,15 @@ class GuestLauncher(
         }.onFailure {
             ArmbatLog.w(TAG, "protector dex rewrite: $it")
         }.getOrNull() ?: return null
-        sweepPayloadCache(root, directory)
         return built
     }
 
-    private fun sweepPayloadCache(root: File, keep: File) {
+    private fun payloadRoot(prepared: Prepared): File =
+        File(host.filesDir, "payload/${File(prepared.apkPath).nameWithoutExtension}")
+
+    private fun sweepPayloadCache(root: File, keep: Set<File>) {
         root.listFiles()?.forEach { sibling ->
-            if (sibling != keep) {
+            if (sibling !in keep) {
                 sibling.deleteRecursively()
             }
         }

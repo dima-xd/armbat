@@ -91,7 +91,7 @@ import java.util.zip.ZipFile
 object GuestDex {
 
     /** Bump when the rewrite rules or the cache layout change. */
-    private const val CACHE_VERSION = 53
+    private const val CACHE_VERSION = 54
 
     private const val CACHE_MARKER = ".ok"
     private const val DEX_CLASS_LOADER_CLASS = "Ldalvik/system/DexClassLoader;"
@@ -131,6 +131,26 @@ object GuestDex {
         "getBroadcast",
         "getService",
         "getForegroundService",
+    )
+
+    private const val BUILD_CLASS = "Landroid/os/Build;"
+    private const val PROCESS_CLASS = "Landroid/os/Process;"
+    private const val GUEST_ABI = "Ldev/armbat/GuestAbi;"
+    private val BUILD_ABI_FIELDS = setOf(
+        "CPU_ABI",
+        "CPU_ABI2",
+        "SUPPORTED_ABIS",
+        "SUPPORTED_32_BIT_ABIS",
+        "SUPPORTED_64_BIT_ABIS",
+    )
+    private val STATIC_FIELD_READS = setOf(
+        Opcode.SGET,
+        Opcode.SGET_WIDE,
+        Opcode.SGET_OBJECT,
+        Opcode.SGET_BOOLEAN,
+        Opcode.SGET_BYTE,
+        Opcode.SGET_CHAR,
+        Opcode.SGET_SHORT,
     )
 
     private const val ENVIRONMENT_CLASS = "Landroid/os/Environment;"
@@ -469,6 +489,9 @@ object GuestDex {
                     // System.load: an archive that unpacks a library at run time
                     // carries this and possibly none of the markers above.
                     SYSTEM_CLASS,
+                    // Java ABI queries must describe the guest, not the host.
+                    BUILD_CLASS,
+                    PROCESS_CLASS,
                     // Networking and TLS. `adNetwork()` and `tlsProtocols()`
                     // rewrite these, so an archive that talks to the network
                     // through plain Java has to be scanned even when it holds
@@ -544,6 +567,9 @@ object GuestDex {
                     webViewDispatch(instruction, reference, legacyOwners)?.let { return it }
                 }
                 return instruction
+            }
+            if (reference is FieldReference) {
+                abiField(instruction, reference)?.let { return it }
             }
             if (reference is StringReference &&
                 ((instruction is Instruction21c &&
@@ -1172,6 +1198,12 @@ object GuestDex {
                 GUEST_PENDING_INTENTS.takeIf { reference.name in PENDING_INTENT_FACTORIES }
             ENVIRONMENT_CLASS ->
                 GUEST_ENVIRONMENT.takeIf { reference.name in ENVIRONMENT_METHODS }
+            PROCESS_CLASS ->
+                GUEST_ABI.takeIf {
+                    reference.name == "is64Bit" &&
+                        reference.parameterTypes.isEmpty() &&
+                        reference.returnType == "Z"
+                }
             ACTIVITY_THREAD_CLASS ->
                 GUEST_ACTIVITY_THREAD.takeIf {
                     reference.name == "currentApplication" &&
@@ -1842,6 +1874,26 @@ object GuestDex {
                 listOf(reference.definingClass) + reference.parameterTypes,
                 reference.returnType,
             ),
+        )
+    }
+
+    internal fun abiField(instruction: Instruction): Instruction? {
+        val reference = (instruction as? ReferenceInstruction)?.reference
+            as? FieldReference ?: return null
+        return abiField(instruction, reference)
+    }
+
+    private fun abiField(instruction: Instruction, reference: FieldReference): Instruction? {
+        if (reference.definingClass != BUILD_CLASS || reference.name !in BUILD_ABI_FIELDS) {
+            return null
+        }
+        if (instruction !is Instruction21c || instruction.opcode !in STATIC_FIELD_READS) {
+            return null
+        }
+        return ImmutableInstruction21c(
+            instruction.opcode,
+            instruction.registerA,
+            ImmutableFieldReference(GUEST_ABI, reference.name, reference.type),
         )
     }
 

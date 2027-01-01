@@ -49,6 +49,8 @@ nothing is patched and nothing is installed.
   discovery work. A single app can be switched offline independently.
 - A game that ships a protection SDK and refuses its own environment can be told
   to skip it, per app ([guides/silence.md](guides/silence.md)).
+- Games protected with 360 Jiagu are supported: the decrypted dex payload is
+  recovered from guest memory and loaded by the container.
 - Google Play services can be enabled through microG, an optional open-source
   replacement downloaded on request or reused from the device.
 

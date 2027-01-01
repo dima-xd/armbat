@@ -13,6 +13,8 @@
 
 #include <fcntl.h>
 
+#include <sys/stat.h>
+
 #include "armbat/guest_memory.h"
 #include "armbat/read_window.h"
 
@@ -86,6 +88,13 @@ public:
         apk_mapping_end_ = end;
         apk_mapping_path_ = std::move(path);
     }
+
+    // Adds a fixed mapping line for readers that find loaded dex files by name.
+    void AddNamedMapping(std::uint32_t begin, std::uint32_t end, std::string perms,
+                         std::string path);
+
+    // Marks the synthetic property area the guest kernel serves as root-owned.
+    void SetPropertyArea(const std::string& host_path);
 
     // What the kernel has to hand a new guest thread when the guest calls
     // clone(): the parent's register file exactly as the syscall left it, the
@@ -163,6 +172,10 @@ public:
     // carving the small HLE data area.
     GuestMemory& Memory() { return memory_; }
 
+    // /proc/self/maps answered from the guest's own address space. Returns a
+    // descriptor holding the text, or -errno.
+    int ServeMaps();
+
     // The last few path translations, for diagnosing a library the loader could
     // not open: the mapped host path is the part the guest never sees.
     std::string RecentPaths() const;
@@ -182,17 +195,6 @@ private:
     std::int32_t Dispatch(std::uint32_t number, const std::uint32_t* args);
     std::int32_t DispatchPrivate(std::uint32_t number, const std::uint32_t* args);
     bool ReadString(std::uint32_t address, std::string& out) const;
-    // /proc/self/maps answered from the guest's own address space. Returns a
-    // descriptor holding the text, or -errno.
-    //
-    // The file is passed through to the host like every other /proc path, and the
-    // host's map is not the guest's: its ranges are host addresses, so a 32-bit
-    // guest that parses one gets a truncated pointer, and code that scans the
-    // range it computed from that pointer (Minecraft 0.9.4's libmcmusic looks for
-    // a signature before the offset it knows) reads a page the guest was never
-    // given. Answering the guest's own ranges is also the honest answer: it is
-    // the map the guest would have on a device.
-    int ServeMaps();
     // Turns a name relative to the guest's working directory into the absolute
     // guest name of the same file.
     std::string ResolveGuestPath(std::string guest_path);
@@ -316,6 +318,16 @@ private:
     std::uint32_t apk_mapping_begin_ = 0;
     std::uint32_t apk_mapping_end_ = 0;
     std::string apk_mapping_path_;
+    struct NamedMapping {
+        std::uint32_t begin = 0;
+        std::uint32_t end = 0;
+        std::string perms;
+        std::string path;
+    };
+    std::vector<NamedMapping> named_mappings_;
+    std::uint64_t property_area_dev_ = 0;
+    std::uint64_t property_area_ino_ = 0;
+    void PresentHostStat(struct stat& host) const;
     std::function<void(std::uint32_t)> boot_ready_;
     std::unordered_set<int> log_sockets_;
     // Bumped by every write to a regular file; a window carries the generation it

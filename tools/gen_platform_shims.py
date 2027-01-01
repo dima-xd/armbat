@@ -109,6 +109,16 @@ FIXED_API = {
     # AOSP libutils is only listed in DT_NEEDED by libsonivox, which imports
     # no symbols from it; its __android_log_print binding comes via liblog.
     "libutils": [],
+    # AOSP API 24 exports the OAT header version string from libart-compiler.
+    "libart-compiler": [],
+}
+
+# Exported data symbols whose real value is a literal object, not a handle.
+# libart-compiler's OatHeader::kOatVersion is the string read by atoi().
+FIXED_STRING_OBJECTS = {
+    "libart-compiler": {
+        "_ZN3art9OatHeader11kOatVersionE": "079",
+    },
 }
 FORCE_NEEDED = {"libutils": ["liblog"]}
 
@@ -211,6 +221,7 @@ def emit_assembly(library: str, symbols: list[tuple[str, int]]) -> str:
         "",
     ]
     objects = []
+    string_objects = FIXED_STRING_OBJECTS.get(library, {})
     for name, kind in symbols:
         if kind == STT_FUNC:
             lines += [
@@ -223,6 +234,18 @@ def emit_assembly(library: str, symbols: list[tuple[str, int]]) -> str:
                 "\tbx lr",
                 "1:",
                 f'\t.asciz "{name}"',
+                "\t.align 2",
+                "",
+            ]
+        elif name in string_objects:
+            value = string_objects[name]
+            lines += [
+                "\t.data",
+                f"\t.global {name}",
+                f"\t.type {name}, %object",
+                f"\t.size {name}, {len(value) + 1}",
+                f"{name}:",
+                f'\t.asciz "{value}"',
                 "\t.align 2",
                 "",
             ]
@@ -283,6 +306,9 @@ def build(ndk: str, out_dir: str, api: int, libraries: list[str]) -> int:
             symbols = read_dynsym(stub)
         elif library in FIXED_API:
             symbols = [(name, STT_FUNC) for name in FIXED_API[library]]
+            symbols += [
+                (name, STT_OBJECT) for name in FIXED_STRING_OBJECTS.get(library, {})
+            ]
         else:
             print(f"skip {library}: no API {api} stub", file=sys.stderr)
             continue

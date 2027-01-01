@@ -35,6 +35,13 @@ add_executable(native_lookup_test native_lookup_test.cpp)
 target_include_directories(native_lookup_test PRIVATE ../runtime/include)
 target_compile_features(native_lookup_test PRIVATE cxx_std_20)
 
+# The section table the API 24 linker needs in front of an unpacked image whose
+# own section headers were stripped or zeroed, without a guest container.
+add_executable(elf_sections_test elf_sections_test.cpp
+    ../runtime/src/loader/elf32_sections.cpp)
+target_include_directories(elf_sections_test PRIVATE ../runtime/include)
+target_compile_features(elf_sections_test PRIVATE cxx_std_20)
+
 # The uniform precision match that glLinkProgram runs, against the device's own
 # GLES driver in a pbuffer context: whether a refused pair links, and whether the
 # shaders, which other programs can share, keep the guest's source.
@@ -76,6 +83,11 @@ target_compile_features(arena_lock_test PRIVATE cxx_std_20)
 add_executable(deferred_releases_test deferred_releases_test.cpp)
 target_include_directories(deferred_releases_test PRIVATE ../runtime/include)
 target_compile_features(deferred_releases_test PRIVATE cxx_std_20)
+
+# Guest memory dex scanning: header validation, checksum, dedup and page perms.
+add_executable(guest_dex_test guest_dex_test.cpp)
+target_link_libraries(guest_dex_test PRIVATE armbat_core armbat_warnings)
+target_compile_features(guest_dex_test PRIVATE cxx_std_20)
 
 # The C tests of guest/, inside a container: `armbat-guest-tests <apk>` with the
 # guest-tests.apk that the build leaves in guest/.

@@ -287,8 +287,12 @@ public:
 
 private:
     struct Impl;
+    friend void InvalidateJitCacheRange(std::uint32_t addr, std::size_t len);
     std::unique_ptr<Impl> impl_;
 };
+
+// Drops translations covering a guest address range on every machine.
+void InvalidateJitCacheRange(std::uint32_t addr, std::size_t len);
 
 // The machine running guest code on this thread, or null when this thread is not
 // inside guest code. A callback that Java makes into a guest image has to use

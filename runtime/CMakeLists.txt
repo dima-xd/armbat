@@ -41,6 +41,7 @@ add_library(armbat_core STATIC
     src/kernel/guest_modules.cpp
     src/loader/dynamic_loader.cpp
     src/loader/elf32_loader.cpp
+    src/loader/elf32_sections.cpp
     src/loader/guest_apk.cpp
     src/loader/relocations.cpp
     src/jni/jni_bridge.cpp
@@ -49,6 +50,7 @@ add_library(armbat_core STATIC
     src/runtime/log.cpp
     src/runtime/symbolizer.cpp
     src/runtime/guest_container.cpp
+    src/runtime/guest_dex.cpp
 )
 
 # Gradle passes the APK's versionName/versionCode so the number has one owner;
@@ -444,7 +446,7 @@ add_custom_target(guest_sysroot DEPENDS ${_sysroot_header_list} "${_boot_header}
 set(_shim_work "${CMAKE_BINARY_DIR}/shims")
 set(_shim_libraries
     libEGL libGLESv1_CM libGLESv2 libGLESv3 libandroid libjnigraphics liblog libOpenSLES libart
-    libdvm libtsec_wrapper libutils)
+    libdvm libart-compiler libtsec_wrapper libutils)
 set(_shim_outputs "")
 # The generator reads the NDK stubs; a re-installed NDK has to rebuild the shims.
 set(_shim_stub_deps "")
@@ -479,6 +481,7 @@ set(_shim_embeds
     "libOpenSLES:libopensles:kOpensles"
     "libart:libart:kArt"
     "libdvm:libdvm:kDvm"
+    "libart-compiler:libart_compiler:kArtCompiler"
     "libtsec_wrapper:libtsec_wrapper:kTsec"
     "libutils:libutils:kUtils"
 )
@@ -578,7 +581,9 @@ armbat_guest_module("${_guest_tests_so}" libguesttest.so
     "${CMAKE_C_COMPILER}" "${ARMBAT_GUEST_LINKED_FLAGS};-lOpenSLES"
     "${PROJECT_SOURCE_DIR}/tests/guest/cpu.c"
     "${PROJECT_SOURCE_DIR}/tests/guest/open.c"
-    "${PROJECT_SOURCE_DIR}/tests/guest/opensles.c")
+    "${PROJECT_SOURCE_DIR}/tests/guest/opensles.c"
+    "${PROJECT_SOURCE_DIR}/tests/guest/stdio.c"
+    "${PROJECT_SOURCE_DIR}/tests/guest/art_compiler.c")
 add_custom_command(
     OUTPUT "${_guest_tests_apk}"
     COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/tools/make_test_apk.py"

@@ -1290,6 +1290,30 @@ std::string GuestKernel::MapPath(const std::string& guest_path, int directory) c
     return fuse_names::EncodePath(mapped);
 }
 
+void GuestKernel::AddNamedMapping(std::uint32_t begin, std::uint32_t end, std::string perms,
+                                  std::string path) {
+    named_mappings_.push_back(NamedMapping{begin, end, std::move(perms), std::move(path)});
+}
+
+void GuestKernel::SetPropertyArea(const std::string& host_path) {
+    struct stat info {};
+    if (::stat(host_path.c_str(), &info) == 0) {
+        property_area_dev_ = static_cast<std::uint64_t>(info.st_dev);
+        property_area_ino_ = static_cast<std::uint64_t>(info.st_ino);
+    }
+}
+
+void GuestKernel::PresentHostStat(struct stat& host) const {
+    // Bionic refuses a property area file not owned by root; the synthetic one
+    // lives in the container's cache, so its guest view reports the device's owner.
+    if (property_area_ino_ != 0 &&
+        static_cast<std::uint64_t>(host.st_ino) == property_area_ino_ &&
+        static_cast<std::uint64_t>(host.st_dev) == property_area_dev_) {
+        host.st_uid = 0;
+        host.st_gid = 0;
+    }
+}
+
 int GuestKernel::ServeMaps() {
     // A descriptor, not a buffer: the guest may read the file in pieces, seek in
     // it, or close it at any point, and every one of those has to keep working.
@@ -1313,7 +1337,16 @@ int GuestKernel::ServeMaps() {
                       apk_mapping_begin_, apk_mapping_end_, apk_mapping_path_.c_str());
         text += line;
     }
-    memory_.Describe(text, images);
+    std::vector<std::pair<std::uint64_t, std::uint64_t>> named_ranges;
+    named_ranges.reserve(named_mappings_.size());
+    for (const NamedMapping& mapping : named_mappings_) {
+        char line[512];
+        std::snprintf(line, sizeof(line), "%08x-%08x %s 00000000 00:00 0 %s\n", mapping.begin,
+                      mapping.end, mapping.perms.c_str(), mapping.path.c_str());
+        text += line;
+        named_ranges.emplace_back(mapping.begin, mapping.end);
+    }
+    memory_.Describe(text, images, named_ranges);
     memory_.DescribeBreak(text);
 
     std::size_t written = 0;
@@ -2630,6 +2663,7 @@ std::int32_t GuestKernel::Dispatch(std::uint32_t number, const std::uint32_t* ar
         if (::fstat(fd, &host) != 0) {
             return -errno;
         }
+        PresentHostStat(host);
         const GuestStat64 guest = ToGuestStat64(host);
         std::memcpy(arena_.Ptr(buffer), &guest, sizeof(guest));
         return 0;
@@ -2658,6 +2692,7 @@ std::int32_t GuestKernel::Dispatch(std::uint32_t number, const std::uint32_t* ar
             TracePath(guest_path, host_path, -code, follow ? "stat" : "lstat");
             return -code;
         }
+        PresentHostStat(host);
         const GuestStat64 guest = ToGuestStat64(host);
         std::memcpy(arena_.Ptr(buffer), &guest, sizeof(guest));
         return 0;
@@ -2687,6 +2722,7 @@ std::int32_t GuestKernel::Dispatch(std::uint32_t number, const std::uint32_t* ar
             TracePath(guest_path, host_path, -code, "fstatat");
             return -code;
         }
+        PresentHostStat(host);
         const GuestStat64 guest = ToGuestStat64(host);
         std::memcpy(arena_.Ptr(buffer), &guest, sizeof(guest));
         return 0;

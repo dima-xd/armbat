@@ -3020,7 +3020,6 @@ struct JniBridge::Impl {
             const std::string signature = ArgString(call, call.Arg(3));
             jmethodID method = env->GetMethodID(type, name.c_str(), signature.c_str());
             if (method == nullptr) {
-                env->ExceptionClear();
                 call.Return(0);
                 return;
             }
@@ -3041,7 +3040,6 @@ struct JniBridge::Impl {
             if (!GuestActivityThreadMethod(type, name, signature, &owner, &method)) {
                 method = env->GetStaticMethodID(type, name.c_str(), signature.c_str());
                 if (method == nullptr) {
-                    env->ExceptionClear();
                     call.Return(0);
                     return;
                 }
@@ -3061,7 +3059,6 @@ struct JniBridge::Impl {
             }
             jfieldID field = env->GetFieldID(type, name.c_str(), signature.c_str());
             if (field == nullptr) {
-                env->ExceptionClear();
                 call.Return(0);
                 return;
             }
@@ -3080,7 +3077,6 @@ struct JniBridge::Impl {
             }
             jfieldID field = env->GetStaticFieldID(type, name.c_str(), signature.c_str());
             if (field == nullptr) {
-                env->ExceptionClear();
                 call.Return(0);
                 return;
             }
@@ -3156,8 +3152,12 @@ struct JniBridge::Impl {
 
         add(JNI_IDX(GetArrayLength), [this](HleCall& call) {
             JNIEnv* env = HostEnv();
-            call.Return(static_cast<std::uint32_t>(
-                env->GetArrayLength(static_cast<jarray>(Resolve(call.Arg(1))))));
+            jarray array = static_cast<jarray>(Resolve(call.Arg(1)));
+            if (array == nullptr) {
+                call.Return(0);
+                return;
+            }
+            call.Return(static_cast<std::uint32_t>(env->GetArrayLength(array)));
         });
 
         AddArrayType<jboolean>(add, JNI_IDX(GetBooleanArrayElements),
@@ -3276,15 +3276,23 @@ struct JniBridge::Impl {
         });
         add(JNI_IDX(GetObjectArrayElement), [this](HleCall& call) {
             JNIEnv* env = HostEnv();
-            call.Return(Handle(env, env->GetObjectArrayElement(
-                                       static_cast<jobjectArray>(Resolve(call.Arg(1))),
-                                       static_cast<jsize>(call.Arg(2)))));
+            jobjectArray array = static_cast<jobjectArray>(Resolve(call.Arg(1)));
+            if (array == nullptr) {
+                call.Return(0);
+                return;
+            }
+            call.Return(Handle(env, env->GetObjectArrayElement(array,
+                                                               static_cast<jsize>(call.Arg(2)))));
         });
         add(JNI_IDX(SetObjectArrayElement), [this](HleCall& call) {
             JNIEnv* env = HostEnv();
+            jobjectArray array = static_cast<jobjectArray>(Resolve(call.Arg(1)));
+            if (array == nullptr) {
+                return;
+            }
             FlushMirror(call.Arg(3));
-            env->SetObjectArrayElement(static_cast<jobjectArray>(Resolve(call.Arg(1))),
-                                       static_cast<jsize>(call.Arg(2)), Resolve(call.Arg(3)));
+            env->SetObjectArrayElement(array, static_cast<jsize>(call.Arg(2)),
+                                       Resolve(call.Arg(3)));
         });
 
         add(JNI_IDX(RegisterNatives), [this](HleCall& call) {
@@ -4689,6 +4697,13 @@ struct JniBridge::Impl {
             call.Return(0);
             return;
         }
+        if (family != 2 && ref.name == "getPackageManager" &&
+            ref.signature == "()Landroid/content/pm/PackageManager;") {
+            if (jobject manager = GuestPackageManagerObject()) {
+                call.Return(Handle(env, manager));
+                return;
+            }
+        }
         const std::size_t close = ref.signature.find(')');
         const bool has_result = close != std::string::npos && close + 1 < ref.signature.size();
         const char returns = has_result ? ref.signature[close + 1] : 'V';
@@ -4856,6 +4871,46 @@ struct JniBridge::Impl {
                             mapped.c_str());
         }
         return translated;
+    }
+
+    // Native code asking a Context for its package manager has to see the archive
+    // rather than the container, so the process context answers with the guest one.
+    jobject GuestPackageManagerObject() {
+        JNIEnv* env = HostEnv();
+        struct Redirect {
+            jclass helper = nullptr;
+            jmethodID method = nullptr;
+        };
+        static const Redirect redirect = [this, env] {
+            Redirect found;
+            jclass helper = GuestClass("dev/armbat/GuestActivityThread");
+            if (helper != nullptr) {
+                found.method = env->GetStaticMethodID(
+                    helper, "packageManager", "()Landroid/content/pm/PackageManager;");
+                if (found.method == nullptr) {
+                    env->ExceptionClear();
+                }
+            }
+            if (found.method != nullptr) {
+                found.helper = static_cast<jclass>(env->NewGlobalRef(helper));
+            }
+            if (helper != nullptr) {
+                env->DeleteLocalRef(helper);
+            }
+            return found;
+        }();
+        if (redirect.helper == nullptr || redirect.method == nullptr) {
+            return nullptr;
+        }
+        jobject manager = env->CallStaticObjectMethod(redirect.helper, redirect.method);
+        if (env->ExceptionCheck()) {
+            env->ExceptionClear();
+            if (manager != nullptr) {
+                env->DeleteLocalRef(manager);
+            }
+            return nullptr;
+        }
+        return manager;
     }
 
     // Native callers reach ActivityThread through JNI, bypassing the DEX rewrite that

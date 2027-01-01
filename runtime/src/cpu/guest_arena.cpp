@@ -1,4 +1,5 @@
 ﻿#include "armbat/guest_arena.h"
+#include "armbat/a32_machine.h"
 #include "armbat/trace.h"
 
 #include <sys/mman.h>
@@ -318,6 +319,9 @@ bool GuestArena::MapRange(std::uint32_t addr, std::uint64_t len, bool reserved) 
     } else if (ReservedOverlapLocked(start, end)) {
         return false;
     }
+    // Drop translations of any code that occupied this range before it is rewritable.
+    InvalidateJitCacheRange(static_cast<std::uint32_t>(start),
+                            static_cast<std::size_t>(end - start));
     void* p = base_ + start;
     if (mprotect(p, static_cast<std::size_t>(end - start), PROT_READ | PROT_WRITE) != 0) {
         return false;
@@ -383,42 +387,47 @@ bool GuestArena::Unmap(std::uint32_t addr, std::uint64_t len) {
     if (end > size_) {
         return false;
     }
-    const std::unique_lock lock(ranges_mutex_);
-    if (ReservedOverlapLocked(start, end)) {
-        return false;
-    }
+    {
+        const std::unique_lock lock(ranges_mutex_);
+        if (ReservedOverlapLocked(start, end)) {
+            return false;
+        }
 
-    // Withdrawn before the protection changes, so no reader is told a page is
-    // usable while it is already PROT_NONE.
-    for (std::uint64_t index = start / page; index < end / page; ++index) {
-        pages_[index].store(kPageFree, std::memory_order_release);
-    }
-    if (mprotect(base_ + start, static_cast<std::size_t>(end - start), PROT_NONE) != 0) {
-        return false;
-    }
-    // Handing the pages back is not bookkeeping. Unmapping a few hundred
-    // megabytes of unpacked assets otherwise leaves them resident, because
-    // PROT_NONE still keeps the physical pages, and the host's low-memory killer
-    // settles on the container. MADV_DONTNEED leaves them reading as zero, which
-    // is what Map() promises for a recycled range.
-    ::madvise(base_ + start, static_cast<std::size_t>(end - start), MADV_DONTNEED);
+        // Withdrawn before the protection changes, so no reader is told a page is
+        // usable while it is already PROT_NONE.
+        for (std::uint64_t index = start / page; index < end / page; ++index) {
+            pages_[index].store(kPageFree, std::memory_order_release);
+        }
+        if (mprotect(base_ + start, static_cast<std::size_t>(end - start), PROT_NONE) != 0) {
+            return false;
+        }
+        // Handing the pages back is not bookkeeping. Unmapping a few hundred
+        // megabytes of unpacked assets otherwise leaves them resident, because
+        // PROT_NONE still keeps the physical pages, and the host's low-memory killer
+        // settles on the container. MADV_DONTNEED leaves them reading as zero, which
+        // is what Map() promises for a recycled range.
+        ::madvise(base_ + start, static_cast<std::size_t>(end - start), MADV_DONTNEED);
 
-    std::vector<std::pair<std::uint64_t, std::uint64_t>> kept;
-    kept.reserve(mapped_.size() + 1);
-    for (const auto& [range_start, range_len] : mapped_) {
-        const std::uint64_t range_end = range_start + range_len;
-        if (range_end <= start || range_start >= end) {
-            kept.emplace_back(range_start, range_len);
-            continue;
+        std::vector<std::pair<std::uint64_t, std::uint64_t>> kept;
+        kept.reserve(mapped_.size() + 1);
+        for (const auto& [range_start, range_len] : mapped_) {
+            const std::uint64_t range_end = range_start + range_len;
+            if (range_end <= start || range_start >= end) {
+                kept.emplace_back(range_start, range_len);
+                continue;
+            }
+            if (range_start < start) {
+                kept.emplace_back(range_start, start - range_start);
+            }
+            if (range_end > end) {
+                kept.emplace_back(end, range_end - end);
+            }
         }
-        if (range_start < start) {
-            kept.emplace_back(range_start, start - range_start);
-        }
-        if (range_end > end) {
-            kept.emplace_back(end, range_end - end);
-        }
+        mapped_.swap(kept);
+        // A recycled page must not reuse translations of the code it held before.
+        InvalidateJitCacheRange(static_cast<std::uint32_t>(start),
+                                static_cast<std::size_t>(end - start));
     }
-    mapped_.swap(kept);
     return true;
 }
 
@@ -555,6 +564,37 @@ bool GuestArena::IsCommitted(std::uint32_t addr, std::uint64_t len) const {
         }
     }
     return true;
+}
+
+std::vector<std::pair<std::uint32_t, std::uint32_t>> GuestArena::WritableRanges() const {
+    std::vector<std::pair<std::uint32_t, std::uint32_t>> ranges;
+    if (pages_ == nullptr) {
+        return ranges;
+    }
+    AcquireReadLock();
+    const std::uint64_t page_size = page_size_;
+    for (const auto& [mapped_start, mapped_len] : mapped_) {
+        const std::uint64_t mapped_end = std::min(mapped_start + mapped_len, size_);
+        std::uint64_t run_start = 0;
+        for (std::uint64_t addr = mapped_start; addr < mapped_end; addr += page_size) {
+            const std::uint64_t index = addr >> page_shift_;
+            const bool writable =
+                pages_[index].load(std::memory_order_acquire) == kPageReadWrite;
+            if (writable && run_start == 0) {
+                run_start = addr;
+            } else if (!writable && run_start != 0) {
+                ranges.emplace_back(static_cast<std::uint32_t>(run_start),
+                                    static_cast<std::uint32_t>(addr - run_start));
+                run_start = 0;
+            }
+        }
+        if (run_start != 0) {
+            ranges.emplace_back(static_cast<std::uint32_t>(run_start),
+                                static_cast<std::uint32_t>(mapped_end - run_start));
+        }
+    }
+    ReleaseReadLock();
+    return ranges;
 }
 
 std::uint64_t GuestArena::MappedEnd(std::uint32_t addr) const {

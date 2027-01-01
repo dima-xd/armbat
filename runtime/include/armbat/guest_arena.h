@@ -168,6 +168,9 @@ public:
     // True when any page of the range is mapped or reserved by the container.
     bool AnyMapped(std::uint32_t addr, std::uint64_t len) const;
 
+    // Committed read-write page runs as address-length pairs.
+    std::vector<std::pair<std::uint32_t, std::uint32_t>> WritableRanges() const;
+
     // End of the contiguous mapped range that contains `addr`, or 0 when the
     // address is not mapped. String scans use this to validate a whole run of
     // pages at once instead of asking about every byte.
