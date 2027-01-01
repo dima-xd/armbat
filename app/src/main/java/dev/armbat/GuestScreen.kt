@@ -3,11 +3,12 @@ package dev.armbat
 import android.content.Context
 import android.hardware.display.DisplayManager
 import android.view.Display
+import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
 
 /**
- * The size and the refresh rate a guest is given.
+ * The size, density and refresh rate a guest is given.
  *
  * The default is the screen the archive was written for: an old game lays its
  * interface out in the pixels of a 480x800 phone, its layout has no room for a
@@ -17,11 +18,12 @@ import kotlin.math.min
  * the space it has on a modern phone and the picture fills the display, which
  * is what the same application does when installed on the device.
  *
- * On top of that the user may ask for a concrete size and rate: an engine that
- * renders into its window draws more detail on a bigger canvas, and one that
- * paces itself after the display follows the rate it is given. Both are
- * settings of the container, never a per-application branch in the emulator,
- * and an entry for one archive overrides the global one.
+ * On top of that the user may ask for a concrete size, density and rate: an
+ * engine that renders into its window draws more detail on a bigger canvas, a
+ * dp-based interface scales with the density, and an engine that paces itself
+ * after the display follows the rate it is given. All are settings of the
+ * container, never a per-application branch in the emulator, and an entry for
+ * one archive overrides the global one.
  *
  * The in-game menu applies display changes by restarting the guest process
  * with the persisted screen size, so engines see the new shape from creation.
@@ -30,6 +32,7 @@ object GuestScreen {
     private const val PREFS = "armbat.screen"
     private const val KEY_WIDESCREEN = "widescreen"
     private const val KEY_RESOLUTION = "resolution"
+    private const val KEY_DENSITY = "density"
     private const val KEY_REFRESH = "refresh"
 
     /**
@@ -52,6 +55,12 @@ object GuestScreen {
             fun of(text: String?): Resolution? = entries.firstOrNull { it.stored == text }
         }
     }
+
+    /** The automatic density: the one derived from the virtual screen's short side. */
+    const val AUTO_DENSITY = 0
+
+    /** The densities offered besides the automatic one, in dpi. */
+    val OFFERED_DENSITIES = listOf(120, 160, 240, 320, 480, 640)
 
     /** The automatic rate: the rate the guest's era assumes (see GuestLauncher). */
     const val AUTO_RATE = 0
@@ -109,6 +118,48 @@ object GuestScreen {
         val editor = prefs(context).edit()
         if (value == null) editor.remove(key) else editor.putString(key, value.stored)
         editor.commit()
+    }
+
+    /** The density a guest gets, in dpi, or [AUTO_DENSITY] for the derived one. */
+    fun density(context: Context, packageName: String? = null): Int {
+        if (packageName != null) {
+            densityOverride(context, packageName)?.let { return it }
+        }
+        return prefs(context).getInt(KEY_DENSITY, AUTO_DENSITY)
+    }
+
+    /** The density chosen for this package alone, or null when it follows the global one. */
+    fun densityOverride(context: Context, packageName: String): Int? {
+        val prefs = prefs(context)
+        val key = "$KEY_DENSITY.$packageName"
+        return if (prefs.contains(key)) prefs.getInt(key, AUTO_DENSITY) else null
+    }
+
+    /** Writes a density for a package, or null to put it back on the global one. */
+    fun setDensity(context: Context, packageName: String?, dpi: Int?) {
+        val key = if (packageName == null) KEY_DENSITY else "$KEY_DENSITY.$packageName"
+        val editor = prefs(context).edit()
+        if (dpi == null) editor.remove(key) else editor.putInt(key, dpi)
+        editor.commit()
+    }
+
+    /** The picker entries: automatic, the offered densities and any stored choice. */
+    fun densityChoices(current: Int? = null): List<Int> {
+        val offered = OFFERED_DENSITIES + listOfNotNull(current?.takeIf { it > AUTO_DENSITY })
+        return listOf(AUTO_DENSITY) + offered.distinct().sorted()
+    }
+
+    /** Resolves the guest density from an override, the screen and the host panel. */
+    fun resolveDensity(
+        resolution: Resolution,
+        shortSide: Int,
+        override: Int,
+        nativeDensity: Int,
+    ): Int {
+        if (override > AUTO_DENSITY) return override
+        if (resolution == Resolution.NATIVE) return nativeDensity
+        val wanted = shortSide * 320 / 720
+        return OFFERED_DENSITIES.minByOrNull { abs(it - wanted) } ?: 320
     }
 
     /**

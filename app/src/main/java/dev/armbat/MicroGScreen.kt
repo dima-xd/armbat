@@ -30,7 +30,6 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.text.DateFormat
@@ -117,14 +116,14 @@ fun MicroGScreen(onBack: () -> Unit) {
                 Text(
                     stringResource(R.string.microg_title),
                     color = HoloText,
-                    fontSize = 20.sp,
+                    fontSize = UiTextSize,
                 )
                 Spacer(Modifier.height(8.dp))
                 Text(
                     stringResource(R.string.microg_summary),
                     color = HoloDim,
-                    fontSize = 14.sp,
-                    lineHeight = 20.sp,
+                    fontSize = UiTextSize,
+                    lineHeight = UiLineHeight,
                 )
                 Spacer(Modifier.height(18.dp))
 
@@ -133,7 +132,7 @@ fun MicroGScreen(onBack: () -> Unit) {
                     Text(
                         stringResource(R.string.microg_downloading, progress),
                         color = HoloBlue,
-                        fontSize = 15.sp,
+                        fontSize = UiTextSize,
                     )
                     Spacer(Modifier.height(10.dp))
                     KitKatProgressBar(
@@ -194,8 +193,8 @@ fun MicroGScreen(onBack: () -> Unit) {
                             MicroGComponents.VERSION,
                         ),
                         color = if (current.recommended) HoloDim else HoloBlue,
-                        fontSize = 13.sp,
-                        lineHeight = 19.sp,
+                        fontSize = UiTextSize,
+                        lineHeight = UiLineHeight,
                     )
                     if (!downloading) {
                         error?.let { failure ->
@@ -203,8 +202,8 @@ fun MicroGScreen(onBack: () -> Unit) {
                             Text(
                                 stringResource(R.string.microg_failed, failure),
                                 color = HoloText,
-                                fontSize = 13.sp,
-                                lineHeight = 19.sp,
+                                fontSize = UiTextSize,
+                                lineHeight = UiLineHeight,
                             )
                         }
                     }
@@ -298,8 +297,8 @@ fun MicroGScreen(onBack: () -> Unit) {
                             Text(
                                 stringResource(R.string.microg_failed, failure),
                                 color = HoloText,
-                                fontSize = 13.sp,
-                                lineHeight = 19.sp,
+                                fontSize = UiTextSize,
+                                lineHeight = UiLineHeight,
                             )
                         }
                         Spacer(Modifier.height(16.dp))
@@ -317,15 +316,15 @@ fun MicroGScreen(onBack: () -> Unit) {
                 Text(
                     stringResource(R.string.microg_warning),
                     color = HoloText,
-                    fontSize = 13.sp,
-                    lineHeight = 19.sp,
+                    fontSize = UiTextSize,
+                    lineHeight = UiLineHeight,
                 )
                 Spacer(Modifier.height(10.dp))
                 Text(
                     stringResource(R.string.microg_footer),
                     color = HoloDim,
-                    fontSize = 12.sp,
-                    lineHeight = 17.sp,
+                    fontSize = UiTextSize,
+                    lineHeight = UiLineHeight,
                 )
             }
         }
@@ -383,7 +382,7 @@ private fun MicroGSectionLabel(text: String) {
     Text(
         text,
         color = HoloBlue,
-        fontSize = 14.sp,
+        fontSize = UiTextSize,
         fontWeight = FontWeight.Normal,
         modifier = Modifier.padding(bottom = 6.dp),
     )
@@ -392,8 +391,8 @@ private fun MicroGSectionLabel(text: String) {
 @Composable
 private fun MicroGInfoRow(label: String, value: String) {
     Row(Modifier.fillMaxWidth().padding(vertical = 5.dp)) {
-        Text(label, color = HoloDim, fontSize = 13.sp, modifier = Modifier.width(116.dp))
-        Text(value, color = HoloText, fontSize = 13.sp, fontWeight = FontWeight.Normal)
+        Text(label, color = HoloDim, fontSize = UiTextSize, modifier = Modifier.width(116.dp))
+        Text(value, color = HoloText, fontSize = UiTextSize, fontWeight = FontWeight.Normal)
     }
 }
 
@@ -408,20 +407,20 @@ private fun MicroGComponentRow(
 ) {
     Column(Modifier.fillMaxWidth().padding(vertical = 7.dp)) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Text(name, color = HoloText, fontSize = 15.sp, modifier = Modifier.weight(1f))
+            Text(name, color = HoloText, fontSize = UiTextSize, modifier = Modifier.weight(1f))
             Text(
                 state,
                 color = if (present == true) HoloBlue else HoloDim,
-                fontSize = 13.sp,
+                fontSize = UiTextSize,
             )
         }
         Spacer(Modifier.height(3.dp))
         Text(
             if (version != null) "$packageName · $version" else packageName,
             color = HoloDim,
-            fontSize = 12.sp,
+            fontSize = UiTextSize,
         )
-        Text(role, color = HoloDim, fontSize = 13.sp, lineHeight = 18.sp)
+        Text(role, color = HoloDim, fontSize = UiTextSize, lineHeight = UiLineHeight)
     }
 }
 
@@ -443,7 +442,7 @@ private fun MicroGActionButton(
         Text(
             label.uppercase(Locale.getDefault()),
             color = if (enabled) HoloBlue else HoloDim,
-            fontSize = 14.sp,
+            fontSize = UiTextSize,
             fontWeight = FontWeight.Bold,
         )
     }
@@ -470,7 +469,7 @@ private fun MicroGConsentDialog(
             Text(
                 stringResource(R.string.microg_consent_title),
                 color = HoloBlue,
-                fontSize = 20.sp,
+                fontSize = UiTextSize,
                 fontWeight = FontWeight.Normal,
                 modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 18.dp, bottom = 10.dp),
             )
@@ -481,8 +480,8 @@ private fun MicroGConsentDialog(
                     MicroGComponents.VERSION,
                 ),
                 color = HoloDim,
-                fontSize = 14.sp,
-                lineHeight = 20.sp,
+                fontSize = UiTextSize,
+                lineHeight = UiLineHeight,
                 modifier = Modifier.padding(start = 20.dp, end = 20.dp, bottom = 16.dp),
             )
             HoloDivider()

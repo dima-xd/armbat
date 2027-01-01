@@ -22,4 +22,7 @@ bool ResolveGuestProperty(const std::string& name, std::string* value);
 // Legacy property enumeration: returns the profile entry at index, if any.
 bool ResolveGuestPropertyAt(unsigned index, std::string* name, std::string* value);
 
+// Overrides the guest's ro.sf.lcd_density; zero keeps the profile default.
+void SetGuestLcdDensity(int density);
+
 }  // namespace armbat

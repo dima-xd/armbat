@@ -121,6 +121,9 @@
     <string name="tap_to_close">Tap to close</string>
 
     <string name="screen_size">Screen size</string>
+    <string name="density">DPI</string>
+    <string name="density_auto">Auto - the app\'s density</string>
+    <string name="density_value">%1$d dpi</string>
     <string name="refresh_rate">Refresh rate</string>
     <string name="resolution_auto">Auto - the app\'s own screen</string>
     <string name="resolution_native">Native - %1$d × %2$d</string>

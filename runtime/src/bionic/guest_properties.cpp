@@ -1,5 +1,6 @@
 #include "armbat/guest_properties.h"
 
+#include <atomic>
 #include <cstddef>
 #include <cstring>
 
@@ -29,6 +30,10 @@ struct GuestPropertyEntry {
 // taken from this phone produces a device that never shipped, which is what a
 // repackaged application looks like to the integrity checks these engines run
 // besides the game.
+constexpr const char* kLcdDensity = "ro.sf.lcd_density";
+
+std::atomic<int> g_lcd_density{0};
+
 constexpr GuestPropertyEntry kGuestProperties[] = {
     {"ro.build.version.sdk", "24"},
     {"ro.build.version.release", "7.0"},
@@ -114,6 +119,13 @@ bool IdentityNamespace(const std::string& name) {
 
 bool ResolveGuestProperty(const std::string& name, std::string* value) {
     value->clear();
+    if (name == kLcdDensity) {
+        const int density = g_lcd_density.load(std::memory_order_relaxed);
+        if (density > 0) {
+            value->assign(std::to_string(density));
+            return true;
+        }
+    }
     for (const GuestPropertyEntry& entry : kGuestProperties) {
         if (name == entry.name) {
             value->assign(entry.value);
@@ -138,8 +150,19 @@ bool ResolveGuestPropertyAt(unsigned index, std::string* name, std::string* valu
         return false;
     }
     name->assign(kGuestProperties[index].name);
+    if (name->compare(kLcdDensity) == 0) {
+        const int density = g_lcd_density.load(std::memory_order_relaxed);
+        if (density > 0) {
+            value->assign(std::to_string(density));
+            return true;
+        }
+    }
     value->assign(kGuestProperties[index].value);
     return true;
+}
+
+void SetGuestLcdDensity(int density) {
+    g_lcd_density.store(density > 0 ? density : 0, std::memory_order_relaxed);
 }
 
 }  // namespace armbat

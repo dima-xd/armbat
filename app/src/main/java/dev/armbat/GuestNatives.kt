@@ -399,6 +399,9 @@ internal object GuestNatives {
      */
     external fun setProcessName(name: String): Boolean
 
+    /** Sets ro.sf.lcd_density for the guest profile; call before the guest starts. */
+    external fun setLcdDensity(density: Int)
+
     /**
      * Whether this archive may reach the network. The guest's sockets are
      * answered by the container, so a single application can be kept offline

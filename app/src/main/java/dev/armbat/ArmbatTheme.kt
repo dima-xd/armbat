@@ -28,7 +28,6 @@ import androidx.compose.material3.LocalTextStyle
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.unit.sp
 import java.io.File
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -261,6 +260,7 @@ fun ArmbatThemeProvider(
         LocalTextStyle provides baseTextStyle.copy(
             fontFamily = KitKatFont,
             color = theme.palette.textPrimary,
+            fontSize = UiTextSize,
         ),
         content = content,
     )

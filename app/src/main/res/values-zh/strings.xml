@@ -119,6 +119,9 @@
     <string name="tap_to_close">点击关闭</string>
 
     <string name="screen_size">屏幕分辨率</string>
+    <string name="density">DPI</string>
+    <string name="density_auto">自动 - 应用原本的密度</string>
+    <string name="density_value">%1$d dpi</string>
     <string name="refresh_rate">刷新率</string>
     <string name="resolution_auto">自动 - 应用原本的屏幕</string>
     <string name="resolution_native">原生 - %1$d × %2$d</string>

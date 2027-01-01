@@ -17,6 +17,7 @@ object AppSettings {
         var count = 0
         if (GuestScreen.widescreenOverride(context, packageName) != null) ++count
         if (GuestScreen.resolutionOverride(context, packageName) != null) ++count
+        if (GuestScreen.densityOverride(context, packageName) != null) ++count
         if (GuestScreen.refreshOverride(context, packageName) != null) ++count
         if (GuestImage.modeOverride(context, packageName) != null) ++count
         if (LaunchMode.standaloneOverride(context, packageName) != null) ++count
@@ -26,6 +27,7 @@ object AppSettings {
     fun resetOverrides(context: Context, packageName: String) {
         GuestScreen.setWidescreenOverride(context, packageName, null)
         GuestScreen.setResolution(context, packageName, null)
+        GuestScreen.setDensity(context, packageName, null)
         GuestScreen.setRefreshRate(context, packageName, null)
         GuestImage.setModeOverride(context, packageName, null)
         LaunchMode.setStandaloneOverride(context, packageName, null)

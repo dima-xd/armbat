@@ -25,7 +25,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.material3.LocalTextStyle
-import androidx.compose.ui.unit.sp
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
@@ -437,6 +436,7 @@ class MainActivity : ComponentActivity() {
         var widescreen by remember { mutableStateOf(GuestScreen.widescreen(context)) }
         var standalone by remember { mutableStateOf(LaunchMode.standalone(context)) }
         var resolution by remember { mutableStateOf(GuestScreen.resolution(context, null)) }
+        var density by remember { mutableStateOf(GuestScreen.density(context, null)) }
         var screenRate by remember { mutableStateOf(GuestScreen.refreshRate(context, null)) }
         var imageMode by remember { mutableStateOf(GuestImage.mode(context)) }
         // Data import: the two files a game needs besides its own archive, which
@@ -1090,6 +1090,7 @@ class MainActivity : ComponentActivity() {
                             widescreen = widescreen,
                             standalone = standalone,
                             resolution = resolution,
+                            density = density,
                             refreshRate = screenRate,
                             imageMode = imageMode,
                             channel = channel,
@@ -1133,6 +1134,10 @@ class MainActivity : ComponentActivity() {
                             onResolution = { picked ->
                                 resolution = picked
                                 GuestScreen.setResolution(this@MainActivity, null, picked)
+                            },
+                            onDensity = { picked ->
+                                density = picked
+                                GuestScreen.setDensity(this@MainActivity, null, picked)
                             },
                             onRefreshRate = { hz ->
                                 screenRate = hz

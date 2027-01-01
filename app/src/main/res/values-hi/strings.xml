@@ -116,6 +116,9 @@
     <string name="tap_to_close">बंद करने के लिए टैप करें</string>
 
     <string name="screen_size">स्क्रीन का आकार</string>
+    <string name="density">DPI</string>
+    <string name="density_auto">स्वतः - ऐप का घनत्व</string>
+    <string name="density_value">%1$d dpi</string>
     <string name="refresh_rate">रिफ़्रेश दर</string>
     <string name="resolution_auto">स्वतः - ऐप की अपनी स्क्रीन</string>
     <string name="resolution_native">मूल - %1$d × %2$d</string>

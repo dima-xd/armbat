@@ -40,7 +40,6 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.launch
 
 /**
@@ -91,13 +90,13 @@ private fun ThemeOption(
             Text(
                 stringResource(theme.name),
                 color = palette.textPrimary,
-                fontSize = 18.sp,
+                fontSize = UiTextSize,
             )
             Spacer(Modifier.height(2.dp))
             Text(
                 stringResource(theme.summary),
                 color = palette.textSecondary,
-                fontSize = 13.sp,
+                fontSize = UiTextSize,
             )
         }
         Spacer(Modifier.width(12.dp))
@@ -262,7 +261,7 @@ fun WallpaperPickerScreen(
                 Text(
                     stringResource(R.string.wallpaper_set),
                     color = Color.White,
-                    fontSize = 14.sp,
+                    fontSize = UiTextSize,
                 )
             }
 
@@ -370,7 +369,7 @@ private fun WallpaperPickImageTile(onClick: () -> Unit) {
             Text(
                 stringResource(R.string.wallpaper_pick_image),
                 color = Color.White,
-                fontSize = 12.sp,
+                fontSize = UiTextSize,
                 textAlign = TextAlign.Center,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,

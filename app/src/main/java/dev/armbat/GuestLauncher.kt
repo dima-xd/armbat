@@ -2148,6 +2148,7 @@ class GuestLauncher(
         val virtualWidth: Int,
         val virtualHeight: Int,
         var densityDpi: Int,
+        val densityOverride: Int,
         var resolution: GuestScreen.Resolution,
         var widescreen: Boolean,
         val refreshRate: Float,
@@ -2266,9 +2267,14 @@ class GuestLauncher(
         val landscape = wantsLandscape(activity.screenOrientation)
         val resolution = GuestScreen.resolution(host, archivePackage)
         val widescreen = GuestScreen.widescreen(host, archivePackage)
+        val densityOverride = GuestScreen.density(host, archivePackage)
         val (virtualWidth, virtualHeight) =
             virtualSize(resolution, targetSdk, landscape, builtForXLarge, widescreen)
-        val densityDpi = virtualDensity(resolution, minOf(virtualWidth, virtualHeight))
+        val densityDpi = virtualDensity(
+            resolution,
+            minOf(virtualWidth, virtualHeight),
+            densityOverride,
+        )
         val refreshRate = guestRefreshRate(GuestScreen.refreshRate(host, archivePackage))
         val overlay = overlayConfig()
         val overlayParts = overlay?.parts ?: PerfOverlay.shown(host)
@@ -2319,6 +2325,7 @@ class GuestLauncher(
             virtualWidth = virtualWidth,
             virtualHeight = virtualHeight,
             densityDpi = densityDpi,
+            densityOverride = densityOverride,
             resolution = resolution,
             widescreen = widescreen,
             refreshRate = refreshRate,
@@ -2406,6 +2413,8 @@ class GuestLauncher(
      * platform would have started it on (see loadArchive below).
      */
     private fun start(prepared: Prepared) {
+        // The guest profile reports the same density its resources use.
+        GuestNatives.setLcdDensity(prepared.densityDpi)
         // The archive's own network switch. The guest's sockets are answered by
         // the container, so the choice has to be in place before the kernel is
         // built, not when the first request arrives.
@@ -3986,7 +3995,11 @@ class GuestLauncher(
             session.prepared.widescreen,
         )
         ArmbatLog.i(TAG, "guest screen rotated: ${width}x$height")
-        val densityDpi = virtualDensity(resolution, minOf(width, height))
+        val densityDpi = virtualDensity(
+            resolution,
+            minOf(width, height),
+            session.prepared.densityOverride,
+        )
         session.prepared.densityDpi = densityDpi
         val updated = ApkResources.reconfigure(
             session.prepared.resources,
@@ -4422,14 +4435,20 @@ class GuestLauncher(
      * A screen that is the panel itself answers with the panel's own density:
      * the guest then lays its interface out in the dp a real application gets on
      * this phone, which is the point of asking for the panel's pixels.
+     *
+     * A chosen density overrides both, so a dp-based interface can be resized
+     * independently of the canvas's pixels.
      */
-    private fun virtualDensity(resolution: GuestScreen.Resolution, shortSide: Int): Int {
-        if (resolution == GuestScreen.Resolution.NATIVE) {
-            return host.resources.displayMetrics.densityDpi
-        }
-        val wanted = shortSide * 320 / 720
-        return DENSITY_BUCKETS.minByOrNull { kotlin.math.abs(it - wanted) } ?: 320
-    }
+    private fun virtualDensity(
+        resolution: GuestScreen.Resolution,
+        shortSide: Int,
+        override: Int,
+    ): Int = GuestScreen.resolveDensity(
+        resolution,
+        shortSide,
+        override,
+        host.resources.displayMetrics.densityDpi,
+    )
 
     /**
      * Whether the archive asked for a landscape window.
@@ -5215,9 +5234,6 @@ class GuestLauncher(
             ApplicationInfo.FLAG_SUPPORTS_NORMAL_SCREENS or
             ApplicationInfo.FLAG_SUPPORTS_LARGE_SCREENS
         const val S3TC_EXTENSION = "GL_EXT_texture_compression_s3tc"
-        // The densities the platform recognises. A virtual screen takes the one
-        // nearest its reference, so a guest sees a real device's configuration.
-        val DENSITY_BUCKETS = intArrayOf(120, 160, 240, 320, 480, 640)
     }
 }
 

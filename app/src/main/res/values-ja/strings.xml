@@ -119,6 +119,9 @@
     <string name="tap_to_close">タップして閉じる</string>
 
     <string name="screen_size">画面サイズ</string>
+    <string name="density">DPI</string>
+    <string name="density_auto">自動 - アプリ本来の密度</string>
+    <string name="density_value">%1$d dpi</string>
     <string name="refresh_rate">リフレッシュレート</string>
     <string name="resolution_auto">自動 - アプリ本来の画面</string>
     <string name="resolution_native">ネイティブ - %1$d × %2$d</string>

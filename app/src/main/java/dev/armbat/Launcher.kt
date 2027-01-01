@@ -149,11 +149,10 @@ fun SearchBar(
                     Text(
                         "Armbat",
                         color = HoloText.copy(alpha = 0.95f),
-                        fontSize = 18.sp,
-                        lineHeight = 22.sp,
+                        fontSize = UiTextSize,
+                        lineHeight = UiLineHeight,
                         fontWeight = FontWeight.Normal,
                         fontFamily = KitKatFont,
-                        letterSpacing = 0.sp,
                         maxLines = 1,
                     )
                 }
@@ -163,7 +162,7 @@ fun SearchBar(
                     singleLine = true,
                     textStyle = TextStyle(
                         color = HoloText,
-                        fontSize = 16.sp,
+                        fontSize = UiTextSize,
                         fontFamily = KitKatFont,
                     ),
                     cursorBrush = SolidColor(HoloText),
@@ -177,7 +176,7 @@ fun SearchBar(
                 Text(
                     "×",
                     color = HoloText,
-                    fontSize = 20.sp,
+                    fontSize = UiTextSize,
                     modifier = Modifier
                         .kitKatClickable { onQueryChange("") }
                         .padding(horizontal = 6.dp),
@@ -212,7 +211,7 @@ internal fun AppIcon(iconPath: String?, label: String, modifier: Modifier = Modi
             Text(
                 label.take(1).uppercase(Locale.getDefault()),
                 color = HoloText,
-                fontSize = 22.sp,
+                fontSize = UiTextSize,
                 fontWeight = FontWeight.Bold,
             )
         }
@@ -320,7 +319,7 @@ fun AppContextMenu(
             Text(
                 app.label,
                 color = HoloDim,
-                fontSize = 12.sp,
+                fontSize = UiTextSize,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.fillMaxWidth().padding(
@@ -340,7 +339,7 @@ fun AppContextMenu(
                 Text(
                     entry.label,
                     color = HoloText,
-                    fontSize = 15.sp,
+                    fontSize = UiTextSize,
                     modifier = Modifier
                         .fillMaxWidth()
                         .kitKatClickable {
@@ -439,7 +438,7 @@ fun HomeScreen(
                 Text(
                     message,
                     color = HoloRust,
-                    fontSize = 12.sp,
+                    fontSize = UiTextSize,
                     fontWeight = FontWeight.Bold,
                     modifier = Modifier.padding(horizontal = 12.dp, vertical = 2.dp),
                 )
@@ -469,7 +468,7 @@ fun HomeScreen(
                             Text(
                                 stringResource(R.string.empty_title),
                                 color = HoloText,
-                                fontSize = 16.sp,
+                                fontSize = UiTextSize,
                                 fontWeight = FontWeight.Bold,
                                 style = TextStyle(
                                     shadow = Shadow(Color.Black, Offset(0f, 2f), 4f),
@@ -479,7 +478,7 @@ fun HomeScreen(
                             Text(
                                 stringResource(R.string.empty_hint),
                                 color = HoloDim,
-                                fontSize = 13.sp,
+                                fontSize = UiTextSize,
                             )
                         }
                     }
@@ -689,7 +688,7 @@ internal fun HoloHeader(title: String, onBack: (() -> Unit)? = null) {
             Text(
                 title,
                 color = HoloText,
-                fontSize = 18.sp,
+                fontSize = UiTextSize,
                 fontWeight = FontWeight.Normal,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
@@ -705,7 +704,7 @@ private fun SectionLabel(text: String) {
     Text(
         text,
         color = HoloBlue,
-        fontSize = 14.sp,
+        fontSize = UiTextSize,
         fontWeight = FontWeight.Normal,
         modifier = Modifier.padding(start = 16.dp, top = 18.dp, bottom = 6.dp),
     )
@@ -714,8 +713,8 @@ private fun SectionLabel(text: String) {
 @Composable
 private fun InfoLine(label: String, value: String) {
     Row(Modifier.fillMaxWidth().padding(vertical = 6.dp)) {
-        Text(label, color = HoloDim, fontSize = 13.sp, modifier = Modifier.width(96.dp))
-        Text(value, color = HoloText, fontSize = 14.sp)
+        Text(label, color = HoloDim, fontSize = UiTextSize, modifier = Modifier.width(96.dp))
+        Text(value, color = HoloText, fontSize = UiTextSize)
     }
 }
 
@@ -767,7 +766,7 @@ private fun HoloButton(
         Text(
             label.uppercase(Locale.getDefault()),
             color = if (enabled) HoloText else HoloDim,
-            fontSize = 14.sp,
+            fontSize = UiTextSize,
             fontWeight = FontWeight.Bold,
         )
     }
@@ -790,9 +789,8 @@ private fun DialogAction(
         Text(
             text.uppercase(Locale.getDefault()),
             color = if (enabled) color else HoloDim,
-            fontSize = 14.sp,
+            fontSize = UiTextSize,
             fontWeight = FontWeight.Bold,
-            letterSpacing = 0.5.sp,
         )
     }
 }
@@ -810,7 +808,7 @@ private fun PackageHeader(app: ApkInfo) {
             Text(
                 app.label,
                 color = HoloText,
-                fontSize = 19.sp,
+                fontSize = UiTextSize,
                 fontWeight = FontWeight.Bold,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
@@ -819,7 +817,7 @@ private fun PackageHeader(app: ApkInfo) {
             Text(
                 "${app.packageName} · ${app.version}",
                 color = HoloDim,
-                fontSize = 11.sp,
+                fontSize = UiTextSize,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )
@@ -873,18 +871,18 @@ fun DetailsScreen(
                     app.arm64.forEach { add(it to "arm64") }
                 }
                 if (libraries.isEmpty()) {
-                    Text(stringResource(R.string.none), color = HoloDim, fontSize = 13.sp)
+                    Text(stringResource(R.string.none), color = HoloDim, fontSize = UiTextSize)
                 } else {
                     for ((name, abi) in libraries) {
                         Row(Modifier.fillMaxWidth().padding(vertical = 2.dp)) {
                             Text(
                                 name,
                                 color = HoloText,
-                                fontSize = 12.sp,
-                                lineHeight = 18.sp,
+                                fontSize = UiTextSize,
+                                lineHeight = UiLineHeight,
                                 modifier = Modifier.weight(1f),
                             )
-                            Text(abi, color = HoloDim, fontSize = 11.sp)
+                            Text(abi, color = HoloDim, fontSize = UiTextSize)
                         }
                     }
                 }
@@ -894,7 +892,7 @@ fun DetailsScreen(
                 Text(
                     if (launchError.isNotEmpty()) launchError else stringResource(R.string.launching),
                     color = if (launchError.isNotEmpty()) HoloRust else HoloDim,
-                    fontSize = 12.sp,
+                    fontSize = UiTextSize,
                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
                 )
             }
@@ -938,6 +936,9 @@ fun PackageSettingsScreen(app: ApkInfo, onBack: () -> Unit, onSilence: () -> Uni
     var resolution by remember(app.packageName) {
         mutableStateOf(GuestScreen.resolutionOverride(context, app.packageName))
     }
+    var density by remember(app.packageName) {
+        mutableStateOf(GuestScreen.densityOverride(context, app.packageName))
+    }
     var refreshRate by remember(app.packageName) {
         mutableStateOf(GuestScreen.refreshOverride(context, app.packageName))
     }
@@ -949,6 +950,7 @@ fun PackageSettingsScreen(app: ApkInfo, onBack: () -> Unit, onSilence: () -> Uni
     }
     var widescreenOpen by remember(app.packageName) { mutableStateOf(false) }
     var resolutionOpen by remember(app.packageName) { mutableStateOf(false) }
+    var densityOpen by remember(app.packageName) { mutableStateOf(false) }
     var refreshRateOpen by remember(app.packageName) { mutableStateOf(false) }
     var imageModeOpen by remember(app.packageName) { mutableStateOf(false) }
     var standaloneOpen by remember(app.packageName) { mutableStateOf(false) }
@@ -960,10 +962,11 @@ fun PackageSettingsScreen(app: ApkInfo, onBack: () -> Unit, onSilence: () -> Uni
 
     val globalWidescreen = GuestScreen.widescreen(context, null)
     val globalResolution = GuestScreen.resolution(context, null)
+    val globalDensity = GuestScreen.density(context, null)
     val globalRefreshRate = GuestScreen.refreshRate(context, null)
     val globalImageMode = GuestImage.mode(context, null)
     val globalStandalone = LaunchMode.standalone(context, null)
-    val overrideCount = listOf(widescreen, resolution, refreshRate, imageMode, standalone)
+    val overrideCount = listOf(widescreen, resolution, density, refreshRate, imageMode, standalone)
         .count { it != null }
 
     Box(Modifier.fillMaxSize()) {
@@ -983,6 +986,16 @@ fun PackageSettingsScreen(app: ApkInfo, onBack: () -> Unit, onSilence: () -> Uni
                         resolutionLabel(resolution ?: globalResolution)
                     },
                     onClick = { resolutionOpen = true },
+                )
+                HoloDivider()
+                SettingsRow(
+                    title = stringResource(R.string.density),
+                    summary = if (density == null) {
+                        stringResource(R.string.display_inherit, densityLabel(globalDensity))
+                    } else {
+                        densityLabel(density ?: globalDensity)
+                    },
+                    onClick = { densityOpen = true },
                 )
                 HoloDivider()
                 SettingsRow(
@@ -1075,6 +1088,7 @@ fun PackageSettingsScreen(app: ApkInfo, onBack: () -> Unit, onSilence: () -> Uni
                             AppSettings.resetOverrides(context, app.packageName)
                             widescreen = null
                             resolution = null
+                            density = null
                             refreshRate = null
                             imageMode = null
                             standalone = null
@@ -1105,6 +1119,18 @@ fun PackageSettingsScreen(app: ApkInfo, onBack: () -> Unit, onSilence: () -> Uni
                     GuestScreen.setResolution(context, app.packageName, it)
                 },
                 onDismiss = { resolutionOpen = false },
+            )
+        }
+
+        if (densityOpen) {
+            PackageDensityDialog(
+                selected = density,
+                onPick = {
+                    densityOpen = false
+                    density = it
+                    GuestScreen.setDensity(context, app.packageName, it)
+                },
+                onDismiss = { densityOpen = false },
             )
         }
 
@@ -1189,6 +1215,7 @@ fun SettingsScreen(
     widescreen: Boolean,
     standalone: Boolean,
     resolution: GuestScreen.Resolution,
+    density: Int,
     refreshRate: Int,
     imageMode: Int,
     channel: String,
@@ -1202,6 +1229,7 @@ fun SettingsScreen(
     onWidescreen: (Boolean) -> Unit,
     onStandalone: (Boolean) -> Unit,
     onResolution: (GuestScreen.Resolution) -> Unit,
+    onDensity: (Int) -> Unit,
     onRefreshRate: (Int) -> Unit,
     onImageMode: (Int) -> Unit,
     onOverlaySettings: () -> Unit,
@@ -1222,6 +1250,7 @@ fun SettingsScreen(
     var languageOpen by remember { mutableStateOf(false) }
     var logLevelOpen by remember { mutableStateOf(false) }
     var resolutionOpen by remember { mutableStateOf(false) }
+    var densityOpen by remember { mutableStateOf(false) }
     var refreshRateOpen by remember { mutableStateOf(false) }
     var imageModeOpen by remember { mutableStateOf(false) }
     var channelOpen by remember { mutableStateOf(false) }
@@ -1284,14 +1313,20 @@ fun SettingsScreen(
                 )
 
                 SectionLabel(stringResource(R.string.section_display))
-                // The two rows below describe the canvas and the pacing of every
-                // guest that has no entry of its own; an archive can override
-                // both in its details screen.
+                // These rows set the canvas, density and pacing of every guest;
+                // an archive overrides them in its details screen.
                 AospSettingsRow(
                     icon = R.drawable.ic_settings_display,
                     title = stringResource(R.string.screen_size),
                     summary = resolutionLabel(resolution),
                     onClick = { resolutionOpen = true },
+                )
+                HoloDivider()
+                AospSettingsRow(
+                    icon = R.drawable.ic_settings_density,
+                    title = stringResource(R.string.density),
+                    summary = densityLabel(density),
+                    onClick = { densityOpen = true },
                 )
                 HoloDivider()
                 AospSettingsRow(
@@ -1437,6 +1472,17 @@ fun SettingsScreen(
             )
         }
 
+        if (densityOpen) {
+            DensityDialog(
+                selected = density,
+                onPick = {
+                    densityOpen = false
+                    onDensity(it)
+                },
+                onDismiss = { densityOpen = false },
+            )
+        }
+
         if (refreshRateOpen) {
             RefreshRateDialog(
                 selected = refreshRate,
@@ -1570,11 +1616,11 @@ fun SilenceEditorScreen(
             Text(
                 packageName,
                 color = HoloDim,
-                fontSize = 11.sp,
+                fontSize = UiTextSize,
                 fontFamily = FontFamily.Monospace,
             )
             Spacer(Modifier.height(4.dp))
-            Text(stringResource(R.string.silence_hint), color = HoloDim, fontSize = 11.sp)
+            Text(stringResource(R.string.silence_hint), color = HoloDim, fontSize = UiTextSize)
             Spacer(Modifier.height(10.dp))
             Box(
                 Modifier
@@ -1588,9 +1634,9 @@ fun SilenceEditorScreen(
                     modifier = Modifier.fillMaxSize(),
                     textStyle = TextStyle(
                         color = HoloText,
-                        fontSize = 13.sp,
+                        fontSize = UiTextSize,
                         fontFamily = FontFamily.Monospace,
-                        lineHeight = 20.sp,
+                        lineHeight = UiLineHeight,
                     ),
                     cursorBrush = SolidColor(HoloBlue),
                 )
@@ -1659,6 +1705,33 @@ private fun updateSummary(channel: String, status: Updates.Status): String {
     }
 }
 
+/** Title and value shared by every settings row so their type matches. */
+@Composable
+private fun SettingsText(
+    title: String,
+    summary: String,
+    modifier: Modifier = Modifier,
+) {
+    Column(modifier) {
+        Text(
+            title,
+            color = HoloText,
+            fontSize = UiTextSize,
+            fontWeight = FontWeight.Normal,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+        Spacer(Modifier.height(2.dp))
+        Text(
+            summary,
+            color = HoloDim,
+            fontSize = UiTextSize,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
 /** AOSP 4.4 list item: icon, title and summary on one flat vertical row. */
 @Composable
 private fun AospSettingsRow(
@@ -1673,11 +1746,11 @@ private fun AospSettingsRow(
             .fillMaxWidth()
             .heightIn(min = 60.dp)
             .kitKatClickable(onClick = onClick)
-            .padding(horizontal = 6.dp),
+            .padding(horizontal = 16.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Box(
-            Modifier.width(28.dp).padding(vertical = 6.dp),
+            Modifier.width(28.dp),
             contentAlignment = Alignment.Center,
         ) {
             Image(
@@ -1686,30 +1759,15 @@ private fun AospSettingsRow(
                 modifier = Modifier.size(24.dp),
             )
         }
-        Column(
+        SettingsText(
+            title,
+            summary,
             Modifier
                 .weight(1f)
-                .padding(start = 8.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
-        ) {
-            Text(
-                title,
-                color = HoloText,
-                fontSize = 18.sp,
-                fontWeight = FontWeight.Normal,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Spacer(Modifier.height(2.dp))
-            Text(
-                summary,
-                color = HoloDim,
-                fontSize = 14.sp,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
+                .padding(start = 8.dp, end = 6.dp),
+        )
         if (trailing != null) {
-            Spacer(Modifier.width(6.dp))
+            Spacer(Modifier.width(12.dp))
             trailing()
         }
     }
@@ -1747,31 +1805,21 @@ private fun SettingsCheckToggle(checked: Boolean, label: String, onToggle: () ->
 /** A settings entry: title, current value underneath, chevron to say it opens. */
 @Composable
 private fun SettingsRow(title: String, summary: String, onClick: () -> Unit) {
-    // A floor on the height, not a fixed one: a localized title or a longer
-    // summary wraps, and a row that cannot grow lets its text run into the next
-    // one instead.
     Row(
         Modifier
             .fillMaxWidth()
-            .heightIn(min = 72.dp)
+            .heightIn(min = 60.dp)
             .kitKatClickable(onClick = onClick)
-            .padding(horizontal = 16.dp, vertical = 12.dp),
+            .padding(horizontal = 16.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Column(Modifier.weight(1f)) {
-            Text(title, color = HoloText, fontSize = 16.sp, fontWeight = FontWeight.Normal)
-            Spacer(Modifier.height(3.dp))
-            Text(summary, color = HoloDim, fontSize = 13.sp)
-        }
+        SettingsText(title, summary, Modifier.weight(1f))
         Spacer(Modifier.width(12.dp))
         Chevron()
     }
 }
 
-/**
- * A settings entry that is a value of its own rather than a menu: the whole row
- * is the switch, and the square on the right says what the value is.
- */
+/** A settings entry that is a value of its own: the whole row is the switch. */
 @Composable
 private fun ToggleRow(
     title: String,
@@ -1782,16 +1830,12 @@ private fun ToggleRow(
     Row(
         Modifier
             .fillMaxWidth()
-            .heightIn(min = 72.dp)
+            .heightIn(min = 60.dp)
             .kitKatClickable(onClick = onToggle)
-            .padding(horizontal = 16.dp, vertical = 12.dp),
+            .padding(horizontal = 16.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Column(Modifier.weight(1f)) {
-            Text(title, color = HoloText, fontSize = 16.sp, fontWeight = FontWeight.Normal)
-            Spacer(Modifier.height(3.dp))
-            Text(summary, color = HoloDim, fontSize = 13.sp)
-        }
+        SettingsText(title, summary, Modifier.weight(1f))
         Spacer(Modifier.width(12.dp))
         Image(
             painter = painterResource(
@@ -1904,6 +1948,15 @@ private fun resolutionLabel(resolution: GuestScreen.Resolution): String = when (
     }
 }
 
+/** The density a choice stands for; the automatic one follows the virtual screen. */
+@Composable
+private fun densityLabel(dpi: Int): String =
+    if (dpi == GuestScreen.AUTO_DENSITY) {
+        stringResource(R.string.density_auto)
+    } else {
+        stringResource(R.string.density_value, dpi)
+    }
+
 /** The rate a choice stands for; the automatic one keeps the era's rate. */
 @Composable
 private fun refreshLabel(hz: Int): String =
@@ -1966,6 +2019,22 @@ private fun ResolutionDialog(
     )
 }
 
+/** The densities offered for every archive that has no entry of its own. */
+@Composable
+private fun DensityDialog(
+    selected: Int,
+    onPick: (Int) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    ChoiceDialog(
+        title = stringResource(R.string.density),
+        options = GuestScreen.densityChoices(selected).map { it to densityLabel(it) },
+        selected = selected,
+        onPick = onPick,
+        onDismiss = onDismiss,
+    )
+}
+
 /** The rates this display can actually show (see GuestScreen.refreshChoices). */
 @Composable
 private fun RefreshRateDialog(
@@ -2000,6 +2069,29 @@ private fun PackageResolutionDialog(
         GuestScreen.Resolution.entries.map { it to resolutionLabel(it) }
     ChoiceDialog(
         title = stringResource(R.string.screen_size),
+        options = options,
+        selected = selected,
+        onPick = onPick,
+        onDismiss = onDismiss,
+    )
+}
+
+/** The same density list with the global setting as the first entry. */
+@Composable
+private fun PackageDensityDialog(
+    selected: Int?,
+    onPick: (Int?) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val context = LocalContext.current
+    val inherit = stringResource(
+        R.string.display_inherit,
+        densityLabel(GuestScreen.density(context, null)),
+    )
+    val options = listOf<Pair<Int?, String>>(null to inherit) +
+        GuestScreen.densityChoices(selected).map { it to densityLabel(it) }
+    ChoiceDialog(
+        title = stringResource(R.string.density),
         options = options,
         selected = selected,
         onPick = onPick,
@@ -2181,14 +2273,14 @@ fun DataDialog(
             Text(
                 stringResource(R.string.data_unpack_title),
                 color = HoloBlue,
-                fontSize = 20.sp,
+                fontSize = UiTextSize,
                 fontWeight = FontWeight.Normal,
                 modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 18.dp, bottom = 4.dp),
             )
             Text(
                 fileName,
                 color = HoloDim,
-                fontSize = 12.sp,
+                fontSize = UiTextSize,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.padding(start = 20.dp, end = 20.dp, bottom = 8.dp),
@@ -2203,7 +2295,7 @@ fun DataDialog(
                 Text(
                     stringResource(R.string.data_unpack_need_app),
                     color = HoloRust,
-                    fontSize = 12.sp,
+                    fontSize = UiTextSize,
                     modifier = Modifier.padding(horizontal = 20.dp, vertical = 6.dp),
                 )
             }
@@ -2293,14 +2385,14 @@ fun DataProgressDialog(name: String, percent: Int, onCancel: () -> Unit) {
             Text(
                 stringResource(R.string.data_progress_title),
                 color = HoloBlue,
-                fontSize = 20.sp,
+                fontSize = UiTextSize,
                 fontWeight = FontWeight.Normal,
                 modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 18.dp, bottom = 4.dp),
             )
             Text(
                 name,
                 color = HoloDim,
-                fontSize = 12.sp,
+                fontSize = UiTextSize,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.padding(horizontal = 20.dp),
@@ -2312,7 +2404,7 @@ fun DataProgressDialog(name: String, percent: Int, onCancel: () -> Unit) {
             Text(
                 stringResource(R.string.data_progress_percent, percent.coerceIn(0, 100)),
                 color = HoloText,
-                fontSize = 15.sp,
+                fontSize = UiTextSize,
                 modifier = Modifier.padding(horizontal = 20.dp, vertical = 6.dp),
             )
             HoloDivider()
@@ -2353,26 +2445,28 @@ private fun <T> ChoiceDialog(
             Text(
                 title,
                 color = HoloBlue,
-                fontSize = 20.sp,
+                fontSize = UiTextSize,
                 fontWeight = FontWeight.Normal,
                 modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 18.dp, bottom = 10.dp),
             )
-            for ((value, label) in options) {
-                Row(
-                    Modifier
-                        .fillMaxWidth()
-                        .height(52.dp)
-                        .kitKatClickable { onPick(value) }
-                        .padding(horizontal = 20.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(
-                        label,
-                        color = HoloText,
-                        fontSize = 15.sp,
-                        modifier = Modifier.weight(1f),
-                    )
-                    RadioMark(selected = value == selected)
+            Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState())) {
+                for ((value, label) in options) {
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .height(52.dp)
+                            .kitKatClickable { onPick(value) }
+                            .padding(horizontal = 20.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            label,
+                            color = HoloText,
+                            fontSize = UiTextSize,
+                            modifier = Modifier.weight(1f),
+                        )
+                        RadioMark(selected = value == selected)
+                    }
                 }
             }
             HoloDivider()
@@ -2411,7 +2505,7 @@ fun MessageDialog(title: String, text: String?, onDismiss: () -> Unit) {
             Text(
                 title,
                 color = HoloBlue,
-                fontSize = 20.sp,
+                fontSize = UiTextSize,
                 fontWeight = FontWeight.Normal,
                 modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 18.dp, bottom = 8.dp),
             )
@@ -2419,8 +2513,8 @@ fun MessageDialog(title: String, text: String?, onDismiss: () -> Unit) {
                 Text(
                     text,
                     color = HoloDim,
-                    fontSize = 15.sp,
-                    lineHeight = 21.sp,
+                    fontSize = UiTextSize,
+                    lineHeight = UiLineHeight,
                     modifier = Modifier.padding(start = 20.dp, end = 20.dp, bottom = 16.dp),
                 )
             } else {
@@ -2467,7 +2561,7 @@ fun ConfirmDialog(
             Text(
                 title,
                 color = HoloBlue,
-                fontSize = 20.sp,
+                fontSize = UiTextSize,
                 fontWeight = FontWeight.Normal,
                 modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 18.dp, bottom = 8.dp),
             )
@@ -2475,8 +2569,8 @@ fun ConfirmDialog(
                 Text(
                     text,
                     color = HoloDim,
-                    fontSize = 15.sp,
-                    lineHeight = 21.sp,
+                    fontSize = UiTextSize,
+                    lineHeight = UiLineHeight,
                     modifier = Modifier.padding(start = 20.dp, end = 20.dp, bottom = 16.dp),
                 )
             }
@@ -2531,7 +2625,7 @@ fun UpdateDialog(
             Text(
                 stringResource(R.string.update_title),
                 color = HoloBlue,
-                fontSize = 20.sp,
+                fontSize = UiTextSize,
                 fontWeight = FontWeight.Normal,
                 modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 18.dp, bottom = 8.dp),
             )
@@ -2542,8 +2636,8 @@ fun UpdateDialog(
                     stringResource(R.string.update_detail, version)
                 },
                 color = HoloDim,
-                fontSize = 15.sp,
-                lineHeight = 21.sp,
+                fontSize = UiTextSize,
+                lineHeight = UiLineHeight,
                 modifier = Modifier.padding(start = 20.dp, end = 20.dp, bottom = 16.dp),
             )
             if (busy) {
@@ -2602,28 +2696,27 @@ fun AboutScreen(appCount: Int, version: String, onBack: () -> Unit = {}) {
                 Text(
                     "Armbat",
                     color = HoloText,
-                    fontSize = 24.sp,
+                    fontSize = UiTextSize,
                     fontWeight = FontWeight.Bold,
-                    letterSpacing = 1.sp,
                 )
                 Spacer(Modifier.height(5.dp))
                 Text(
                     "${stringResource(R.string.version_label)} $version",
                     color = HoloDim,
-                    fontSize = 13.sp,
+                    fontSize = UiTextSize,
                 )
                 Spacer(Modifier.height(2.dp))
                 Text(
                     pluralStringResource(R.plurals.app_count, appCount, appCount),
                     color = HoloDim,
-                    fontSize = 13.sp,
+                    fontSize = UiTextSize,
                 )
                 Spacer(Modifier.height(26.dp))
                 Text(
                     stringResource(R.string.about_description),
                     color = HoloDim,
-                    fontSize = 14.sp,
-                    lineHeight = 21.sp,
+                    fontSize = UiTextSize,
+                    lineHeight = UiLineHeight,
                     textAlign = TextAlign.Center,
                 )
                 Spacer(Modifier.height(14.dp))
@@ -2683,8 +2776,7 @@ fun AboutScreen(appCount: Int, version: String, onBack: () -> Unit = {}) {
                 Text(
                     stringResource(R.string.about_license),
                     color = HoloDim.copy(alpha = 0.7f),
-                    fontSize = 11.sp,
-                    letterSpacing = 0.5.sp,
+                    fontSize = UiTextSize,
                 )
                 Spacer(Modifier.height(28.dp))
             }
@@ -2733,14 +2825,14 @@ private fun AboutLinkRow(
             Text(
                 title,
                 color = if (highlight) HoloBlue else HoloText,
-                fontSize = 15.sp,
+                fontSize = UiTextSize,
                 fontWeight = if (highlight) FontWeight.Bold else FontWeight.Normal,
             )
             Spacer(Modifier.height(3.dp))
             Text(
                 value,
                 color = HoloDim,
-                fontSize = 12.sp,
+                fontSize = UiTextSize,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )

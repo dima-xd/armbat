@@ -34,6 +34,7 @@
 #include "armbat/guest_dex.h"
 #include "armbat/guest_container.h"
 #include "armbat/guest_input.h"
+#include "armbat/guest_properties.h"
 #include "armbat/guest_stdio.h"
 #include "armbat/handles.h"
 #include "armbat/hle.h"
@@ -1661,6 +1662,12 @@ Java_dev_armbat_GuestNatives_setProcessName(JNIEnv* env, jclass /*self*/, jstrin
     const bool written = WriteProcessName(text);
     env->ReleaseStringUTFChars(name, text);
     return written ? JNI_TRUE : JNI_FALSE;
+}
+
+// The device profile's density follows the guest's virtual screen density.
+extern "C" JNIEXPORT void JNICALL
+Java_dev_armbat_GuestNatives_setLcdDensity(JNIEnv* /*env*/, jclass /*self*/, jint density) {
+    armbat::SetGuestLcdDensity(density);
 }
 
 // The archive's own network switch. The guest's sockets are answered by this

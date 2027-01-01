@@ -61,6 +61,9 @@ internal val KitKatFont = FontFamily(
     Font(R.font.roboto_bolditalic, FontWeight.Bold, FontStyle.Italic),
 )
 
+internal val UiTextSize = 14.sp
+internal val UiLineHeight = 20.sp
+
 /** AOSP's serif face, used for the search wordmark. */
 internal val KitKatSerif = FontFamily(Font(R.font.droidserif_regular, FontWeight.Normal))
 

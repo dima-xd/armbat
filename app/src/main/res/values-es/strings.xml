@@ -118,6 +118,9 @@
     <string name="tap_to_close">Toca para cerrar</string>
 
     <string name="screen_size">Tamaño de pantalla</string>
+    <string name="density">DPI</string>
+    <string name="density_auto">Automático: densidad de la app</string>
+    <string name="density_value">%1$d dpi</string>
     <string name="refresh_rate">Frecuencia de actualización</string>
     <string name="resolution_auto">Automático: la pantalla de la app</string>
     <string name="resolution_native">Nativa: %1$d × %2$d</string>
