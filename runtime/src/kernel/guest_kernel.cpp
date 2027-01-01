@@ -2405,7 +2405,7 @@ std::int32_t GuestKernel::Dispatch(std::uint32_t number, const std::uint32_t* ar
         for (std::size_t index = 0; index < guest_vectors.size(); ++index) {
             const GuestIoVec& vector = guest_vectors[index];
             if (number == kSysWritev) {
-                if (!arena_.IsMapped(vector.base, vector.length)) {
+                if (vector.length != 0 && !arena_.IsMapped(vector.base, vector.length)) {
                     return -EFAULT;
                 }
                 lengths[index] = vector.length;

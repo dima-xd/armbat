@@ -5,6 +5,8 @@
 #include <stdarg.h>
 #include <stdio.h>
 #include <string.h>
+#include <sys/uio.h>
+#include <unistd.h>
 
 #define PASSED 0x600d  // guest_tests.cpp
 #define CHECK(condition) \
@@ -98,5 +100,22 @@ int Java_test_sprintf_without_overlap(void) {
     const int bounded = snprintf(buffer, sizeof buffer, "%s:%d", "plain", 16);
     CHECK(strcmp(buffer, "plain:16") == 0);
     CHECK(bounded == 8);
+    return PASSED;
+}
+
+int Java_test_writev_skips_zero_length_iovec(void) {
+    int fds[2];
+    CHECK(pipe(fds) == 0);
+    static const char payload[] = "zero-length iovec";
+    const size_t size = sizeof(payload) - 1;
+    const struct iovec vectors[2] = {{NULL, 0}, {(void*)payload, size}};
+    const ssize_t written = writev(fds[1], vectors, 2);
+    close(fds[1]);
+    char buffer[32] = {0};
+    const ssize_t got = read(fds[0], buffer, sizeof(buffer));
+    close(fds[0]);
+    CHECK(written == (ssize_t)size);
+    CHECK(got == written);
+    CHECK(memcmp(buffer, payload, size) == 0);
     return PASSED;
 }
