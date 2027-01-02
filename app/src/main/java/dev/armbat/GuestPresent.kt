@@ -19,7 +19,7 @@ import javax.microedition.khronos.opengles.GL10
  * finished frame is caught here instead, on the thread that presents, with its
  * context current and one swap away from the panel.
  *
- * The calls arrive because [GuestDex] rewrites the archive's `eglSwapBuffers` and
+ * The calls arrive because [GuestDex] rewrites the archive's EGL lifecycle calls, swaps and
  * `GLSurfaceView.setRenderer` to point here. The prototypes are the framework's
  * own, so a call site needs no other change and the answer is what the framework
  * would have returned.
@@ -94,8 +94,9 @@ object GuestPresent {
         config: android.opengl.EGLConfig,
         shareContext: android.opengl.EGLContext?,
         attribList: IntArray?,
+        offset: Int,
     ): android.opengl.EGLContext? {
-        val context = EGL14.eglCreateContext(display, config, shareContext, attribList, 0)
+        val context = EGL14.eglCreateContext(display, config, shareContext, attribList, offset)
         if (context != null) {
             nativeContextChanged()
         }

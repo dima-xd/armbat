@@ -16,6 +16,7 @@
 
 #include "armbat/dynamic_loader.h"
 #include "armbat/elf32_loader.h"
+#include "armbat/log.h"
 
 namespace armbat {
 namespace {
@@ -79,6 +80,50 @@ std::string LibraryEntryName(const GuestApk& apk, const std::string& library) {
     // "lib/armeabi-v7a/" and "assets/libs/armeabi-v7a/" share the tail.
     const std::string asset = "assets/libs/" + abi.substr(4) + library;
     return apk.Find(asset) != nullptr ? asset : abi + library;
+}
+
+// Gun Bros Reloaded clamps the running PCM16 sum after every effect.
+// Leave two bits of headroom per voice before that clamp. These A32
+// instructions are specific to this build of libandroidplatformjni.so.
+// Only change the extracted cache copy, before mapping or translating it.
+bool AdjustGunBrosMixer(std::vector<std::uint8_t>& image) {
+    if (image.size() != 6208190 ||
+        crc32(0, image.data(), static_cast<uInt>(image.size())) != 0xb7f9c6d8u) {
+        return false;
+    }
+
+    // CSoundEventPCM::AddSamplesToBufferInternal has two mixing loops.
+    // At variable gain the clamp helper overwrites r0 before reading it,
+    // so the redundant mov r0, r4 can extend the existing sample shift.
+    constexpr std::size_t variable = 0x171ec8;
+    constexpr std::size_t full = 0x171f8c;
+    // Check both little-endian instructions before changing either loop.
+    if (Read32(image.data(), variable) != 0xe1a00004u ||
+        Read32(image.data(), full) != 0xe0811003u) {
+        return false;
+    }
+    constexpr std::uint8_t extend_shift[] = {0x02, 0x10, 0x81, 0xe2};  // add r1, r1, #2
+    constexpr std::uint8_t mix_full[] = {0x41, 0x11, 0x83, 0xe0};  // add r1, r3, r1, asr #2
+    std::memcpy(image.data() + variable, extend_shift, sizeof(extend_shift));
+    std::memcpy(image.data() + full, mix_full, sizeof(mix_full));
+    return true;
+}
+
+bool WriteExtractedFile(const std::string& host_path, const std::vector<std::uint8_t>& bytes,
+                        std::string* error) {
+    std::FILE* file = std::fopen(host_path.c_str(), "wb");
+    if (file == nullptr) {
+        if (error) *error = "cannot create '" + host_path + "'";
+        return false;
+    }
+    const bool written =
+        bytes.empty() || std::fwrite(bytes.data(), 1, bytes.size(), file) == bytes.size();
+    // Buffered writes can fail only when the stream is flushed on close.
+    if (std::fclose(file) != 0 || !written) {
+        if (error) *error = "short write to '" + host_path + "'";
+        return false;
+    }
+    return true;
 }
 
 }  // namespace
@@ -400,19 +445,7 @@ bool GuestApk::Extract(const std::string& name, const std::string& host_path,
     if (!Read(name, &bytes, error)) {
         return false;
     }
-    std::FILE* file = std::fopen(host_path.c_str(), "wb");
-    if (file == nullptr) {
-        if (error) *error = "cannot create '" + host_path + "'";
-        return false;
-    }
-    const bool written =
-        bytes.empty() || std::fwrite(bytes.data(), 1, bytes.size(), file) == bytes.size();
-    std::fclose(file);
-    if (!written) {
-        if (error) *error = "short write to '" + host_path + "'";
-        return false;
-    }
-    return true;
+    return WriteExtractedFile(host_path, bytes, error);
 }
 
 bool GuestApk::ExtractNativeLibraries(const std::string& directory,
@@ -438,8 +471,13 @@ bool GuestApk::ExtractNativeLibraries(const std::string& directory,
             }
             extracted.needed = std::move(identity.needed);
         }
-        if (!Extract(entry_name, directory + "/" + library, error)) {
+        const bool adjusted = entry_name == "lib/armeabi/libandroidplatformjni.so" &&
+                              AdjustGunBrosMixer(image);
+        if (!WriteExtractedFile(directory + "/" + library, image, error)) {
             return false;
+        }
+        if (adjusted) {
+            ARMBAT_LOG_INFO("Armbat", "audio: Gun Bros PCM16 pre-mix gain=1/4");
         }
         if (libraries != nullptr) {
             libraries->push_back(std::move(extracted));
